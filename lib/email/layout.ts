@@ -27,6 +27,8 @@ export type EmailTemplateContent = {
   footnote?: string | null;
   /** Business name shown in the footer; falls back to brand only. */
   businessName?: string | null;
+  /** Omit platform promotion in a tenant-branded transactional email. */
+  businessOnlyBranding?: boolean;
   /** Optional logo (HTTPS) in the header band — used when platformLogoUrl is not set. */
   logoUrl?: string | null;
   /** BMS Pro Trade (or platform) logo in the blue header band. */
@@ -211,13 +213,16 @@ export function renderEmail(content: EmailTemplateContent): string {
       )},</p>`
     : "";
 
-  const footerBusiness = content.businessName
-    ? `${escapeHtml(content.businessName)} · powered by ${BRAND}`
-    : BRAND;
+  const footerBusiness = content.businessOnlyBranding
+    ? escapeHtml(content.businessName || "Customer Accounts")
+    : content.businessName
+      ? `${escapeHtml(content.businessName)} · powered by ${BRAND}`
+      : BRAND;
+  const copyrightBrand = content.businessOnlyBranding ? footerBusiness : BRAND;
 
   const headerBrand = content.businessName
     ? escapeHtml(content.businessName)
-    : BRAND;
+    : content.businessOnlyBranding ? "Customer Accounts" : BRAND;
   const headerHeadlineText = content.headerHeadline
     ? escapeHtml(content.headerHeadline)
     : headerBrand;
@@ -239,7 +244,7 @@ export function renderEmail(content: EmailTemplateContent): string {
   }
 
   /** Platform logo in header when set; otherwise optional business logoUrl (other emails). */
-  const platformHeaderLogo = resolveEmailImageUrl(content.platformLogoUrl);
+  const platformHeaderLogo = content.businessOnlyBranding ? null : resolveEmailImageUrl(content.platformLogoUrl);
   const headerLogoUrl =
     platformHeaderLogo ?? resolveEmailImageUrl(content.logoUrl);
   const logoBlock = headerLogoUrl
@@ -253,7 +258,7 @@ export function renderEmail(content: EmailTemplateContent): string {
       : wrapHeaderLogo(
           `<img src="${escapeHtml(
             headerLogoUrl,
-          )}" alt="${escapeHtml(BRAND)}" width="46" height="46" align="center" style="display:block;width:46px;height:46px;border-radius:10px;object-fit:cover;background:#ffffff;margin:0 auto;" />`,
+          )}" alt="${headerBrand}" width="46" height="46" align="center" style="display:block;width:46px;height:46px;border-radius:10px;object-fit:cover;background:#ffffff;margin:0 auto;" />`,
           "12px",
         )
     : "";
@@ -380,7 +385,7 @@ export function renderEmail(content: EmailTemplateContent): string {
               </td>
             </tr>
           </table>
-          <p style="margin:16px 0 0;font-size:11px;color:#9aa5b5;">© ${new Date().getFullYear()} ${BRAND}. All rights reserved.</p>
+          <p style="margin:16px 0 0;font-size:11px;color:#9aa5b5;">© ${new Date().getFullYear()} ${copyrightBrand}. All rights reserved.</p>
         </td>
       </tr>
     </table>

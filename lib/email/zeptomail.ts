@@ -73,6 +73,8 @@ export type EmailAttachment = {
 export type SendEmailInput = {
   /** Which sender mailbox to send from. Defaults to the system mailbox. */
   sender?: EmailSender;
+  /** Display label only; the verified sender mailbox stays unchanged. */
+  fromName?: string | null;
   to: string;
   toName?: string | null;
   subject: string;
@@ -91,6 +93,7 @@ export async function sendEmail(input: SendEmailInput): Promise<boolean> {
   const config = readSenderConfig(sender);
   const client = getClient(config.token);
   const recipient = input.to?.trim();
+  const fromName = input.fromName?.replace(/[\r\n]+/g, " ").trim().slice(0, 120) || config.fromName;
 
   if (!recipient) {
     console.warn("[email] skipped — no recipient address.", {
@@ -126,7 +129,7 @@ export async function sendEmail(input: SendEmailInput): Promise<boolean> {
           }))
         : null;
     await client.sendMail({
-      from: { address: config.fromAddress, name: config.fromName },
+      from: { address: config.fromAddress, name: fromName },
       to: [
         {
           email_address: {

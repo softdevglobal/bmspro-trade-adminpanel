@@ -298,16 +298,17 @@ export async function ensureCustomerAccount(input: {
   const phone = normalizePhone(input.phone);
 
   let bookingSlug = input.bookingSlug?.trim() ?? "";
-  if (!bookingSlug) {
+  let businessName = input.businessName?.trim() || null;
+  let logoUrl = input.logoUrl?.trim() || null;
+  if (!bookingSlug || (input.sendWelcomeEmail !== false && (!businessName || !logoUrl))) {
     const businessSnap = await adminDb
       .collection("businesses")
       .doc(input.businessId)
       .get();
     const businessData = businessSnap.data() ?? {};
-    bookingSlug =
-      typeof businessData.bookingSlug === "string"
-        ? businessData.bookingSlug.trim()
-        : "";
+    bookingSlug ||= typeof businessData.bookingSlug === "string" ? businessData.bookingSlug.trim() : "";
+    businessName ||= typeof businessData.businessName === "string" ? businessData.businessName.trim() || null : null;
+    logoUrl ||= typeof businessData.logoUrl === "string" ? businessData.logoUrl.trim() || null : null;
   }
   if (!bookingSlug) {
     throw new Error("bookingSlug is required to provision a customer account.");
@@ -362,7 +363,7 @@ export async function ensureCustomerAccount(input: {
       ...(created ? { activationRequired: true, mustChangePassword: true } : {}),
       registeredBusinessId: input.businessId,
       registeredBookingSlug: bookingSlug || null,
-      registeredBusinessName: input.businessName ?? null,
+      registeredBusinessName: businessName,
       createdAt: now,
       updatedAt: now,
     };
@@ -376,7 +377,7 @@ export async function ensureCustomerAccount(input: {
     if (!data.registeredBusinessId) {
       update.registeredBusinessId = input.businessId;
       update.registeredBookingSlug = bookingSlug || null;
-      update.registeredBusinessName = input.businessName ?? null;
+      update.registeredBusinessName = businessName;
     }
     await ref.set(update, { merge: true });
   }
@@ -394,9 +395,9 @@ export async function ensureCustomerAccount(input: {
         email,
         phone: phone ?? null,
         fullName,
-        businessName: input.businessName ?? null,
-        bookingSlug: input.bookingSlug ?? null,
-        logoUrl: input.logoUrl ?? null,
+        businessName,
+        bookingSlug,
+        logoUrl,
         businessId: input.businessId,
         activationUrl: created || profileData.activationRequired === true ? await issueActivationLink(uid, "customer") : null,
         context: input.context ?? null,
