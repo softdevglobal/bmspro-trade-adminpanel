@@ -99,6 +99,8 @@ export async function sendInspectionCustomerNotificationEmail(
         : "requests",
     );
     const presentation = EMAIL_PRESENTATION[input.type];
+    const receipt = input.type === "request_created";
+    const businessName = input.businessName?.trim() || null;
     const details: EmailDetailRow[] = [];
     const inspectionId = input.inspectionRequestId?.trim();
     if (inspectionId) {
@@ -113,8 +115,9 @@ export async function sendInspectionCustomerNotificationEmail(
       eyebrow: presentation?.eyebrow ?? "Request",
       tone: presentation?.tone ?? "brand",
       headerAlign: "center",
-      headerHeadline: "BMS Pro Trade",
-      platformLogoUrl: platformBrandLogoSrc(),
+      headerHeadline: receipt ? businessName ?? "Service request" : "BMS Pro Trade",
+      businessOnlyBranding: receipt,
+      platformLogoUrl: receipt ? null : platformBrandLogoSrc(),
       bodyLogoUrl: resolveBusinessLogoUrl(input.logoUrl),
       title: input.title,
       greetingName: firstName(input.customerName),
@@ -130,16 +133,18 @@ export async function sendInspectionCustomerNotificationEmail(
             ? "View job history"
             : input.type === "invoice_sent"
               ? "View your invoice"
-              : "View site inspection",
+              : receipt ? "View your request" : "View site inspection",
       footnote:
-        input.type === "booking_on_the_way"
+        receipt ? (businessName ? `You’re receiving this because you sent a request to ${businessName}.` : "You’re receiving this because you sent a service request.")
+        : input.type === "booking_on_the_way"
           ? "You're receiving this about your scheduled job with BMS Pro Trade."
           : "You're receiving this because you booked through BMS Pro Trade.",
-      businessName: input.businessName,
+      businessName,
       logoUrl: null,
     });
     await sendEmail({
       sender: "request",
+      ...(receipt ? { fromName: businessName ?? "Service Requests" } : {}),
       to: input.customerEmail,
       toName: input.customerName ?? null,
       subject: input.title,

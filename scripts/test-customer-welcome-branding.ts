@@ -16,6 +16,7 @@ const mocks: Record<string, string> = {
   "firebase-admin/firestore": "exports.FieldValue={serverTimestamp:()=>0}",
   "@/lib/email/zeptomail": "exports.sendEmail=async(input)=>{const s=globalThis.__welcomeTest;s.emails.push(input);return s.emailOk}",
   "@/lib/sms/textbee": "exports.sendSms=async(input)=>{globalThis.__welcomeTest.sms.push(input);return true}",
+  "@/lib/email/templates/_shared/platform-logo": "exports.platformBrandLogoSrc=()=>null",
   "@/lib/email/templates/_shared/urls": "exports.appBaseUrl=()=>globalThis.__welcomeTest.base",
 };
 const suite = new URL("../", import.meta.url);
@@ -70,3 +71,21 @@ test("platform branding is unchanged in other email templates", async () => {
 
 import { after } from "node:test";
 after(() => hooks.deregister());
+
+
+test("a new service request receipt uses the business identity, not the platform", async () => {
+  const { sendInspectionCustomerNotificationEmail } = await import("../lib/email/templates/inspection-customer-notification.ts");
+  await sendInspectionCustomerNotificationEmail({
+    type: "request_created",
+    customerEmail: "customer@example.test",
+    businessName: "Safe Spark Electrical",
+    bookingSlug: "safe-spark",
+    title: "We received your request",
+    body: "Your request is pending review.",
+  });
+  const email = state.emails.at(-1);
+  assert.equal(email.fromName, "Safe Spark Electrical");
+  assert.match(email.htmlBody, /Safe Spark Electrical/);
+  assert.match(email.htmlBody, /View your request/);
+  assert.doesNotMatch(email.htmlBody, /BMS Pro Trade|powered by|View site inspection/i);
+});
