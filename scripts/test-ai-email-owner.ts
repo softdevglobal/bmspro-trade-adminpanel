@@ -13,6 +13,7 @@ import { lookupSender } from "../lib/ai/email/senders";
 import { buildDailySummary, summaryDue, type SummaryRow } from "../lib/ai/email/summary";
 import type { EmailTriageResult } from "../lib/ai/email/types";
 import { waitingDigestMessage } from "../lib/email-integration/mailbox/digest";
+import { fillFromSavedCustomers, savedCustomerDetails } from "../lib/ai/email/customer-prefill";
 import { fakeFirestore, type Row } from "./fake-firestore";
 
 const NOW = Date.UTC(2026, 10, 26, 6, 0); // 5 pm in Melbourne (AEDT)
@@ -167,6 +168,67 @@ test("“That's right”: one decision, the email leaves the queue, and Sophie r
 
   const again = await decide({ choice: "confirm" });
   assert.deepEqual(again, { ok: false, status: 409, error: "This email was already handled." });
+});
+
+test("a decision remembers that Sophie had written an answer from knowledge, for the trial (§8.4)", async () => {
+  const withDraft = decisionSetup({
+    result: { ...RESULT, kind: "customer_enquiry" },
+    groundedDraft: { status: "ready", text: "Yes, we install video intercoms.", sources: [], dropped: 0 },
+    kindActions: [{ kind: "reply", template: "grounded_answer" }],
+  });
+  const sent = await withDraft.decide({ choice: "confirm" });
+  assert.ok(sent.ok);
+  assert.equal(sent.decision.groundedDraft, "ready");
+  assert.equal(withDraft.table("ai_email_decisions").get(ID(1))?.groundedDraft, "ready");
+
+  const without = decisionSetup({ result: { ...RESULT, kind: "customer_enquiry" }, groundedDraft: { status: "none", reason: "no_knowledge" } });
+  const plain = await without.decide({ choice: "confirm" });
+  assert.ok(plain.ok);
+  assert.equal(plain.decision.groundedDraft, undefined, "no answer was written, so nothing for the trial to count");
+});
+
+// ---- A saved customer's details on the form ------------------------------------------------------
+
+function prefillCard(overrides: Row = {}, extracted: Record<string, unknown> = {}) {
+  const data = row({ result: { ...RESULT, extracted }, sender: { name: "srijith", address: "sam@customer.example" }, customerName: "Sam Carter", ...overrides });
+  return cardView(ID(1), data);
+}
+
+test("a saved customer's phone comes from their own profile, not only from the email", async () => {
+  const { db, table } = fakeFirestore();
+  table("customers").set("c1", { registeredBusinessId: "business-a", email: "sam@customer.example", fullName: "Sam Carter", phone: "0412 345 678" });
+  const [card] = await fillFromSavedCustomers(db, "business-a", [prefillCard()]);
+  assert.equal(card.prefill?.phone, "0412 345 678");
+  assert.equal(card.prefill?.fullName, "srijith", "a name already on the form is kept");
+});
+
+test("without a profile phone, the phone on their quotes, jobs or requests is used", async () => {
+  const { db, table } = fakeFirestore();
+  table("customers").set("c1", { registeredBusinessId: "business-a", email: "sam@customer.example", fullName: "Sam Carter", phone: "" });
+  table("jobs").set("j1", { businessId: "business-a", customer: { email: "sam@customer.example", fullName: "Sam Carter", phone: "0412 999 000" } });
+  const [card] = await fillFromSavedCustomers(db, "business-a", [prefillCard()]);
+  assert.equal(card.prefill?.phone, "0412 999 000");
+});
+
+test("what the email itself says stays, and nothing is filled for an unmatched, ambiguous or other business's customer", async () => {
+  const { db, table } = fakeFirestore();
+  table("customers").set("c1", { registeredBusinessId: "business-a", email: "sam@customer.example", fullName: "Sam Carter", phone: "0412 345 678" });
+  const stated = await fillFromSavedCustomers(db, "business-a", [prefillCard({}, { phone: "0400 111 222" })]);
+  assert.equal(stated[0].prefill?.phone, "0400 111 222");
+
+  const unmatched = await fillFromSavedCustomers(db, "business-a", [prefillCard({ customerName: null, identity: "none" })]);
+  assert.equal(unmatched[0].prefill?.phone, "", "not on any customer record, so no lookup");
+  // The address is on records under two names (a contact match): the one customer profile still fills the phone.
+  const shared = await fillFromSavedCustomers(db, "business-a", [prefillCard({ customerName: null, identity: "contact_match" })]);
+  assert.equal(shared[0].prefill?.phone, "0412 345 678");
+
+  table("customers").set("c2", { registeredBusinessId: "business-a", email: "sam@customer.example", fullName: "Sam C", phone: "0455 555 555" });
+  assert.deepEqual(await savedCustomerDetails(db, "business-a", "sam@customer.example"), { name: null, phone: null });
+
+  const other = fakeFirestore();
+  other.table("customers").set("c1", { registeredBusinessId: "business-b", email: "sam@customer.example", fullName: "Sam Carter", phone: "0412 345 678" });
+  assert.deepEqual(await savedCustomerDetails(other.db, "business-a", "sam@customer.example"), { name: null, phone: null });
+  assert.equal((await fillFromSavedCustomers(other.db, "business-a", [prefillCard()]))[0].prefill?.phone, "");
 });
 
 test("unticking a suggestion is still the owner's decision, but not a match", async () => {

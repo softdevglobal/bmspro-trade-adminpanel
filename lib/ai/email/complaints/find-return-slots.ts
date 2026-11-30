@@ -54,11 +54,13 @@ const minutesOf = (value: string) => Number(value.slice(0, 2)) * 60 + Number(val
 function candidateDates(input: SlotInput, today: string): string[] {
   const open = (date: string) => input.openDays.includes(weekday(date)) && !input.closedDates.has(date);
   const { window } = input;
-  if (window.kind === "saturdays") {
+  if (window.kind === "saturdays" || window.kind === "weekday") {
+    // A rule saved as "saturdays" is day 6.
+    const day = window.kind === "weekday" ? window.day : 6;
     const dates: string[] = [];
     for (let offset = 0; offset < 7 * 12 && dates.length < window.count; offset++) {
       const date = addDays(today, offset);
-      if (weekday(date) === 6) dates.push(date);
+      if (weekday(date) === day) dates.push(date);
     }
     return dates.filter(open);
   }
@@ -86,8 +88,9 @@ export function findReturnSlots(input: SlotInput): SlotResult {
   for (const date of candidateDates(input, today)) {
     if (input.technician.offDays.includes(WEEKDAYS[weekday(date)]) || input.technician.leaveDates.has(date)) continue;
     // The rule's own hours, kept inside the business's working hours.
-    const windowStart = input.window.kind === "saturdays" ? Math.max(hoursStart, minutesOf(input.window.startTime)) : hoursStart;
-    const windowEnd = input.window.kind === "saturdays" ? Math.min(hoursEnd, minutesOf(input.window.endTime)) : hoursEnd;
+    const fixed = input.window.kind === "saturdays" || input.window.kind === "weekday" ? input.window : null;
+    const windowStart = fixed ? Math.max(hoursStart, minutesOf(fixed.startTime)) : hoursStart;
+    const windowEnd = fixed ? Math.min(hoursEnd, minutesOf(fixed.endTime)) : hoursEnd;
     for (let from = windowStart; from + duration <= windowEnd; from += STEP_MINUTES) {
       const start = zonedDateTimeToUtcMs(date, clock(from), input.timeZone);
       const end = zonedDateTimeToUtcMs(date, clock(from + duration), input.timeZone);

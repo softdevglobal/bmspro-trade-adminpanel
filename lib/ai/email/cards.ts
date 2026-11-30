@@ -51,6 +51,8 @@ export type CardView = {
   why: string | null;
   identity: string | null;
   customerName: string | null;
+  /** The From address is on a customer record (verified or not), even when two names share it. */
+  customerMatched: boolean;
   flags: string[];
   suggestions: { action: EmailAction; label: string }[];
   /** Set when Sophie couldn't sort it: the owner chooses (T20). */
@@ -70,7 +72,31 @@ export type CardView = {
   replyCommand: "stop" | "person" | null;
   /** Why Sophie is asking although a rule fits: "I'm not sure enough about this one." */
   ruleNote: string | null;
+  /** §8.3a: the answer written from published knowledge, with its sources; or why there isn't one. */
+  knowledge: { status: "ready"; sources: string[]; dropped: number } | { status: "none"; note: string } | null;
+  /** The first free sessions in the owner's calendar, for a card that adds a request. Filled by the cards list; nothing is booked. */
+  freeTimes: { date: string; timeRange: "morning" | "afternoon"; label: string }[] | null;
 };
+
+const GROUNDED_NOTES: Record<string, string> = {
+  no_knowledge: "I don't have this in your published knowledge, so I haven't written an answer. Add it on the AI knowledge page, or reply yourself.",
+  search_failed: "I couldn't search your knowledge just now, so I haven't written an answer. Reply yourself. If this keeps happening, check the knowledge page for an indexing error.",
+};
+const GROUNDED_NOTE_OTHER = "I couldn't write an answer that your published knowledge fully backs, so I haven't. Reply yourself."
+
+function knowledgeView(value: unknown): CardView["knowledge"] {
+  const draft = value as { status?: unknown; reason?: unknown; sources?: unknown; dropped?: unknown } | null | undefined;
+  if (draft?.status === "ready" && Array.isArray(draft.sources)) {
+    const sources = draft.sources.map((source) => (source as { title?: unknown } | null)?.title).filter((title): title is string => typeof title === "string" && title.length > 0);
+    return { status: "ready", sources, dropped: typeof draft.dropped === "number" ? draft.dropped : 0 };
+  }
+  if (draft?.status === "none") {
+    // Not configured is the owner's setup, not a failure worth a note on every card.
+    if (draft.reason === "not_configured") return null;
+    return { status: "none", note: GROUNDED_NOTES[String(draft.reason)] ?? GROUNDED_NOTE_OTHER };
+  }
+  return null;
+}
 
 const toMillis = (value: unknown) => (value instanceof Timestamp ? value.toMillis() : null);
 
@@ -129,6 +155,7 @@ export function cardView(triageId: string, data: DocumentData): CardView {
     why,
     identity: typeof data.identity === "string" ? IDENTITY_LABELS[data.identity] ?? null : null,
     customerName: typeof data.customerName === "string" ? data.customerName : null,
+    customerMatched: data.identity === "verified_sender" || data.identity === "verified_thread" || data.identity === "contact_match",
     flags: [...new Set([...(result?.flags ?? []), ...(Array.isArray(data.codeFlags) ? data.codeFlags : [])])]
       .map((flag) => FLAG_LABELS[flag as EmailRiskFlag])
       .filter(Boolean),
@@ -144,6 +171,8 @@ export function cardView(triageId: string, data: DocumentData): CardView {
     }),
     fromRule: !askPrivate && !!kind && ruleActions !== null,
     ruleNote: typeof data.ruleReason === "string" && data.ruleReason ? data.ruleReason : null,
+    knowledge: askPrivate ? null : knowledgeView(data.groundedDraft),
+    freeTimes: null,
     safetyReply: typeof data.safetyReply?.summary === "string" ? data.safetyReply.summary : null,
     replyCommand: data.replyCommand === "stop" || data.replyCommand === "person" ? data.replyCommand : null,
   };

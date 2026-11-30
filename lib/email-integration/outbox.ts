@@ -1,6 +1,8 @@
 import "server-only";
 
 import { agentFlags } from "@/lib/ai/agent/config";
+import { getEmailSettings } from "@/lib/ai/email/settings";
+import { AGENT_SENDER, agentMaySend, isAgentMail } from "./agent-sender";
 import { writeAgentEvent } from "@/lib/ai/agent/events";
 import {
   EMAIL_BACKOFF_SECONDS,
@@ -150,6 +152,18 @@ async function readActor(uid: string): Promise<{
  * Send-time permission recheck. Mirrors requireBusinessOwner, which trusts the
  * auth claims, and also blocks disabled accounts.
  */
+/** Who may send this item: the person who queued it, or Sophie for her own mail under her switches (agent-sender.ts). */
+async function senderMaySend(item: DocumentData, businessId: string): Promise<boolean> {
+  const actorId = String(item.actorId);
+  if (actorId === AGENT_SENDER) {
+    // Only mail Sophie herself queued. Anyone else naming "sophie" as the sender is refused.
+    if (!isAgentMail(item)) return false;
+    const settings = await getEmailSettings(adminDb, businessId).catch(() => null);
+    return agentMaySend({ agentEnabled: agentFlags().enabled, sortingOn: settings?.enabled === true, paused: settings?.paused !== false });
+  }
+  return actorCanSend(actorId, businessId);
+}
+
 async function actorCanSend(uid: string, businessId: string): Promise<boolean> {
   try {
     const user = await adminAuth.getUser(uid);
@@ -677,10 +691,13 @@ export async function processOutboxItem(outboxId: string): Promise<EmailOutboxSt
     settle(outboxId, businessId, connectionId, attempt, status, event, patch);
 
   // Recheck the sender's permission and the mailbox at send time.
-  if (!(await actorCanSend(String(claimed.actorId), businessId))) {
+  if (!(await senderMaySend(claimed, businessId))) {
+    const sophie = String(claimed.actorId) === AGENT_SENDER;
     return finish("held", "held", {
-      errorCode: "permission_revoked",
-      safeErrorDetail: "The person who queued this email can no longer send email.",
+      errorCode: sophie ? "agent_not_allowed" : "permission_revoked",
+      safeErrorDetail: sophie
+        ? "Sophie's email actions are switched off or paused, so this was held. Resume it when you're ready."
+        : "The person who queued this email can no longer send email.",
     });
   }
 

@@ -10,8 +10,10 @@ import { COMPLAINT_TYPES, type ComplaintType } from "../types";
  */
 
 export type ReturnVisitWindow =
-  /** The next `count` Saturdays, between the two times. */
+  /** The next `count` Saturdays, between the two times. Kept for rules saved before "weekday". */
   | { kind: "saturdays"; count: number; startTime: string; endTime: string }
+  /** The next `count` of one weekday (0 = Sunday … 6 = Saturday), between the two times: "complaint visits on Thursdays". */
+  | { kind: "weekday"; day: number; count: number; startTime: string; endTime: string }
   /** The next `days` open business days, in business hours. */
   | { kind: "business_days"; days: number }
   /** The first free time within `withinDays`. */
@@ -36,6 +38,8 @@ export const NEVER_RETURN_VISIT: readonly ComplaintType[] = ["damage", "safety",
 export const DEFAULT_RETURN_VISIT_TYPES: ComplaintType[] = ["work_unfinished", "repeat_fault"];
 
 const CLOCK = /^([01]\d|2[0-3]):[0-5]\d$/;
+export const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"] as const;
+
 const int = (value: unknown, min: number, max: number) => (Number.isInteger(value) && (value as number) >= min && (value as number) <= max ? (value as number) : null);
 
 export type ParsedPolicy = { ok: true; policy: Omit<ReturnVisitPolicy, "version"> } | { ok: false; error: string };
@@ -52,6 +56,14 @@ export function parseReturnVisitPolicy(raw: unknown): ParsedPolicy {
     const end = typeof window.endTime === "string" && CLOCK.test(window.endTime) ? window.endTime : null;
     if (count === null || !start || !end || start >= end) return { ok: false, error: "Saturdays need a number of weeks and a start before the end time (for example 8 am to 12 pm)." };
     parsed = { kind: "saturdays", count, startTime: start, endTime: end };
+  } else if (window?.kind === "weekday") {
+    const day = int(window.day, 0, 6);
+    const count = int(window.count, 1, 6);
+    const start = typeof window.startTime === "string" && CLOCK.test(window.startTime) ? window.startTime : null;
+    const end = typeof window.endTime === "string" && CLOCK.test(window.endTime) ? window.endTime : null;
+    if (day === null) return { ok: false, error: "Choose the day of the week." };
+    if (count === null || !start || !end || start >= end) return { ok: false, error: `${WEEKDAY_NAMES[day]}s need a number of weeks and a start before the end time (for example 8 am to 12 pm).` };
+    parsed = { kind: "weekday", day, count, startTime: start, endTime: end };
   } else if (window?.kind === "business_days") {
     const days = int(window.days, 1, 14);
     if (days === null) return { ok: false, error: "Say how many business days: 1 to 14." };
@@ -61,7 +73,7 @@ export function parseReturnVisitPolicy(raw: unknown): ParsedPolicy {
     if (withinDays === null) return { ok: false, error: "Say how many days ahead to look: 1 to 30." };
     parsed = { kind: "first_free", withinDays };
   }
-  if (!parsed) return { ok: false, error: "Choose Saturdays, within some business days, or the first free time." };
+  if (!parsed) return { ok: false, error: "Choose a day of the week, within some business days, or the first free time." };
 
   const types = Array.isArray(value.appliesTo) ? value.appliesTo : DEFAULT_RETURN_VISIT_TYPES;
   const appliesTo = [...new Set(types)].filter((type): type is ComplaintType => (COMPLAINT_TYPES as readonly unknown[]).includes(type));
@@ -82,11 +94,12 @@ const TYPE_WORDS: Partial<Record<ComplaintType, string>> = {
 
 /** The rule read back in plain words, for the owner to approve (§10.10). */
 export function describeReturnVisitPolicy(policy: Omit<ReturnVisitPolicy, "version">): string {
-  const when = policy.window.kind === "saturdays"
-    ? `the next ${policy.window.count === 1 ? "Saturday" : `${policy.window.count} Saturdays`}, ${clockLabel(policy.window.startTime)} to ${clockLabel(policy.window.endTime)}`
-    : policy.window.kind === "business_days"
-      ? `within ${policy.window.days} business day${policy.window.days === 1 ? "" : "s"}`
-      : `the first free time in the next ${policy.window.withinDays} days`;
+  const window = policy.window;
+  const when = window.kind === "saturdays" || window.kind === "weekday"
+    ? `the next ${window.count === 1 ? WEEKDAY_NAMES[window.kind === "weekday" ? window.day : 6] : `${window.count} ${WEEKDAY_NAMES[window.kind === "weekday" ? window.day : 6]}s`}, ${clockLabel(window.startTime)} to ${clockLabel(window.endTime)}`
+    : window.kind === "business_days"
+      ? `within ${window.days} business day${window.days === 1 ? "" : "s"}`
+      : `the first free time in the next ${window.withinDays} days`;
   const what = policy.appliesTo.map((type) => TYPE_WORDS[type] ?? type).join(" or ");
   return `When a verified customer says ${what} about a job we completed in the last ${policy.maxJobAgeDays} days, offer two free times ${when}, ${policy.noCharge ? "at no charge" : "charged as usual"}, with the same technician if free. At most ${policy.weeklyLimit} return visits a week. You confirm each offer.`;
 }

@@ -53,7 +53,7 @@ export type ActionDeps = {
    * (lib/customer/server.ts ensureCustomerAccount).
    * Throws when the address already belongs to a customer with different details.
    */
-  ensureCustomer(input: { businessId: string; email: string; fullName: string; phone: string; actorUid: string }): Promise<{ uid: string; created: boolean; welcomeEmailSent?: boolean }>;
+  ensureCustomer(input: { businessId: string; email: string; fullName: string; phone: string; actorUid: string; sendInvite?: boolean }): Promise<{ uid: string; created: boolean; welcomeEmailSent?: boolean }>;
   /** The one customer of this business with this email, or null. */
   findCustomer(businessId: string, email: string): Promise<string | null>;
   /** Adds a pending request under a fixed id; returns the existing one when it was already added. */
@@ -99,6 +99,8 @@ export type ActionDeps = {
   staffCheckIns(businessId: string, staffUid: string): Promise<StaffCheckIn[]>;
   customerRecords(businessId: string, email: string): Promise<Pick<MailboxCustomerContext, "jobs" | "inspections" | "quotes"> | null>;
   businessHours(businessId: string, fromDate: string, toDate: string): Promise<{ startTime: string | null; endTime: string | null; openDays: number[] | null; closedDates: string[] }>;
+  /** Morning and afternoon sessions per day and whether they are full (computeRequestSessionDays), for free times in a reply. */
+  sessionDays?(businessId: string, fromDate: string, toDate: string): Promise<{ date: string; sessions: { timeRange: "morning" | "afternoon"; exists: boolean; full: boolean }[] }[]>;
   /**
    * Sends the platform's own quote or invoice email again (enqueueDocumentEmail), only to the
    * customer address on the document, and only when it is `requester`. The same key is a no-op.

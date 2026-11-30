@@ -8,11 +8,13 @@ import { checkStyleLine } from "@/lib/ai/email/style";
 import { BUILT_IN_EMAIL_KINDS } from "@/lib/ai/email/types";
 import {
   canTurnKindOff,
+  emailGroundedAutoSendEnabled,
   emailTriageAvailable,
   getEmailSettings,
   updateEmailSettings,
   type EmailSettings,
 } from "@/lib/ai/email/settings";
+import { groundedTrial } from "@/lib/ai/email/grounded-trial";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
 
@@ -22,6 +24,8 @@ export const runtime = "nodejs";
 const patchSchema = z.object({
   enabled: z.boolean().optional(),
   paused: z.boolean().optional(),
+  /** Sophie sends checked answers from published knowledge herself (§8.4). */
+  groundedAutoSend: z.boolean().optional(),
   summaryHour: z.number().int().min(0).max(23).optional(),
   /** "Stop sorting these" for one type, or back on (§5.1). */
   kindOff: z.object({
@@ -46,6 +50,8 @@ const json = (body: unknown, status = 200) => Response.json(body, {
 const view = (settings: EmailSettings) => ({
   available: true,
   ...settings,
+  // The platform switches must allow it before the owner's own switch means anything.
+  groundedAutoSendAvailable: emailGroundedAutoSendEnabled(),
   safetyReply: { version: SAFETY_TEMPLATE_VERSION, approved: settings.safetyReplyVersion === SAFETY_TEMPLATE_VERSION },
 });
 
@@ -70,7 +76,8 @@ export async function GET(request: Request) {
       safetyReplyText(auth.businessId, settings),
       styleSuggestion(adminDb, auth.businessId, settings.style).catch(() => null),
     ]);
-    return json({ ...view(settings), safetyReplyText: safetyText, styleSuggestion: suggestion });
+    const trial = await groundedTrial(adminDb, auth.businessId).catch(() => null);
+    return json({ ...view(settings), safetyReplyText: safetyText, styleSuggestion: suggestion, groundedTrial: trial });
   } catch {
     return json({ error: "Could not load Sophie's email settings." }, 500);
   }
@@ -86,6 +93,14 @@ export async function PATCH(request: Request) {
     if (!patch.success) return json({ error: "Enter valid email settings." }, 400);
     if (typeof patch.data.safetyReplyVersion === "number" && patch.data.safetyReplyVersion !== SAFETY_TEMPLATE_VERSION) {
       return json({ error: "The safety reply changed since you opened it. Look at it again." }, 409);
+    }
+    // Sophie may answer by herself only after the owner has sent enough of her answers as written (§8.4).
+    if (patch.data.groundedAutoSend === true) {
+      const current = await getEmailSettings(adminDb, auth.businessId);
+      const trial = await groundedTrial(adminDb, auth.businessId);
+      if (!current.groundedAutoSend && !trial.eligible) {
+        return json({ error: `Send ${trial.needed} of Sophie's answers as written first (${trial.sent} so far), then you can let her answer herself.` }, 409);
+      }
     }
     if (patch.data.style) {
       for (const key of ["greeting", "greetingUnknown", "signOff"] as const) {

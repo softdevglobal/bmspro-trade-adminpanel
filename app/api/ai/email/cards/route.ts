@@ -1,5 +1,9 @@
 import { actionLabel, PICKABLE_EXAMPLES } from "@/lib/ai/email/action-list";
 import { listCards } from "@/lib/ai/email/cards";
+import { fillFromSavedCustomers } from "@/lib/ai/email/customer-prefill";
+import { fillFreeTimes } from "@/lib/ai/email/free-sessions";
+import { emailActionDeps } from "@/lib/ai/agent/handlers";
+import { computeRequestSessionDays } from "@/lib/calendar/slot-occupancy";
 import { pickableKinds } from "@/lib/ai/email/kinds";
 import { emailTriageAvailable, getEmailSettings } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
@@ -22,11 +26,20 @@ export async function GET(request: Request) {
       listCards(adminDb, auth.businessId),
       pickableKinds(adminDb, auth.businessId),
     ]);
+    // A saved customer's phone comes from their own records. Best effort: the form is still usable without it.
+    const filled = await fillFromSavedCustomers(adminDb, auth.businessId, cards).catch(() => cards);
+    // The first free sessions in your calendar for a card that adds a request. Nothing is booked.
+    const actionDeps = emailActionDeps(adminDb);
+    const timed = await fillFreeTimes({
+      timeZone: actionDeps.timeZone,
+      businessHours: actionDeps.businessHours,
+      sessionDays: computeRequestSessionDays,
+    }, auth.businessId, filled).catch(() => filled);
     return json({
       available: true,
       enabled: settings.enabled,
       paused: settings.paused,
-      cards,
+      cards: timed,
       // Built-in types and the owner's own; "Do something else" offers the whole fixed list.
       kinds,
       actions: PICKABLE_EXAMPLES.map((action) => ({ action, label: actionLabel(action) })),

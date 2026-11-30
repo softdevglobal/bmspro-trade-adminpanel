@@ -21,13 +21,15 @@ import { examplesAgree, memoryText } from "./memory";
 import { precheck, type PrecheckResult } from "./precheck";
 import { askedDay, asksMoreThanHours } from "./hours";
 import { defaultActions } from "./action-list";
+import type { GroundedDraft, GroundedInput } from "./grounded-draft";
+import { recordGroundedDecision } from "./grounded-auto";
 import { applyReplyCommand } from "./replies";
 import { approvedTemplateForKind, customTemplateRef, withLearnedReply } from "./reply-learning";
 import { isSafetyEmail } from "./safety";
 import { matchRule, recordRuleDecision } from "./rules";
 import { lookupSender, senderKey } from "./senders";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
-import type { EmailTriageResult, EmailUrgency, ExampleHit } from "./types";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
+import type { EmailAction, EmailTriageResult, EmailUrgency, ExampleHit } from "./types";
 
 /**
  * Sorts one new email: the `email.received` handler (docs/sophie-email-learning-and-auto-reply.md
@@ -66,6 +68,8 @@ export type TriageDeps = {
   embeddingModel: string;
   nearestExamples(businessId: string, vector: number[]): Promise<ExampleHit[]>;
   classify(input: ClassifierInput): Promise<WriterResult<EmailTriageResult>>;
+  /** §8.3a: an answer to a general question from published knowledge (grounded-draft.ts). Off unless AI_EMAIL_GROUNDED_DRAFTS_ENABLED. */
+  groundedDraft?(input: GroundedInput): Promise<GroundedDraft>;
   /** Tells the owner about a new card, by urgency (cards.ts notifyNewCard). Best effort. */
   notify?(card: { businessId: string; triageId: string; urgency: EmailUrgency; senderName: string; subject: string }): Promise<unknown>;
 };
@@ -232,6 +236,7 @@ export async function triageEmail(
       ruleVersion: null,
       ruleActions: null,
       kindActions: null,
+      groundedDraft: null,
       safety: false,
       ruleReason: null,
       replyCommand: null,
@@ -409,10 +414,55 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
       documentType: check.document?.type === "quote" || check.document?.type === "invoice" ? check.document.type : null,
     }), customTemplateRef(learned.id))
     : ownKindActions;
+  // §8.3a: a general question is answered from published knowledge, for the owner to read and send.
+  // Only a plain, unflagged enquiry from a real person that no rule has already settled. A failure
+  // here never fails the sort: the card is simply the ordinary one.
+  let grounded: (GroundedDraft & { at: number }) | null = null;
+  if (
+    result && result.kind === "customer_enquiry" && status === "new" && !safety && !check.neverReply
+    && result.flags.length === 0 && flags.length === 0 && command === null
+    && deps.groundedDraft && emailGroundedDraftsEnabled(env)
+  ) {
+    const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text })
+      .catch((error): GroundedDraft => { console.error("[ai/email] grounded draft failed", (error as Error)?.name); return { status: "none", reason: "ai_failed" }; });
+    grounded = { ...draft, at: now };
+  }
+  // With a draft, the suggested reply is the answer instead of "we'll get back to you". The owner's own
+  // saved reply for this type (R2) keeps priority, and so does one of the owner's own types.
+  let suggestedActions = kindActions;
+  if (grounded?.status === "ready" && result) {
+    const base = kindActions ?? defaultActions(result.kind, {
+      friendlyType: result.friendlyType, customerIntent: result.customerIntent, complaintType: result.complaintType,
+      documentType: check.document?.type === "quote" || check.document?.type === "invoice" ? check.document.type : null,
+    });
+    const swapped = base.map((action): EmailAction => action.kind === "reply" && action.template === "enquiry_received" ? { kind: "reply", template: "grounded_answer" } : action);
+    if (swapped.some((action, index) => action !== base[index])) suggestedActions = swapped;
+  }
+  // The owner let Sophie answer these herself (§8.4): the decision and its event first, like a rule's, so a
+  // run that dies before the row is written redoes both safely. Never in practice mode or while paused.
+  // The send is checked again when it runs, and anything the reply gate refuses goes back to a card.
+  if (
+    result && grounded?.status === "ready" && status === "new" && !shadow && !settings.paused
+    && settings.groundedAutoSend && emailGroundedAutoSendEnabled(env)
+  ) {
+    // A stranger whose email passed the provider's own authentication is registered as a customer on her own
+    // (no invite), when the email gives a name and phone. Anyone else, or a spoofable From, is not.
+    const registerStranger = identity.level === "none" && identity.auth === "pass" && !check.neverReply;
+    await recordGroundedDecision(db, {
+      businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+      senderKey: senderKey(event.businessId, message.fromAddress), guessedKind: result.kind,
+      register: registerStranger ? { fullName: result.extracted.customerName || message.fromName, phone: result.extracted.phone } : null,
+    }, now);
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = "auto:grounded_answer";
+  }
   const sorted = await finish({
     ...known,
     ...ruleFields,
-    kindActions,
+    kindActions: suggestedActions,
+    groundedDraft: grounded,
     safety,
     ...hoursFields,
     replyCommand: command,

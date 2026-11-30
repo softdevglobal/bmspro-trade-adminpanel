@@ -12,7 +12,7 @@ import { cardPush, cardUrgency } from "../cards";
 import { EMAIL_DECISIONS_COLLECTION, EMAIL_TRIAGE_COLLECTION } from "../collections";
 import { DETAIL_ACTIONS } from "../details";
 import { demoteRule, ruleStillActive } from "../rules";
-import { emailAutoEnabled, emailAutoReplyEnabled, getEmailSettings } from "../settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
 import type { ActionResult, ActionResultStatus, EmailAction, EmailActionKind, EmailDecision } from "../types";
 import type { ActionContext, ActionDeps, ActionHandler } from "./context";
 import { markRead, moveFolder } from "./mailbox";
@@ -109,7 +109,7 @@ function contextFor(deps: ActionDeps, triageId: string, loaded: { decision: Docu
     triageId,
     triage: loaded.triage,
     message: loaded.message,
-    authority: loaded.decision.via === "rule" ? "rule" : "owner",
+    authority: loaded.decision.via === "rule" || loaded.decision.via === "grounded" ? "rule" : "owner",
     actorUid: String(loaded.decision.decidedBy ?? ""),
     decision: loaded.decision,
     action,
@@ -138,7 +138,7 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
   return db.runTransaction(async (tx) => {
     const [decisionSnap, triageSnap] = [await tx.get(decisionRef), await tx.get(triageRef)];
     const decision = decisionSnap.data();
-    if (!decision || decision.via !== "rule" || decision.actionsStatus !== "pending") return false;
+    if (!decision || (decision.via !== "rule" && decision.via !== "grounded") || decision.actionsStatus !== "pending") return false;
     const started = Object.values((decision.results ?? {}) as Record<string, ActionResult>).some((result) => result?.status !== "failed");
     if (started || triageSnap.data()?.decisionId !== triageId) return false;
     tx.delete(decisionRef);
@@ -172,9 +172,13 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   const actions = (decision.actions ?? []) as EmailAction[];
   // A rule decision is checked again now: the exact rule version must still be approved and
   // automatic, and automatic actions still allowed. Otherwise the owner decides (T08).
-  const viaRule = decision.via === "rule";
+  // "grounded": Sophie answered a general question herself because the owner switched that on (§8.4). It is
+  // checked again now, like a rule: both the platform switch and the business's own switch must still be on.
+  const viaRule = decision.via === "rule" || decision.via === "grounded";
   let ruleLevel: AutomationLevel = "suggest";
-  if (viaRule && typeof decision.ruleId === "string" && typeof decision.ruleVersion === "number") {
+  if (decision.via === "grounded") {
+    ruleLevel = settings.groundedAutoSend && emailGroundedAutoSendEnabled(env) ? "auto" : "suggest";
+  } else if (viaRule && typeof decision.ruleId === "string" && typeof decision.ruleVersion === "number") {
     ruleLevel = await ruleStillActive(deps.db, businessId, decision.ruleId, decision.ruleVersion) ? "auto" : "suggest";
   }
   const autoAllowed = emailAutoEnabled(env);
@@ -206,7 +210,9 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
       authority: viaRule ? { kind: "rule", level: ruleLevel } : { kind: "owner_approved" },
       autoAllowed: viaRule ? (SENDS_EMAIL.has(action.kind) ? autoReplyAllowed : autoAllowed) : true,
       // Saving customers and adding requests need details the owner confirms: never by a rule.
-      neverAuto: DETAIL_ACTIONS.includes(action.kind) || NEVER_BY_RULE.has(action.kind),
+      // Sophie registers a stranger herself only on an answer she sends on her own (grounded-auto.ts); a customer
+      // is never saved by a learned rule, and a request is never added without the owner's confirmed details.
+      neverAuto: (DETAIL_ACTIONS.includes(action.kind) && !(decision.via === "grounded" && action.kind === "save_customer")) || NEVER_BY_RULE.has(action.kind),
       dedupeKeyUsed: false,
       stillNeeded: loaded.message !== null || action.kind === "ignore",
       contact: null,

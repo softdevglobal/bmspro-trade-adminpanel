@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 
 type Window =
   | { kind: "saturdays"; count: number; startTime: string; endTime: string }
+  | { kind: "weekday"; day: number; count: number; startTime: string; endTime: string }
   | { kind: "business_days"; days: number }
   | { kind: "first_free"; withinDays: number };
 
@@ -33,6 +34,7 @@ async function api<T>(user: User, init: RequestInit = {}): Promise<T> {
 
 const INPUT = "rounded-lg border border-outline-variant bg-surface px-3 py-2 text-[13px] text-on-surface";
 const BUTTON = "inline-flex h-9 items-center justify-center rounded-lg px-3 text-[13px] font-semibold disabled:opacity-50";
+const DAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 const COVERS: [string, string][] = [
   ["work_unfinished", "The work isn't finished"], ["repeat_fault", "The same fault is back"], ["quality", "Quality of work"],
   ["missed_visit", "A visit was missed"], ["late_arrival", "We were late"], ["no_update", "No update"],
@@ -47,7 +49,9 @@ const COVERS: [string, string][] = [
 export function ComplaintPolicySettings() {
   const { user } = useAuth();
   const [policies, setPolicies] = useState<Policies | null>(null);
-  const [kind, setKind] = useState<Window["kind"]>("saturdays");
+  // "On a set day" covers Saturdays too: a rule saved as "saturdays" opens as day 6.
+  const [kind, setKind] = useState<"weekday" | "business_days" | "first_free">("weekday");
+  const [day, setDay] = useState(6);
   const [count, setCount] = useState(2);
   const [startTime, setStartTime] = useState("08:00");
   const [endTime, setEndTime] = useState("12:00");
@@ -71,8 +75,11 @@ export function ComplaintPolicySettings() {
         if (result.compensation) setEntries(result.compensation.entries);
         const rule = result.returnVisit;
         if (rule) {
-          setKind(rule.window.kind);
-          if (rule.window.kind === "saturdays") { setCount(rule.window.count); setStartTime(rule.window.startTime); setEndTime(rule.window.endTime); }
+          setKind(rule.window.kind === "saturdays" ? "weekday" : rule.window.kind);
+          if (rule.window.kind === "saturdays" || rule.window.kind === "weekday") {
+            setDay(rule.window.kind === "weekday" ? rule.window.day : 6);
+            setCount(rule.window.count); setStartTime(rule.window.startTime); setEndTime(rule.window.endTime);
+          }
           if (rule.window.kind === "business_days") setDays(rule.window.days);
           if (rule.window.kind === "first_free") setWithinDays(rule.window.withinDays);
           setAppliesTo(rule.appliesTo);
@@ -99,7 +106,7 @@ export function ComplaintPolicySettings() {
   }
 
   if (!policies || !loaded) return null;
-  const window: Window = kind === "saturdays" ? { kind, count, startTime, endTime } : kind === "business_days" ? { kind, days } : { kind, withinDays };
+  const window: Window = kind === "weekday" ? { kind, day, count, startTime, endTime } : kind === "business_days" ? { kind, days } : { kind, withinDays };
   const rule = policies.returnVisit;
   const isApproved = !!rule && policies.returnVisitApprovedVersion === rule.version;
   const setEntry = (index: number, entry: Entry) => setEntries((current) => current.map((item, at) => (at === index ? entry : item)));
@@ -113,17 +120,22 @@ export function ComplaintPolicySettings() {
           <p className="text-xs text-on-surface-variant">Sophie finds two free times that fit this and shows them on a complaint. You choose, and you confirm every offer. She never books it.</p>
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1 text-[12px] text-on-surface-variant">Times
-              <select value={kind} disabled={busy} className={INPUT} onChange={(event) => setKind(event.target.value as Window["kind"])}>
-                <option value="saturdays">On Saturdays</option>
+              <select value={kind} disabled={busy} className={INPUT} onChange={(event) => setKind(event.target.value as typeof kind)}>
+                <option value="weekday">On a set day each week</option>
                 <option value="business_days">Within some business days</option>
                 <option value="first_free">The first free time</option>
               </select>
             </label>
-            {kind === "saturdays" ? (
+            {kind === "weekday" ? (
               <>
+                <label className="grid gap-1 text-[12px] text-on-surface-variant">Day
+                  <select value={day} disabled={busy} className={INPUT} onChange={(event) => setDay(Number(event.target.value))}>
+                    {DAYS.map((name, index) => <option key={name} value={index}>{name}</option>)}
+                  </select>
+                </label>
                 <label className="grid gap-1 text-[12px] text-on-surface-variant">Next
                   <select value={count} disabled={busy} className={INPUT} onChange={(event) => setCount(Number(event.target.value))}>
-                    {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} Saturday{n === 1 ? "" : "s"}</option>)}
+                    {[1, 2, 3, 4].map((n) => <option key={n} value={n}>{n} {DAYS[day]}{n === 1 ? "" : "s"}</option>)}
                   </select>
                 </label>
                 <label className="grid gap-1 text-[12px] text-on-surface-variant">From

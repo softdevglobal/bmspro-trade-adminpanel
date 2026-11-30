@@ -32,8 +32,8 @@ const SUMMARY_MAX = 300;
 export type EmailKindOption = { kind: EmailKind; description: string };
 
 export const BUILT_IN_KIND_DESCRIPTIONS: Record<(typeof BUILT_IN_EMAIL_KINDS)[number], string> = {
-  inspection_request: "asks for someone to come and look at a problem or give a quote on site",
-  job_request: "asks for specific work to be done",
+  inspection_request: "reports a fault or an unclear problem and asks for someone to come and look at it, or asks for a site visit to assess before any work is decided",
+  job_request: "asks for specific named work to be done or quoted, such as replacing, installing or repairing something (\"a quote to replace 3 downlights\" is a job request)",
   customer_enquiry: "a question about services, areas, prices or availability, not about their own booking",
   customer_question: "a known customer asks about their own booking, request, quote, invoice or past job",
   hours_question: "asks whether the business is open, or its opening hours",
