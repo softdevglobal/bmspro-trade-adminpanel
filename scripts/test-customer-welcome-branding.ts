@@ -24,11 +24,12 @@ const hooks = registerHooks({ resolve(specifier: string, context: unknown, next:
   if (specifier in mocks) return { url: "data:text/javascript," + encodeURIComponent(mocks[specifier]), format: "commonjs", shortCircuit: true };
   if (specifier === "@/lib/email/templates") return next(new URL("lib/email/templates/customer-welcome.ts", suite).href, context);
   if (specifier.startsWith("@/")) return next(new URL(specifier.slice(2) + ".ts", suite).href, context);
+  if (specifier.startsWith("../lib/") && !specifier.endsWith(".ts")) return next(specifier + ".ts", context);
   return next(specifier, context);
 }});
 
 test("enquiry provisioning uses the correct business name, logo and activation instructions", async () => {
-  const { ensureCustomerAccount } = await import("../lib/customer/server.ts");
+  const { ensureCustomerAccount } = await import("../lib/customer/server");
   const inquiry = { email: "customer@example.test", fullName: "Test Customer", phone: "0412345678", context: "onboarding" as const, preserveExistingProfile: true };
   await ensureCustomerAccount({ ...inquiry, businessId: "spark" });
   const email = state.emails.at(-1);
@@ -54,7 +55,7 @@ test("enquiry provisioning uses the correct business name, logo and activation i
 });
 
 test("existing-account copy links to the tenant account only, never bare /booknow", async () => {
-  const { sendCustomerWelcomeEmail } = await import("../lib/email/templates/customer-welcome.ts");
+  const { sendCustomerWelcomeEmail } = await import("../lib/email/templates/customer-welcome");
   state.emailOk = true;
   const input = { email: "customer@example.test", phone: "0412345678", businessName: "Safe Spark Electrical", context: "onboarding" as const };
   await sendCustomerWelcomeEmail({ ...input, bookingSlug: "safe-spark" });
@@ -65,7 +66,7 @@ test("existing-account copy links to the tenant account only, never bare /bookno
 });
 
 test("platform branding is unchanged in other email templates", async () => {
-  const { renderEmail } = await import("../lib/email/layout.ts");
+  const { renderEmail } = await import("../lib/email/layout");
   assert.match(renderEmail({ title: "Other email", body: "Body", businessName: "Example" }), /Example · powered by BMS Pro Trade/);
 });
 
@@ -74,7 +75,7 @@ after(() => hooks.deregister());
 
 
 test("a new service request receipt uses the business identity, not the platform", async () => {
-  const { sendInspectionCustomerNotificationEmail } = await import("../lib/email/templates/inspection-customer-notification.ts");
+  const { sendInspectionCustomerNotificationEmail } = await import("../lib/email/templates/inspection-customer-notification");
   await sendInspectionCustomerNotificationEmail({
     type: "request_created",
     customerEmail: "customer@example.test",
