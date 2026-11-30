@@ -8,7 +8,7 @@ import { runDecisionActions } from "../lib/ai/email/actions";
 import type { ActionDeps, ReplySend } from "../lib/ai/email/actions/context";
 import { actionsKey, defaultActions, parseActions } from "../lib/ai/email/action-list";
 import { readTriageHeaders } from "../lib/ai/email/headers";
-import { checkReplyGate, type ReplyGateFacts } from "../lib/ai/email/reply-gate";
+import { autoReplyDailyCap, checkReplyGate, type ReplyGateFacts } from "../lib/ai/email/reply-gate";
 import { applyReplyCommand, replyCommand, replyThreadId } from "../lib/ai/email/replies";
 import { offerThreshold } from "../lib/ai/email/rules";
 import { senderKey } from "../lib/ai/email/senders";
@@ -281,4 +281,244 @@ test("a retry after the reply was already queued doesn't send it again", async (
   const refused = setup({ sendResult: { ok: false, error: "Reconnect your mailbox before sending.", code: "needs_reconnect" } });
   await refused.run();
   assert.equal(refused.result()?.status, "manual");
+});
+
+// ---- Sophie answers a general question herself (§8.4) ------------------------------------------
+
+const GROUNDED_ENV = { ...ENV, AI_EMAIL_GROUNDED_DRAFTS_ENABLED: "true", AI_EMAIL_GROUNDED_AUTO_SEND_ENABLED: "true" };
+const GROUNDED: EmailAction = { kind: "reply", template: "grounded_answer" };
+const DRAFT_TEXT = "Yes, we install video intercoms. A standard install takes about 2 hours.";
+
+function groundedSetup(options: { env?: Record<string, string>; settings?: Row; draft?: Row | null; decision?: Row } = {}) {
+  const s = setup({
+    env: options.env ?? GROUNDED_ENV,
+    decision: { via: "grounded", decidedBy: "sophie", confirmedKind: "customer_enquiry", actions: [GROUNDED], ...options.decision },
+  });
+  s.table("ai_email_settings").set(BIZ, { businessId: BIZ, groundedAutoSend: true, ...options.settings });
+  s.table("ai_email_triage").set(ID, {
+    ...s.table("ai_email_triage").get(ID)!, status: "auto_done", decisionId: ID,
+    groundedDraft: options.draft === undefined ? { status: "ready", text: DRAFT_TEXT, sources: [{ sourceId: "s1", title: "Video intercoms" }], dropped: 0 } : options.draft,
+  });
+  return s;
+}
+
+test("with the owner's switch on, the checked answer is sent by itself, threaded, once, as Sophie", async () => {
+  const s = groundedSetup();
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent.length, 1);
+  const [send] = s.sent;
+  assert.equal(send.to, "priya@customer.example");
+  assert.equal(send.idempotencyKey, `sophie-reply-${ID}-grounded_answer`);
+  assert.ok(send.bodyText.includes(DRAFT_TEXT));
+  assert.ok(send.bodyText.includes("Sophie · AI assistant at Northside Workshop"));
+  assert.equal(s.result()?.status, "done");
+  assert.equal(await s.run(), "nothing_to_run");
+  assert.equal(s.sent.length, 1);
+});
+
+test("the owner's own switch off, or the platform switch off: nothing is sent and the email goes back to a card", async () => {
+  for (const s of [groundedSetup({ settings: { groundedAutoSend: false } }), groundedSetup({ env: { ...ENV, AI_EMAIL_GROUNDED_DRAFTS_ENABLED: "true" } })]) {
+    assert.match(await s.run(), /^returned:/);
+    assert.equal(s.sent.length, 0);
+    assert.equal(s.table("ai_email_triage").get(ID)?.status, "new");
+  }
+});
+
+test("pause stops it, and practice mode sends nothing", async () => {
+  const paused = groundedSetup({ settings: { paused: true } });
+  assert.match(await paused.run(), /^returned:/);
+  assert.equal(paused.sent.length, 0);
+  const practice = groundedSetup({ env: { ...GROUNDED_ENV, AI_AGENT_DRY_RUN: "true" } });
+  await practice.run();
+  assert.equal(practice.sent.length, 0);
+});
+
+test("the reply gate still applies: at 11 pm it waits for 7 am, and newer email or a STOP means no automatic answer", async () => {
+  const night = groundedSetup();
+  await assert.rejects(night.run(NIGHT), (error: unknown) => error instanceof AgentHoldError && error.until === SEVEN_AM);
+  assert.equal(night.sent.length, 0);
+  assert.equal(await night.run(SEVEN_AM), "actions:done");
+  assert.equal(night.sent.length, 1);
+
+  const newer = groundedSetup();
+  newer.table("email_messages").set("conn-a_x0", { businessId: BIZ, connectionId: "conn-a", threadId: "t1", folder: "inbox", messageIdHeader: "<m2@customer.example>", sentAt: Timestamp.fromMillis(NOON - 1000) });
+  await newer.run();
+  assert.equal(newer.sent.length, 0);
+  assert.match(newer.result()!.summary, /newer email/);
+
+  const already = groundedSetup();
+  already.table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, replyCount: 1, lastReplyAt: Timestamp.fromMillis(NOON - 60_000), sentMessageIds: [], personRequested: false });
+  await already.run();
+  assert.equal(already.sent.length, 0, "one automatic reply per conversation per day");
+});
+
+test("no checked draft on the row means nothing is sent", async () => {
+  for (const draft of [null, { status: "none", reason: "no_knowledge" }]) {
+    const s = groundedSetup({ draft });
+    await s.run();
+    assert.equal(s.sent.length, 0);
+    assert.equal(s.result()?.status, "needs_details");
+  }
+});
+
+test("a learned rule can never send an AI-written answer, even an approved one", async () => {
+  const s = groundedSetup({ decision: { via: "rule", ruleId: "r".repeat(40), ruleVersion: 1 } });
+  s.table("ai_email_rules").set("r".repeat(40), { businessId: BIZ, status: "approved", level: "auto", version: 1 });
+  await s.run();
+  assert.equal(s.sent.length, 0);
+  assert.equal(s.result()?.status, "manual");
+});
+
+// ---- The daily limit for automatic replies is adjustable -----------------------------------
+
+test("AI_EMAIL_AUTO_REPLY_DAILY_CAP: 50 by default, whole numbers from 1 to 1000 otherwise", () => {
+  assert.equal(autoReplyDailyCap({}), 50);
+  assert.equal(autoReplyDailyCap({ AI_EMAIL_AUTO_REPLY_DAILY_CAP: "200" }), 200);
+  assert.equal(autoReplyDailyCap({ AI_EMAIL_AUTO_REPLY_DAILY_CAP: " 5 " }), 5);
+  for (const bad of ["0", "-3", "1001", "lots", "2.5", ""]) assert.equal(autoReplyDailyCap({ AI_EMAIL_AUTO_REPLY_DAILY_CAP: bad }), 50, bad);
+});
+
+test("the gate uses the limit it is given, and the owner's tap is never limited", () => {
+  assert.deepEqual(gate({ repliesToday: 49 }), { outcome: "send" });
+  assert.equal(gate({ repliesToday: 50 }).outcome, "hold");
+  assert.deepEqual(gate({ repliesToday: 50, dailyCap: 200 }), { outcome: "send" });
+  assert.equal(gate({ repliesToday: 3, dailyCap: 3 }).outcome, "hold");
+  assert.deepEqual(gate({ authority: "owner", repliesToday: 500, dailyCap: 3 }), { outcome: "send" });
+});
+
+function cappedRule(cap: string) {
+  const s = setup({ env: { ...ENV, AI_EMAIL_AUTO_REPLY_DAILY_CAP: cap }, decision: { via: "rule", decidedBy: "sophie", ruleId: "r".repeat(40), ruleVersion: 1 } });
+  s.table("ai_email_rules").set("r".repeat(40), { businessId: BIZ, status: "approved", level: "auto", version: 1 });
+  // Already one reply today (12 pm 26 November in Melbourne).
+  s.table("ai_email_settings").set(BIZ, { businessId: BIZ, replyDay: "2026-11-26", replyCount: 1 });
+  return s;
+}
+
+test("a rule's reply waits for 7 am tomorrow once the limit from .env is used up, and goes if the limit is higher", async () => {
+  const used = cappedRule("1");
+  await assert.rejects(used.run(), (error: unknown) => error instanceof AgentHoldError && error.until === SEVEN_AM);
+  assert.equal(used.sent.length, 0);
+
+  const room = cappedRule("5");
+  assert.equal(await room.run(), "actions:done");
+  assert.equal(room.sent.length, 1);
+});
+
+// ---- Free times in the "request received" reply -----------------------------------------------
+
+const allFree = async (_businessId: string, from: string) => Array.from({ length: 14 }, (_, index) => ({
+  date: new Date(Date.parse(`${from}T00:00:00Z`) + index * 86_400_000).toISOString().slice(0, 10),
+  sessions: (["morning", "afternoon"] as const).map((timeRange) => ({ timeRange, exists: true, full: false })),
+}));
+
+function offerSetup(options: { offer?: boolean; details?: Row; noCalendar?: boolean } = {}) {
+  const s = setup({
+    env: { ...ENV, ...(options.offer === false ? {} : { AI_EMAIL_OFFER_TIMES_IN_REPLY: "true" }) },
+    decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" }, ...options.details } },
+  });
+  if (!options.noCalendar) s.deps.sessionDays = allFree;
+  return s;
+}
+
+test("with the switch on, the 'request received' reply offers the first free times, and books nothing", async () => {
+  const s = offerSetup();
+  assert.equal(await s.run(), "actions:done");
+  const body = s.sent[0].bodyText;
+  // 12 pm Thursday 26 November in Melbourne: tomorrow is Friday, then Monday (open Monday to Friday).
+  assert.ok(body.includes("These times are free at the moment: Friday 27 November, morning; Friday 27 November, afternoon; Monday 30 November, morning."), body);
+  assert.ok(body.includes("If one suits you, reply with it and we'll confirm. Nothing is booked yet."));
+  assert.equal(s.table("jobs").size ?? 0, 0, "nothing is booked");
+});
+
+test("a time the owner picked on the card is offered first", async () => {
+  const s = offerSetup({ details: { preferredSlots: [{ date: "2026-11-30", timeRange: "afternoon" }] } });
+  await s.run();
+  assert.ok(s.sent[0].bodyText.includes("These times are free at the moment: Monday 30 November, afternoon; Friday 27 November, morning; Friday 27 November, afternoon."), s.sent[0].bodyText);
+});
+
+test("without the switch, or without the calendar, the reply is exactly as before", async () => {
+  for (const s of [offerSetup({ offer: false }), offerSetup({ noCalendar: true })]) {
+    await s.run();
+    assert.ok(!s.sent[0].bodyText.includes("These times are free"), s.sent[0].bodyText);
+    assert.ok(s.sent[0].bodyText.includes("we'll be in touch to confirm a time"));
+  }
+});
+
+test("the free-times paragraph is only ever part of the 'request received' reply", () => {
+  const facts = { ...FACTS, freeTimes: ["Friday 27 November, morning"] };
+  const request = renderReply("request_received", facts, DEFAULT_STYLE);
+  assert.ok(request.ok && request.body.includes("Friday 27 November, morning"));
+  const enquiry = renderReply("enquiry_received", facts, DEFAULT_STYLE);
+  assert.ok(enquiry.ok && !enquiry.body.includes("Friday 27 November"));
+});
+
+// ---- Sophie is a named sender, and registers strangers herself --------------------------------------
+
+test("Sophie's own mail is allowed in her own name, only while her switches are on", async () => {
+  const { agentMaySend, AGENT_SENDER, isAgentMail } = await import("../lib/email-integration/agent-sender");
+  assert.equal(AGENT_SENDER, "sophie");
+  assert.equal(agentMaySend({ agentEnabled: true, sortingOn: true, paused: false }), true);
+  assert.equal(agentMaySend({ agentEnabled: false, sortingOn: true, paused: false }), false, "her platform switch is off");
+  assert.equal(agentMaySend({ agentEnabled: true, sortingOn: false, paused: false }), false, "sorting is off for the business");
+  assert.equal(agentMaySend({ agentEnabled: true, sortingOn: true, paused: true }), false, "Pause also stops mail that is already queued");
+  assert.equal(isAgentMail({ actorId: "sophie", origin: "agent" }), true);
+  assert.equal(isAgentMail({ actorId: "sophie", origin: "owner" }), false, "someone naming sophie as the actor is refused");
+  assert.equal(isAgentMail({ actorId: "sophie" }), false);
+  assert.equal(isAgentMail({ actorId: "staff-uid-9", origin: "agent" }), false, "a person's own id is checked as a person");
+});
+
+const SAVE: EmailAction = { kind: "save_customer" };
+const STRANGER = { fullName: "Alex Morgan", phone: "0412 000 111", address: { street: "", suburb: "", state: "", postcode: "" }, preferredSlots: [], title: "", description: "" };
+
+function registerSetup(options: { details?: Row | null; autoRegister?: string; ensure?: ActionDeps["ensureCustomer"]; via?: string } = {}) {
+  const s = groundedSetup({
+    decision: {
+      via: options.via ?? "grounded", actions: [GROUNDED, SAVE],
+      ...(options.details === null ? {} : { details: options.details ?? STRANGER }),
+      ...(options.autoRegister ? { autoRegister: options.autoRegister } : {}),
+    },
+  });
+  // A real triage row carries who wrote it.
+  s.table("ai_email_triage").set(ID, { ...s.table("ai_email_triage").get(ID)!, sender: { name: "Alex Morgan", address: "priya@customer.example" } });
+  const saved: Parameters<ActionDeps["ensureCustomer"]>[0][] = [];
+  s.deps.ensureCustomer = options.ensure ?? (async (input) => { saved.push(input); return { uid: "c1", created: true, welcomeEmailSent: false }; });
+  const outcome = () => (s.table("ai_email_decisions").get(ID)?.results as Record<string, { status: string; summary: string }> | undefined)?.save_customer;
+  return { ...s, saved, outcome };
+}
+
+test("a stranger's answer from Sophie also registers them as a customer, with no invite email", async () => {
+  const s = registerSetup();
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent.length, 1, "the answer was sent");
+  assert.equal(s.saved.length, 1);
+  assert.deepEqual([s.saved[0].email, s.saved[0].fullName, s.saved[0].phone, s.saved[0].sendInvite], ["priya@customer.example", "Alex Morgan", "0412 000 111", false]);
+  assert.equal(s.outcome()?.status, "done");
+  assert.match(s.outcome()!.summary, /Registered Alex Morgan as a customer\. No invite was sent/);
+});
+
+test("when she can't register them she says why, so the owner can add them", async () => {
+  const noDetails = registerSetup({ details: null, autoRegister: "incomplete" });
+  await noDetails.run();
+  assert.equal(noDetails.saved.length, 0);
+  assert.equal(noDetails.outcome()?.status, "needs_details");
+  assert.match(noDetails.outcome()!.summary, /I didn't register them: the email doesn't give me a name and phone number/);
+  assert.equal(noDetails.sent.length, 1, "the answer still went out");
+
+  const limit = registerSetup({ details: null, autoRegister: "limit" });
+  await limit.run();
+  assert.match(limit.outcome()!.summary, /most new customers I'm allowed to today/);
+
+  const clash = registerSetup({ ensure: async () => { throw new Error("different details"); } });
+  await clash.run();
+  assert.equal(clash.outcome()?.status, "needs_details");
+  assert.match(clash.outcome()!.summary, /already a customer with different details/);
+  assert.equal(clash.sent.length, 1);
+});
+
+test("a learned rule still never saves a customer", async () => {
+  const s = registerSetup({ via: "rule" });
+  s.table("ai_email_rules").set("r".repeat(40), { businessId: BIZ, status: "approved", level: "auto", version: 1 });
+  s.table("ai_email_decisions").set(ID, { ...s.table("ai_email_decisions").get(ID)!, ruleId: "r".repeat(40), ruleVersion: 1 });
+  await s.run();
+  assert.equal(s.saved.length, 0, "only an answer Sophie sends herself registers a stranger");
 });

@@ -2,10 +2,11 @@ import { Timestamp } from "firebase-admin/firestore";
 
 import { AgentHoldError } from "@/lib/ai/agent/types";
 
-import { checkReplyGate } from "../reply-gate";
+import { autoReplyDailyCap, checkReplyGate } from "../reply-gate";
 import { isOptedOut, localDate, readReplyThread, recordReplySent, repliesToday, threadChangedSince } from "../replies";
 import { senderKey } from "../senders";
-import { emailAutoReplyEnabled, EMAIL_SETTINGS_COLLECTION } from "../settings";
+import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION } from "../settings";
+import { suggestFreeSessions } from "../free-sessions";
 import { mapStyle } from "../style";
 import { hoursAnswer, type HoursAsk } from "../hours";
 import { replyByLabel, replyByTime } from "../complaints/cases";
@@ -55,10 +56,36 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     // The owner's approved wording, read now: a template they removed since is never sent.
     customBody: isCustomTemplate(template) ? (await loadApprovedTemplate(deps.db, businessId, parseCustomTemplateRef(template) ?? ""))?.body ?? null : null,
     offerTimes: template === "complaint_return_visit_offer" ? ((context.decision?.offerTimes as string[] | undefined) ?? null) : null,
+    // The checked draft saved at sorting time (grounded-draft.ts). The email body itself is never kept.
+    groundedBody: template === "grounded_answer" ? groundedText(triage.groundedDraft) : null,
+    freeTimes: template === "request_received" ? await offeredTimes(context, confirmed, now) : null,
   };
   const variant = parseInt(String(context.triage.messageId ?? "").replace(/[^0-9a-f]/gi, "").slice(-6) || "0", 16) || 0;
   const rendered = renderReply(template, facts, mapStyle(settings.data()?.style), variant);
   return { rendered, thread, connectionId, threadId };
+}
+
+/**
+ * Free times for the "request received" reply, read from the calendar now (free-sessions.ts), only when the
+ * owner switched it on. A time the owner picked on the card goes first. Never booked: the customer replies,
+ * and the owner confirms.
+ */
+async function offeredTimes(context: Pick<ActionContext, "deps" | "businessId">, confirmed: ConfirmedDetails | null, now: number): Promise<string[] | null> {
+  const { deps, businessId } = context;
+  if (!emailOfferTimesInReply(deps.env ?? process.env) || !deps.sessionDays) return null;
+  // Look wider than three, so a time the owner picked later in the fortnight is still found (and only if it is still free).
+  const free = await suggestFreeSessions({ timeZone: deps.timeZone, businessHours: deps.businessHours, sessionDays: deps.sessionDays }, businessId, now, 28);
+  const chosen = confirmed?.preferredSlots?.[0];
+  const picked = chosen?.date ? free.find((slot) => slot.date === chosen.date && slot.timeRange === chosen.timeRange) : undefined;
+  const ordered = picked ? [picked, ...free.filter((slot) => slot !== picked)] : free;
+  const labels = ordered.slice(0, 3).map((slot) => slot.label);
+  return labels.length > 0 ? labels : null;
+}
+
+/** The draft text from the triage row, only when it was written and passed every check. */
+function groundedText(draft: unknown): string | null {
+  const value = draft as { status?: unknown; text?: unknown } | null | undefined;
+  return value?.status === "ready" && typeof value.text === "string" && value.text.trim() ? value.text : null;
 }
 
 /**
@@ -93,7 +120,7 @@ async function statusFacts(context: Pick<ActionContext, "deps" | "businessId" | 
   const intent = (triage.result as { customerIntent?: unknown } | null)?.customerIntent;
   if (!email) return null;
   const records = await deps.customerRecords(businessId, email);
-  return records ? statusFact(intent, records, await deps.timeZone(businessId)) : null;
+  return records ? statusFact(intent, records, await deps.timeZone(businessId), Date.now()) : null;
 }
 
 /** The code of the customer's one open booking, for the reschedule acknowledgement; null when unclear. */
@@ -132,11 +159,18 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
   const { deps, businessId, message, triage, now } = context;
   if (!message) return { status: "skipped", summary: "The email is no longer in the mailbox." };
 
+  // An AI-written answer goes out on the owner's tap, or by itself only under the owner's own switch for
+  // it (decision via "grounded", §8.4). A learned rule never sends one.
+  if (template === "grounded_answer" && context.authority === "rule" && context.decision?.via !== "grounded") {
+    return { status: "manual", summary: "I didn't reply: an answer written from your knowledge is only sent when you tap Send on its card." };
+  }
   const { rendered, thread, connectionId, threadId } = await prepareReply(context, template, undefined, now);
   if (!rendered.ok) {
     return {
       status: "needs_details",
-      summary: rendered.missing.includes("customBody")
+      summary: rendered.missing.includes("groundedBody")
+        ? "I didn't reply: I have no checked answer from your knowledge for this email. Reply yourself."
+        : rendered.missing.includes("customBody")
         ? "I didn't reply: that saved reply was removed or isn't approved any more. Reply yourself."
         : rendered.missing.includes("bookingCode")
         ? "I didn't reply: I couldn't tell which booking they mean, or they aren't a verified customer on their own. Reply yourself."
@@ -176,6 +210,7 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
     mailboxReady: mailbox !== null,
     lastSophieReplyAt: thread?.lastReplyAt ?? null,
     repliesToday: sentToday,
+    dailyCap: autoReplyDailyCap(deps.env ?? process.env),
     timeZone,
     text: rendered.body,
   });

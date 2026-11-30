@@ -188,6 +188,7 @@ async function pause(owner: ActionOwner, db: Firestore): Promise<VoiceResult> {
 const policyArgs = z.object({
   window: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("saturdays"), count: z.number().int().min(1).max(6).optional(), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(), endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional() }),
+    z.object({ kind: z.literal("weekday"), day: z.enum(["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]), count: z.number().int().min(1).max(6).optional(), startTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional(), endTime: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/).optional() }),
     z.object({ kind: z.literal("within_days"), days: z.number().int().min(1).max(14) }),
     z.object({ kind: z.literal("first_free"), withinDays: z.number().int().min(1).max(30).optional() }),
   ]),
@@ -199,14 +200,16 @@ const policyArgs = z.object({
 async function returnVisitDraft(owner: ActionOwner, args: unknown, db: Firestore): Promise<VoiceResult> {
   const parsed = policyArgs.safeParse(args);
   if (!parsed.success) {
-    return { status: "NEEDS_INFO", message: "Ask the owner: Saturdays (how many, and between which hours), within how many business days, or the first free time? And which complaints, and is it at no charge?" };
+    return { status: "NEEDS_INFO", message: "Ask the owner: a set day each week such as Thursdays (how many, and between which hours), within how many business days, or the first free time? And which complaints, and is it at no charge?" };
   }
   const { window } = parsed.data;
-  if (window.kind === "saturdays" && (!window.startTime || !window.endTime)) {
-    return { status: "NEEDS_INFO", message: "Between which hours on Saturday? For example 8 am to 12 pm." };
+  if ((window.kind === "saturdays" || window.kind === "weekday") && (!window.startTime || !window.endTime)) {
+    const dayName = window.kind === "weekday" ? window.day[0].toUpperCase() + window.day.slice(1) : "Saturday";
+    return { status: "NEEDS_INFO", message: `Between which hours on ${dayName}? For example 8 am to 12 pm.` };
   }
   const policy = {
     window: window.kind === "saturdays" ? { kind: "saturdays", count: window.count ?? 2, startTime: window.startTime, endTime: window.endTime }
+      : window.kind === "weekday" ? { kind: "weekday", day: ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].indexOf(window.day), count: window.count ?? 2, startTime: window.startTime, endTime: window.endTime }
       : window.kind === "within_days" ? { kind: "business_days", days: window.days }
         : { kind: "first_free", withinDays: window.withinDays ?? 14 },
     appliesTo: parsed.data.complaintTypes,

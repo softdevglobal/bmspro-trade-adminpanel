@@ -15,7 +15,13 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
 
-type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | null; paused?: boolean; summaryHour?: number; kindsOff?: string[]; style?: EmailStyle;
+type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | null; paused?: boolean; summaryHour?: number;
+  /** The owner lets Sophie send checked answers from published knowledge herself (§8.4). */
+  groundedAutoSend?: boolean;
+  /** False until the platform switches allow it. */
+  groundedAutoSendAvailable?: boolean;
+  /** How many of Sophie's answers the owner has sent as written in a row, out of how many are needed (§8.4). */
+  groundedTrial?: { needed: number; sent: number; eligible: boolean } | null; kindsOff?: string[]; style?: EmailStyle;
   safetyReply?: { version: number; approved: boolean };
   /** The exact wording, with your business name and phone; null until both are set. */
   safetyReplyText?: string | null;
@@ -25,6 +31,7 @@ type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | nu
 type Patch = {
   enabled?: boolean;
   paused?: boolean;
+  groundedAutoSend?: boolean;
   summaryHour?: number;
   kindOff?: { kind: string; off: boolean };
   style?: { greeting: string; greetingUnknown: string; signOff: string };
@@ -114,6 +121,28 @@ export function EmailSophieSettings() {
           disabled={saving} onChange={event => void save({ enabled: event.target.checked })}
           className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
       </label>
+      {settings.enabled && settings.groundedAutoSendAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie answers general questions herself</span>
+            <span className="block text-xs text-on-surface-variant">
+              When someone asks about your services, areas or policies and your published knowledge covers it, Sophie sends the answer without asking you.
+              She only uses what you published, checks every sentence, says she&apos;s an AI, and sends at most one a day per conversation, in your email hours.
+              If your knowledge doesn&apos;t cover it, or she isn&apos;t sure, it comes to you as a card. Pause stops it at once.
+            </span>
+            {settings.groundedTrial && !settings.groundedAutoSend ? (
+              <span className="mt-1 block text-xs font-semibold text-on-surface">
+                {settings.groundedTrial.eligible
+                  ? `You've sent her last ${settings.groundedTrial.needed} answers as written. You can let her answer herself now.`
+                  : `First, send her answers as written from the Sophie tab: ${settings.groundedTrial.sent} of ${settings.groundedTrial.needed} in a row so far.`}
+              </span>
+            ) : null}
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie answers general questions herself" checked={settings.groundedAutoSend === true}
+            disabled={saving || (settings.groundedAutoSend !== true && settings.groundedTrial?.eligible !== true)} onChange={event => void save({ groundedAutoSend: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
       {settings.enabled && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>

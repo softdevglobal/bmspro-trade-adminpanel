@@ -36,10 +36,22 @@ test("a booking: its status in plain words, with the date for a scheduled one", 
   assert.equal(statusFact("booking_status", records({ jobs: [{ id: "j1", code: "J-1", status: "scheduled", date: null }] }), MEL), null, "no date, no answer");
 });
 
+test("finished work: one job completed in the last 90 days is named with its visit day", () => {
+  const done = (id: string, daysAgo: number, status = "completed") => ({ id, code: `J-${id}`, status, date: NOON - daysAgo * 86_400_000 });
+  assert.equal(statusFact("booking_status", records({ jobs: [done("7", 2)] }), MEL, NOON)?.sentence, "Your booking J-7 is complete. Our visit was on Tuesday 24 November.");
+  assert.equal(statusFact("booking_status", records({ jobs: [done("7", 2), done("8", 20)] }), MEL, NOON), null, "two finished jobs: the owner decides which one they mean");
+  assert.equal(statusFact("booking_status", records({ jobs: [done("7", 120)] }), MEL, NOON), null, "older than 90 days: the owner answers");
+  assert.equal(statusFact("booking_status", records({ jobs: [{ ...done("7", 2), date: null }] }), MEL, NOON), null, "no visit date, no answer");
+  assert.equal(statusFact("booking_status", records({ jobs: [done("7", 2), done("9", 0, "cancelled")] }), MEL, NOON)?.sentence, "Your booking J-7 is complete. Our visit was on Tuesday 24 November.", "a cancelled job isn't finished work");
+  const open = statusFact("booking_status", records({ jobs: [done("7", 2), { id: "j1", code: "J-1", status: "scheduled", date: Date.UTC(2026, 10, 26, 22, 0) }] }), MEL, NOON);
+  assert.equal(open?.sentence, "Your booking J-1042 is scheduled for Friday 27 November.".replace("J-1042", "J-1"), "an open booking still answers first");
+  assert.ok(!/warrant|charge|\$|free/i.test(statusFact("booking_status", records({ jobs: [done("7", 2)] }), MEL, NOON)!.sentence), "never warranty or money");
+});
+
 test("Sophie never guesses which record they mean", () => {
   const two = records({ jobs: [{ id: "j1", code: "J-1", status: "scheduled", date: NOON }, { id: "j2", code: "J-2", status: "scheduled", date: NOON }] });
   assert.equal(statusFact("booking_status", two, MEL), null, "two open bookings");
-  assert.equal(statusFact("booking_status", records({ jobs: [{ id: "j1", code: "J-1", status: "completed", date: NOON }] }), MEL), null, "nothing open");
+  assert.equal(statusFact("booking_status", records({ jobs: [{ id: "j1", code: "J-1", status: "completed", date: NOON - 120 * 86_400_000 }] }), MEL, NOON), null, "nothing open, and no work finished in the last 90 days");
   assert.equal(statusFact("quote_status", records({ quotes: [quote("sent"), quote("accepted", "Q-2")] }), MEL), null);
   assert.equal(statusFact("quote_status", records({ quotes: [quote("draft")] }), MEL), null, "a draft was never sent to them");
   assert.equal(statusFact("document_request", records(), MEL), null, "other questions aren't status questions");

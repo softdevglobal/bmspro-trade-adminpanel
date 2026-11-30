@@ -11,8 +11,14 @@ import { currentClockMinutesInTimeZone } from "@/lib/platform/timezone";
  */
 
 export const EMAIL_HOURS = { startHour: 7, endHour: 20 };
-/** A rule's replies per business per local day. */
+/** A rule's replies per business per local day, unless `AI_EMAIL_AUTO_REPLY_DAILY_CAP` says otherwise. */
 export const AUTO_REPLY_DAILY_CAP = 50;
+
+/** `AI_EMAIL_AUTO_REPLY_DAILY_CAP`: a whole number from 1 to 1000. Anything else keeps the default of 50. */
+export function autoReplyDailyCap(env: Readonly<Record<string, string | undefined>> = process.env): number {
+  const value = Number(env.AI_EMAIL_AUTO_REPLY_DAILY_CAP?.trim());
+  return Number.isInteger(value) && value >= 1 && value <= 1000 ? value : AUTO_REPLY_DAILY_CAP;
+}
 /** One automatic reply per thread per 24 hours. */
 export const THREAD_GAP_MS = 24 * 60 * 60_000;
 
@@ -36,6 +42,8 @@ export type ReplyGateFacts = {
   mailboxReady: boolean;
   lastSophieReplyAt: number | null;
   repliesToday: number;
+  /** The daily limit for automatic replies. Defaults to AUTO_REPLY_DAILY_CAP. */
+  dailyCap?: number;
   timeZone: string;
   text: string;
 };
@@ -74,7 +82,7 @@ export function checkReplyGate(facts: ReplyGateFacts): ReplyGate {
     local = null;
   }
   if (local === null) return { outcome: "ask", reason: "I couldn't work out your local time." };
-  if (facts.repliesToday >= AUTO_REPLY_DAILY_CAP) {
+  if (facts.repliesToday >= (facts.dailyCap ?? AUTO_REPLY_DAILY_CAP)) {
     return { outcome: "hold", reason: "DAILY_CAP", until: facts.now + (24 * 60 - local + EMAIL_HOURS.startHour * 60) * 60_000 };
   }
   const wait = minutesUntilWindow(local, EMAIL_HOURS.startHour, EMAIL_HOURS.endHour);

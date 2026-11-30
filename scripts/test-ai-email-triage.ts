@@ -185,7 +185,7 @@ test("sorting needs both platform switches", () => {
 
 test("settings default to off, and 'on' without a date counts as off", () => {
   assert.deepEqual(mapEmailSettings(undefined), {
-    enabled: false, enabledAt: null, paused: false, pausedAt: null, summaryHour: 17, lastSummaryDate: null, lastSummaryAt: null, kindsOff: [], style: DEFAULT_STYLE, safetyReplyVersion: null,
+    enabled: false, enabledAt: null, paused: false, pausedAt: null, summaryHour: 17, lastSummaryDate: null, lastSummaryAt: null, kindsOff: [], style: DEFAULT_STYLE, safetyReplyVersion: null, groundedAutoSend: false,
   });
   assert.equal(mapEmailSettings({ summaryHour: 25 }).summaryHour, 17);
   assert.equal(mapEmailSettings({ summaryHour: 7 }).summaryHour, 7);

@@ -86,9 +86,10 @@ export const EMAIL_AUTOMATION_DEFINITIONS: Record<string, Definition> = {
       window: {
         type: "object", additionalProperties: false, required: ["kind"],
         properties: {
-          kind: { type: "string", enum: ["saturdays", "within_days", "first_free"] },
-          count: { type: "integer", minimum: 1, maximum: 6, description: "saturdays: how many Saturdays ahead" },
-          startTime: str("saturdays: HH:mm"), endTime: str("saturdays: HH:mm"),
+          kind: { type: "string", enum: ["weekday", "saturdays", "within_days", "first_free"] },
+          day: { type: "string", enum: ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"], description: "weekday: which day, such as thursday" },
+          count: { type: "integer", minimum: 1, maximum: 6, description: "weekday or saturdays: how many weeks ahead" },
+          startTime: str("weekday or saturdays: HH:mm"), endTime: str("weekday or saturdays: HH:mm"),
           days: { type: "integer", minimum: 1, maximum: 14, description: "within_days: business days" },
           withinDays: { type: "integer", minimum: 1, maximum: 30, description: "first_free: how many days ahead" },
         },

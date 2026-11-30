@@ -5,9 +5,12 @@ import type { Firestore } from "firebase-admin/firestore";
 import { runDecisionActions, type ActionDeps } from "@/lib/ai/email/actions";
 import { notifyNewCard } from "@/lib/ai/email/cards";
 import { classifyEmail } from "@/lib/ai/email/classify";
+import { groundedEmailDraft } from "@/lib/ai/email/grounded-draft-runtime";
 import { createEmailMemory } from "@/lib/ai/email/memory";
 import { runSafetyReply } from "@/lib/ai/email/safety";
 import { learnReplyTemplate } from "@/lib/ai/email/reply-learning";
+import { learnKnowledgeFromReply } from "@/lib/ai/email/knowledge-from-replies";
+import { emailGroundedDraftsEnabled } from "@/lib/ai/email/settings";
 import { learnFromSentEmail } from "@/lib/ai/email/style-learning";
 import { emailReceivedHandler, type TriageDeps } from "@/lib/ai/email/triage";
 import { createEmbedder } from "@/lib/ai/rag/embeddings";
@@ -32,7 +35,7 @@ import { parseOpenDays, parseWorkingHoursFromBusiness } from "@/lib/calendar/wor
 import { markMessagesDeleted, updateMessageLabels } from "@/lib/email-integration/mailbox/store";
 import { getMailboxAdapter } from "@/lib/email-integration/providers";
 import { logAuditEvent } from "@/lib/audit/server";
-import { loadBusinessWorkingHours } from "@/lib/calendar/slot-occupancy";
+import { computeRequestSessionDays, loadBusinessWorkingHours } from "@/lib/calendar/slot-occupancy";
 import { ensureCustomerAccount } from "@/lib/customer/server";
 import { applyOwnerAction, createInspectionRequest } from "@/lib/inspection/server";
 import { resolveBusinessOwnerUid, sendOwnerMobilePush } from "@/lib/notifications/push";
@@ -102,6 +105,7 @@ function emailTriageDeps(db: Firestore, ownerUid: string): TriageDeps {
     },
     nearestExamples: (businessId, vector) => memory.nearest(businessId, vector),
     classify: (input) => classifyEmail(input),
+    groundedDraft: (input) => groundedEmailDraft(db, input),
   };
 }
 
@@ -260,6 +264,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
     async customerRecords(businessId, email) {
       return loadCustomerContext(db, businessId, email, { customers: await cachedCustomers(businessId) });
     },
+    sessionDays: computeRequestSessionDays,
     async businessHours(businessId, fromDate, toDate) {
       const business = (await db.collection("businesses").doc(businessId).get()).data() ?? {};
       // Only hours the owner saved: the calendar's default window isn't the business's real hours.
@@ -283,6 +288,8 @@ export function emailActionDeps(db: Firestore): ActionDeps {
       const queued = await enqueueDocumentEmail({
         businessId: input.businessId,
         actorId: input.actorUid,
+        // A learned rule's resend is Sophie's own mail: the outbox sends it in her name, under her switches.
+        ...(input.actorUid === "sophie" ? { agent: { autoSubmitted: false } } : {}),
         idempotencyKey: input.idempotencyKey,
         connectionId: input.connectionId,
         documentType: input.documentType,
@@ -340,8 +347,9 @@ export function emailActionDeps(db: Firestore): ActionDeps {
     async ensureCustomer(input) {
       const account = await ensureCustomerAccount({
         email: input.email, fullName: input.fullName, phone: input.phone, businessId: input.businessId,
-        // Same invite as Add Customer in the dashboard (activation link). An existing profile is never changed.
-        sendWelcomeEmail: true, preserveExistingProfile: true, context: "onboarding",
+        // Same invite as Add Customer in the dashboard (activation link), unless Sophie registered them on her own
+        // (no invite then: the owner can send one under Customers). An existing profile is never changed.
+        sendWelcomeEmail: input.sendInvite !== false, preserveExistingProfile: true, context: "onboarding",
       });
       if (account.created) {
         await logAuditEvent({
@@ -404,11 +412,18 @@ function sophieActor(uid: string | null) {
 
 export const AGENT_HANDLERS: AgentHandlers = {
   "email.received": emailReceivedHandler(emailTriageDeps),
-  // Two things are learnt from a sent email: the owner's greeting and sign-off, and replies that are much the same.
+  // Three things are learnt from a sent email: the owner's greeting and sign-off, replies that are much the
+  // same, and (with knowledge answers on) the owner's own answer to a question Sophie couldn't answer, as a
+  // knowledge DRAFT the owner publishes (knowledge-from-replies.ts).
   "email.sent_by_owner": async (context) => {
     const style = await learnFromSentEmail(context.db, context.event.businessId, context.event.entityId, context.now);
     const reply = await learnReplyTemplate(context.db, context.event.businessId, context.event.entityId, context.now);
-    return `${style}|${reply}`;
+    const knowledge = emailGroundedDraftsEnabled()
+      ? await learnKnowledgeFromReply(context.db, context.event.businessId, context.event.entityId,
+        async (sourceId) => (await import("@/lib/ai/rag/ingest")).indexKnowledgeSource(sourceId),
+      ).catch((error) => { console.error("[ai/email] knowledge from reply failed", (error as Error)?.name); return "knowledge_failed"; })
+      : "knowledge_off";
+    return `${style}|${reply}|${knowledge}`;
   },
   "email.safety": (context) => runSafetyReply(emailActionDeps(context.db), context.event.entityId, context.principal.ownerUid, context.now),
   "email.decided": (context) => runDecisionActions(emailActionDeps(context.db), context.event.entityId, context.now),

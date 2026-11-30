@@ -123,6 +123,8 @@ export function offerThreshold(actions: readonly EmailAction[]): number | null {
   if (actions.length === 0) return null;
   let threshold = 0;
   for (const action of actions) {
+    // An AI-written answer is never offered as a rule here: sending one alone is design §8.4, after the trial.
+    if (action.kind === "reply" && action.template === "grounded_answer") return null;
     const n = OFFER_AFTER[action.kind];
     if (!n) return null;
     threshold = Math.max(threshold, n);
@@ -174,7 +176,7 @@ export async function offerRuleAfterDecision(
   decision: { businessId: string; confirmedKind: EmailKind; actions: EmailAction[]; actionsKey: string; via: string },
   now = Date.now(),
 ): Promise<EmailRule | null> {
-  if (decision.via === "rule" || NEVER_RULE_KINDS.includes(decision.confirmedKind)) return null;
+  if (decision.via === "rule" || decision.via === "grounded" || NEVER_RULE_KINDS.includes(decision.confirmedKind)) return null;
   const threshold = offerThreshold(decision.actions);
   if (!threshold) return null;
   // Any sender: the scope is worked out from who sent them.
@@ -189,7 +191,7 @@ export async function offerRuleAfterDecision(
     .orderBy("decidedAt", "desc")
     .limit(ACCURACY_WINDOW * 2)
     .get();
-  const owners = lastAnswers.docs.map((doc) => doc.data()).filter((data) => data.via !== "rule").slice(0, ACCURACY_WINDOW);
+  const owners = lastAnswers.docs.map((doc) => doc.data()).filter((data) => data.via !== "rule" && data.via !== "grounded").slice(0, ACCURACY_WINDOW);
   const right = owners.filter((data) => data.guessedKind === decision.confirmedKind).length;
   if (owners.length === 0 || right / owners.length < ACCURACY_NEEDED) return null;
 

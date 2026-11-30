@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ComplaintCases } from "@/components/complaint-case-card";
 import { EmailDailySummary } from "@/components/email-daily-summary";
@@ -13,6 +13,11 @@ import type { CardView } from "@/lib/ai/email/cards";
 import type { EmailAction } from "@/lib/ai/email/types";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
+
+/** How often the open Sophie tab looks for new and newly sorted email. */
+export const SOPHIE_REFRESH_MS = 20_000;
+/** "Done recently" and the offers are re-read on every third look (about a minute), or at once when the cards change. */
+const SLOW_EVERY = 3;
 
 type Queue = {
   available: boolean;
@@ -61,6 +66,44 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
   const [decided, setDecided] = useState(0);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  /** While an answer is being saved, a look-up must not put the card back. */
+  const busyRef = useRef<string | null>(null);
+  useEffect(() => { busyRef.current = busyId; }, [busyId]);
+  const watching = !!user && queue?.available === true && queue.enabled === true;
+
+  // New email shows up by itself: every 20 seconds while this tab is on screen, and at once when you come
+  // back to it. Quiet: no loading state, a card you are filling in keeps what you typed, and nothing
+  // changes while an answer is being saved.
+  useEffect(() => {
+    if (!user || !watching) return;
+    let cancelled = false;
+    let looks = 0;
+    let lastIds = "";
+    const look = async () => {
+      if (cancelled || document.hidden || busyRef.current !== null) return;
+      try {
+        const result = await sophieApi<Queue>(user, "/api/ai/email/cards");
+        if (cancelled || busyRef.current !== null) return;
+        const ids = (result.cards ?? []).map((card) => card.triageId).join(",");
+        setQueue(result);
+        looks += 1;
+        if (ids !== lastIds || looks % SLOW_EVERY === 0) setDecided((value) => value + 1);
+        lastIds = ids;
+      } catch {
+        // A failed look is not shown: the next one tries again.
+      }
+    };
+    const timer = window.setInterval(() => void look(), SOPHIE_REFRESH_MS);
+    const onVisible = () => { if (!document.hidden) void look(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [user, watching]);
 
   useEffect(() => {
     if (!user) return;
@@ -134,7 +177,7 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
         <p className="text-[13px] text-on-surface">
           {queue.paused
             ? "Sophie's email actions are paused. She keeps sorting so nothing is missed."
-            : `${cards.length === 0 ? "Nothing" : cards.length} waiting for you.`}
+            : `${cards.length === 0 ? "Nothing" : cards.length} waiting for you. This list updates by itself.`}
         </p>
         <button type="button" onClick={() => void setPaused(!queue.paused)}
           className="inline-flex h-9 items-center rounded-lg border border-outline-variant bg-white px-3 text-[13px] font-semibold text-on-surface">

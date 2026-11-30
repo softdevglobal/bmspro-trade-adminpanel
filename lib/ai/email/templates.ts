@@ -25,6 +25,8 @@ export const REPLY_TEMPLATE_IDS = [
   "complaint_return_visit_offer",
   "complaint_follow_up",
   "reschedule_received",
+  /** R3 (§8.3a): an answer written from the owner's published knowledge, kept on the triage row. */
+  "grounded_answer",
 ] as const;
 /** Templates an owner or a rule can pick. */
 export type ReplyTemplateId = (typeof REPLY_TEMPLATE_IDS)[number];
@@ -65,6 +67,10 @@ export type ReplyFacts = {
   customBody?: string | null;
   /** For complaint_return_visit_offer: the times offered, as written ("Saturday 28 November, 8 am to 9 am"). */
   offerTimes?: string[] | null;
+  /** For grounded_answer: the checked draft written from published knowledge (grounded-draft.ts). */
+  groundedBody?: string | null;
+  /** For request_received: free times from the calendar ("Tuesday 2 December, morning"), when the owner offers them. */
+  freeTimes?: string[] | null;
 };
 
 type Template = {
@@ -91,6 +97,10 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
       const urgent = facts.businessPhone ? `\n\nIf it's urgent, please call us on ${facts.businessPhone}.` : "";
       return `Thanks for getting in touch. We've received your request${what}${where}, and we'll be in touch to confirm a time.${urgent}`;
     }],
+    // Free times from the calendar, only when the owner switched this on. They are offered, never booked.
+    after: (facts) => facts.freeTimes?.length
+      ? `These times are free at the moment: ${facts.freeTimes.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked yet.`
+      : null,
   },
   enquiry_received: {
     title: "Thanks, we'll get back to you",
@@ -176,6 +186,13 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     requires: ["businessName", "bookingCode"],
     variants: [(facts) => `We've received your request to change your booking ${facts.bookingCode}. ${team(facts)} will confirm a new time with you.`],
   },
+  // §8.3a: the words come from the owner's published knowledge, checked sentence by sentence. Owner sends only.
+  grounded_answer: {
+    title: "Answer from your knowledge",
+    version: 1,
+    requires: ["businessName", "groundedBody"],
+    variants: [(facts) => facts.groundedBody!],
+  },
   safety_holding: {
     title: "Safety: keep clear and call 000",
     version: 1,
@@ -204,6 +221,16 @@ const CUSTOM: Template = {
 
 const clean = (value: string | null | undefined, max: number) => {
   const text = (value ?? "").replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim();
+  return text ? text.slice(0, max) : null;
+};
+
+/** Keeps line breaks (a draft is a short paragraph or two), drops control and bidi characters. */
+const cleanBlock = (value: string | null | undefined, max: number) => {
+  const text = (value ?? "")
+    .replace(/[\u0000-\u0009\u000b-\u001f\u007f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
   return text ? text.slice(0, max) : null;
 };
 
@@ -236,9 +263,12 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
     visitLine: clean(rawFacts.visitLine, 160),
     bookingCode: clean(rawFacts.bookingCode, 40),
     customBody: isCustomTemplate(id) ? clean(rawFacts.customBody, 700) : null,
+    groundedBody: id === "grounded_answer" ? cleanBlock(rawFacts.groundedBody, 1200) : null,
+    freeTimes: (rawFacts.freeTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
     offerTimes: (rawFacts.offerTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
   };
   if (facts.offerTimes?.length === 0) facts.offerTimes = null;
+  if (facts.freeTimes?.length === 0) facts.freeTimes = null;
   const missing = template.requires.filter((key) => !facts[key]);
   if (missing.length > 0) return { ok: false, missing };
   const middle = template.variants[Math.abs(variant) % template.variants.length](facts);

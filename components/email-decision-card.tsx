@@ -90,7 +90,8 @@ export function EmailDecisionCard({
     fullName: card.prefill?.fullName ?? card.sender.name ?? "",
     phone: card.prefill?.phone ?? "",
     address: card.prefill?.address ?? { street: "", suburb: "", state: "", postcode: "" },
-    preferredSlots: [{ date: "", timeRange: "morning" }],
+    // The first free session in your calendar, when there is one: you check it and confirm. Nothing is booked.
+    preferredSlots: [{ date: card.freeTimes?.[0]?.date ?? "", timeRange: card.freeTimes?.[0]?.timeRange ?? "morning" }],
     title: card.prefill?.title ?? card.subject,
     description: card.prefill?.description ?? "",
   }));
@@ -137,6 +138,17 @@ export function EmailDecisionCard({
 
       {card.safetyReply ? (
         <p className="rounded-lg bg-rose-50 px-3 py-2 text-[13px] text-rose-800">Safety: {card.safetyReply}</p>
+      ) : null}
+
+      {card.knowledge ? (
+        card.knowledge.status === "ready" ? (
+          <p className="rounded-lg bg-teal-50 px-3 py-2 text-[13px] text-teal-900">
+            I wrote an answer from your knowledge{card.knowledge.sources.length > 0 ? ` (${card.knowledge.sources.join(", ")})` : ""}.
+            Use “Read the reply” to check it before you send it. I only used what you published{card.knowledge.dropped > 0 ? `, and left out ${card.knowledge.dropped} line${card.knowledge.dropped === 1 ? "" : "s"} I couldn't back` : ""}.
+          </p>
+        ) : (
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-[13px] text-slate-700">{card.knowledge.note}</p>
+        )
       ) : null}
 
       {card.replyCommand ? (
@@ -275,6 +287,18 @@ export function EmailDecisionCard({
                   <input value={form.address.postcode} maxLength={4} inputMode="numeric" className={INPUT} onChange={(event) => setAddress("postcode", event.target.value)} />
                 </label>
               </div>
+              {card.freeTimes && card.freeTimes.length > 0 ? (
+                <div className="space-y-1">
+                  <p className="text-[12px] font-semibold text-on-surface">Free in your calendar (tap one to use it):</p>
+                  <div className="flex flex-wrap gap-2">
+                    {card.freeTimes.map((slot) => (
+                      <button key={`${slot.date}-${slot.timeRange}`} type="button" className={OUTLINE}
+                        onClick={() => setSlot({ date: slot.date, timeRange: slot.timeRange })}>{slot.label}</button>
+                    ))}
+                  </div>
+                  <p className="text-[11px] text-on-surface-variant">These come from your calendar, working hours and open days. Nothing is booked until you confirm.</p>
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-end gap-2">
                 <label className="grid gap-1 text-[12px] text-on-surface-variant">Preferred day
                   <input required type="date" value={form.preferredSlots[0]?.date ?? ""} className={INPUT}

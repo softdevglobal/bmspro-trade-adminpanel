@@ -74,6 +74,29 @@ test("Saturdays: only the rule's hours, on the next Saturdays", () => {
   assert.deepEqual(labels(findReturnSlots({ ...BASE, window: { kind: "saturdays", count: 2, startTime: "08:00", endTime: "12:00" }, openDays: [1, 2, 3, 4, 5] })), "nothing_free", "the business isn't open Saturdays");
 });
 
+test("a set day each week: complaint return visits on Thursdays", () => {
+  // Thursday 26 November, 10 am: today's window 8 to 12 has nothing 2 hours out, so the next Thursdays.
+  const thursdays = { kind: "weekday", day: 4, count: 3, startTime: "08:00", endTime: "12:00" } as const;
+  assert.deepEqual(labels(findReturnSlots({ ...BASE, window: thursdays })), ["2026-12-03 08:00", "2026-12-10 08:00"]);
+  assert.deepEqual(labels(findReturnSlots({ ...BASE, window: { ...thursdays, startTime: "13:00", endTime: "16:00" } })), ["2026-11-26 13:00", "2026-12-03 13:00"], "an afternoon window can still be today");
+  assert.deepEqual(labels(findReturnSlots({ ...BASE, window: thursdays, openDays: [1, 2, 3, 5] })), "nothing_free", "the business isn't open Thursdays");
+  assert.deepEqual(labels(findReturnSlots({ ...BASE, window: thursdays, closedDates: new Set(["2026-12-03"]) })), ["2026-12-10 08:00"], "a closed Thursday is skipped");
+  // A rule saved as "saturdays" before this change still works the same.
+  assert.deepEqual(labels(findReturnSlots({ ...BASE, window: { kind: "weekday", day: 6, count: 2, startTime: "08:00", endTime: "12:00" } })), labels(findReturnSlots({ ...BASE, window: { kind: "saturdays", count: 2, startTime: "08:00", endTime: "12:00" } })));
+});
+
+test("a set day each week is checked and read back with the day's name", () => {
+  const parsed = parseReturnVisitPolicy({ window: { kind: "weekday", day: 4, count: 2, startTime: "08:00", endTime: "12:00" }, noCharge: true });
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.policy.window, { kind: "weekday", day: 4, count: 2, startTime: "08:00", endTime: "12:00" });
+  assert.ok(describeReturnVisitPolicy(parsed.policy).includes("the next 2 Thursdays, 8 am to 12 pm"));
+  const one = parseReturnVisitPolicy({ window: { kind: "weekday", day: 1, count: 1, startTime: "09:00", endTime: "11:00" } });
+  assert.ok(one.ok && describeReturnVisitPolicy(one.policy).includes("the next Monday, 9 am to 11 am"));
+  for (const bad of [{ day: 7 }, { day: -1 }, { day: "thursday" }, { startTime: "12:00", endTime: "08:00" }, { count: 0 }]) {
+    assert.equal(parseReturnVisitPolicy({ window: { kind: "weekday", day: 4, count: 2, startTime: "08:00", endTime: "12:00", ...bad } }).ok, false, JSON.stringify(bad));
+  }
+});
+
 test("closures, leave, off days and booked times are all avoided", () => {
   assert.deepEqual(labels(findReturnSlots({ ...BASE, closedDates: new Set(["2026-11-26", "2026-11-27"]) })), ["2026-11-28 08:00", "2026-11-30 08:00"], "closed days are skipped, and the 3 business days move on");
   assert.deepEqual(labels(findReturnSlots({ ...BASE, technician: { ...BASE.technician, leaveDates: new Set(["2026-11-26"]) } })), ["2026-11-27 08:00", "2026-11-28 08:00"]);

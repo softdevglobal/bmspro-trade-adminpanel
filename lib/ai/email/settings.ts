@@ -30,6 +30,31 @@ export function emailAutoReplyEnabled(env: Readonly<Record<string, string | unde
   return emailAutoEnabled(env) && env.AI_EMAIL_AUTO_REPLY_ENABLED?.trim() === "true";
 }
 
+/**
+ * `AI_EMAIL_GROUNDED_DRAFTS_ENABLED`: for a general question, Sophie writes an answer from the owner's
+ * published knowledge and puts it on the card (§8.3a). The owner sends it; nothing is sent alone. Off by default.
+ */
+export function emailGroundedDraftsEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return emailTriageAvailable(env) && env.AI_EMAIL_GROUNDED_DRAFTS_ENABLED?.trim() === "true";
+}
+
+/**
+ * `AI_EMAIL_GROUNDED_AUTO_SEND_ENABLED`: the platform allows Sophie to send a checked, knowledge-based answer
+ * herself (§8.4). Needs drafts and automatic replies on. Each business also has to switch it on
+ * (`groundedAutoSend` below). Off by default.
+ */
+export function emailGroundedAutoSendEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return emailGroundedDraftsEnabled(env) && emailAutoReplyEnabled(env) && env.AI_EMAIL_GROUNDED_AUTO_SEND_ENABLED?.trim() === "true";
+}
+
+/**
+ * `AI_EMAIL_OFFER_TIMES_IN_REPLY`: the "request received" reply also lists the first free times from the
+ * business's calendar, for the customer to choose from. Nothing is booked: the owner confirms. Off by default.
+ */
+export function emailOfferTimesInReply(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return emailTriageAvailable(env) && env.AI_EMAIL_OFFER_TIMES_IN_REPLY?.trim() === "true";
+}
+
 /** `AI_EMAIL_COMPLAINTS_ENABLED`: Sophie may open complaint cases from the owner's answers (step 9). Off by default. */
 export function emailComplaintsEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
   return emailTriageAvailable(env) && env.AI_EMAIL_COMPLAINTS_ENABLED?.trim() === "true";
@@ -67,6 +92,8 @@ export type EmailSettings = {
   style: EmailStyle;
   /** The safety reply version the owner approved (§10.5); null until they do. */
   safetyReplyVersion: number | null;
+  /** The owner lets Sophie send a checked answer from published knowledge herself (§8.4). Off by default. */
+  groundedAutoSend: boolean;
 };
 
 export const DEFAULT_SUMMARY_HOUR = 17;
@@ -89,6 +116,7 @@ export function mapEmailSettings(data: DocumentData | undefined): EmailSettings 
     lastSummaryAt: toMillis(data?.lastSummaryAt),
     style: mapStyle(data?.style),
     safetyReplyVersion: Number.isInteger(data?.safetyReplyVersion) ? data!.safetyReplyVersion : null,
+    groundedAutoSend: data?.groundedAutoSend === true,
     kindsOff: Array.isArray(data?.kindsOff) ? data.kindsOff.filter((kind: unknown): kind is string => typeof kind === "string").slice(0, 50) : [],
   };
 }
@@ -129,6 +157,8 @@ export async function updateEmailSettings(
     style?: { greeting: string; greetingUnknown: string; signOff: string };
     /** Approve the exact safety reply shown (its version), or withdraw it with null. */
     safetyReplyVersion?: number | null;
+    /** Let Sophie send checked answers from published knowledge herself, or stop. */
+    groundedAutoSend?: boolean;
   },
   actorUid: string,
   now = Date.now(),
@@ -171,6 +201,7 @@ export async function updateEmailSettings(
     if (patch.safetyReplyVersion !== undefined) {
       next.safetyReplyVersion = patch.safetyReplyVersion === null || Number.isInteger(patch.safetyReplyVersion) ? patch.safetyReplyVersion : current.safetyReplyVersion;
     }
+    if (typeof patch.groundedAutoSend === "boolean") next.groundedAutoSend = patch.groundedAutoSend;
     const stamp = (value: number | null) => (value === null ? null : Timestamp.fromMillis(value));
     tx.set(ref, {
       businessId,
@@ -180,6 +211,7 @@ export async function updateEmailSettings(
       pausedAt: stamp(next.pausedAt),
       summaryHour: next.summaryHour,
       kindsOff: next.kindsOff,
+      groundedAutoSend: next.groundedAutoSend,
       ...(next.style !== current.style ? { style: next.style } : {}),
       ...(next.safetyReplyVersion !== current.safetyReplyVersion
         ? { safetyReplyVersion: next.safetyReplyVersion, safetyReplyApprovedAt: next.safetyReplyVersion === null ? null : Timestamp.fromMillis(now), safetyReplyApprovedBy: actorUid }

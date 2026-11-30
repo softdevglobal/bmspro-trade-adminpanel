@@ -25,6 +25,9 @@ export const isStatusIntent = (intent: unknown): intent is StatusFact["intent"] 
   typeof intent === "string" && (STATUS_INTENTS as readonly string[]).includes(intent);
 
 const OPEN_JOB = new Set(["awaiting", "scheduled", "ongoing"]);
+/** "Is my job finished?": a completed job this recent can be named. Older work goes to the owner. */
+export const FINISHED_WITHIN_DAYS = 90;
+const DAY_MS = 24 * 60 * 60_000;
 
 /** The calendar date of a moment in the business time zone, YYYY-MM-DD. */
 function localDay(at: number, timeZone: string): string | null {
@@ -39,12 +42,24 @@ export function statusFact(
   intent: unknown,
   context: Pick<MailboxCustomerContext, "jobs" | "inspections" | "quotes">,
   timeZone: string,
+  now = Date.now(),
 ): StatusFact | null {
   if (!isStatusIntent(intent)) return null;
 
   if (intent === "booking_status") {
     // Open bookings only. Two of them means we can't tell which one they mean.
     const open = context.jobs.filter((job) => OPEN_JOB.has(job.status));
+    // Nothing open: the customer may be asking about work already finished ("Is my job done?",
+    // "When did you do the intercom?"). One completed job in the last 90 days is named, with the day of
+    // the visit. Two, or none that recent, go to the owner: Sophie never guesses which job they mean,
+    // and never says anything about warranty, charges or whether the fix will last.
+    if (open.length === 0) {
+      const recent = context.jobs.filter((job) => job.status === "completed" && job.date !== null && now - job.date <= FINISHED_WITHIN_DAYS * DAY_MS && job.date <= now);
+      if (recent.length !== 1) return null;
+      const day = localDay(recent[0].date!, timeZone);
+      if (!day) return null;
+      return { intent, sentence: `Your booking ${recent[0].code} is complete. Our visit was on ${dateLabel(day)}.` };
+    }
     if (open.length !== 1) return null;
     const [job] = open;
     if (job.status === "scheduled") {

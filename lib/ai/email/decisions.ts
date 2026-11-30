@@ -159,6 +159,7 @@ export async function decideCard(
       via: input.via,
       actionsStatus: willRun ? "pending" : "not_run",
       ...(confirmed ? { details: confirmed.details, requestInput: confirmed.requestInput } : {}),
+      ...((row.groundedDraft as { status?: unknown } | null)?.status === "ready" ? { groundedDraft: "ready" as const } : {}),
       decidedAt: now,
     };
     tx.set(decisionRef, { ...decision, decidedAt: Timestamp.fromMillis(now) });
@@ -224,7 +225,7 @@ export async function sameDecisionsRun(
   const run: DecisionRunItem[] = [];
   for (const doc of snap.docs) {
     const data = doc.data();
-    if (data.businessId !== businessId || data.via === "rule") continue;
+    if (data.businessId !== businessId || data.via === "rule" || data.via === "grounded") continue;
     const same = data.actionsKey === like.actionsKey && data.replyEdited !== true && data.undone !== true
       && (!like.senderKey || data.senderKey === like.senderKey);
     if (!same) break;

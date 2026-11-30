@@ -24,11 +24,24 @@ export const saveCustomer: ActionHandler = {
   async run(context) {
     const confirmed = details(context);
     const email = sender(context);
-    if (!confirmed || !email) return { status: "needs_details", summary: "Confirm the customer's details on the card first." };
+    // Sophie registering a stranger on her own (an answer she sent herself): no invite email, and the owner is told when she can't.
+    const auto = context.decision.via === "grounded";
+    if (!confirmed || !email) {
+      return {
+        status: "needs_details",
+        summary: !auto ? "Confirm the customer's details on the card first."
+          : context.decision.autoRegister === "limit" ? "I didn't register them: I've already registered the most new customers I'm allowed to today. Add them under Customers if you want them saved."
+          : "I didn't register them: the email doesn't give me a name and phone number I can use, or I couldn't be sure it came from them. Add them under Customers if you want them saved.",
+      };
+    }
     try {
       const account = await context.deps.ensureCustomer({
         businessId: context.businessId, email, fullName: confirmed.fullName, phone: confirmed.phone, actorUid: context.actorUid,
+        ...(auto ? { sendInvite: false } : {}),
       });
+      if (auto && account.created) {
+        return { status: "done", summary: `Registered ${confirmed.fullName} as a customer. No invite was sent: send one under Customers if you want them to activate an account.` };
+      }
       return account.created
         ? {
             status: "done",

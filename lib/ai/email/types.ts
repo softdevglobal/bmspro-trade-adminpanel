@@ -138,8 +138,11 @@ export type EmailDecision = {
   /** Hashed sender (senders.ts senderKey), for narrow rules. */
   senderKey: string | null;
   decidedBy: string;
-  /** "rule": Sophie decided alone, under an approved rule (step 7). */
-  via: "app" | "voice" | "summary" | "rule";
+  /**
+   * "rule": Sophie decided alone, under an approved rule (step 7). "grounded": she answered a general
+   * question herself from published knowledge, because the owner switched that on (§8.4).
+   */
+  via: "app" | "voice" | "summary" | "rule" | "grounded";
   /** The exact rule version behind a rule decision. */
   ruleId?: string | null;
   ruleVersion?: number | null;
@@ -156,6 +159,10 @@ export type EmailDecision = {
   details?: ConfirmedDetails | null;
   /** The request to add, already checked with the platform's own rules. */
   requestInput?: InspectionRequestInput | null;
+  /** Sophie had written an answer from published knowledge for this email (§8.3a): counted by the trial (§8.4). */
+  groundedDraft?: "ready";
+  /** On Sophie's own answer: whether she could register the stranger as a customer (ready), lacked a name or phone (incomplete), or hit the day's limit (limit). */
+  autoRegister?: "ready" | "incomplete" | "limit";
   decidedAt: number;
 };
 

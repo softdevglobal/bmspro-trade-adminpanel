@@ -47,7 +47,11 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
       message: message && message.businessId === auth.businessId ? message : null,
       decision: {},
     }, body.data.template as Parameters<typeof prepareReply>[1], details);
-    if (!rendered.ok) return json({ error: "Add your business name under Settings so Sophie can sign her replies." }, 409);
+    if (!rendered.ok) {
+      return json({ error: rendered.missing.includes("groundedBody")
+        ? "I have no checked answer from your knowledge for this email. Reply yourself."
+        : "Add your business name under Settings so Sophie can sign her replies." }, 409);
+    }
     return json({ subject: rendered.subject, body: rendered.body });
   } catch {
     return json({ error: "Could not show the reply." }, 500);
