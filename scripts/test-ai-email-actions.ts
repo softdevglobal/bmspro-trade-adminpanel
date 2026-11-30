@@ -4,6 +4,7 @@ import test from "node:test";
 import { Timestamp } from "firebase-admin/firestore";
 
 import { overallStatus, runDecisionActions, undoDecisionAction } from "../lib/ai/email/actions";
+import { offerThreshold } from "../lib/ai/email/rules";
 import type { ActionDeps, ActionMailbox } from "../lib/ai/email/actions/context";
 import { createInspection, emailRequestId } from "../lib/ai/email/actions/customers";
 import { daysBefore, parseWrittenDate } from "../lib/ai/email/dates";
@@ -509,4 +510,82 @@ test("each question sees only its own fields, and never an amount", () => {
     const json = JSON.stringify(recordsForIntent(CONTEXT, intent));
     assert.ok(!/\b1200\b|\b842(\.4)?\b|amount/.test(json), intent);
   }
+});
+
+// ---- Learned rules that save customers and add requests ------------------------------------
+
+const RULE_ENV = { ...ON, AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_AUTO_ENABLED: "true" };
+const RULE_ID = "r".repeat(40);
+const JOB_RESULT: EmailTriageResult = {
+  kind: "job_request", confidence: 0.95, summary: "Quote for 26 downlights in Lydbrook.", urgency: "today",
+  customerIntent: null, complaintType: null, friendlyType: null, jobRef: null,
+  extracted: { customerName: "Rhodium Security", phone: "0431 811 677", address: "12 Stelvio Close", suburb: "Lydbrook", service: "26 downlights installation" },
+  flags: [],
+};
+
+/** Every weekday morning free, as the calendar would say. */
+function freeCalendar(s: ReturnType<typeof setup>) {
+  s.deps.sessionDays = async (_businessId, from, to) => {
+    const days = [];
+    for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) {
+      days.push({ date: new Date(at).toISOString().slice(0, 10), sessions: [{ timeRange: "morning" as const, exists: true, full: false }] });
+    }
+    return days;
+  };
+}
+
+function ruleSetup(triage: Row = {}) {
+  const s = setup({
+    actions: [{ kind: "save_customer" }, { kind: "create_job_request" }, { kind: "notify_owner", urgency: "today" }],
+    env: RULE_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "none", authResult: "pass",
+      sender: { name: "Rhodium Security", address: "rhodiumsec@example.com" }, subject: "", result: JOB_RESULT, ...triage,
+    },
+    decision: { via: "rule", decidedBy: "sophie", confirmedKind: "job_request", ruleId: RULE_ID, ruleVersion: 1 },
+  });
+  s.table("ai_email_rules").set(RULE_ID, { businessId: "business-a", status: "approved", level: "auto", version: 1 });
+  freeCalendar(s);
+  return { ...s, runNow: () => runDecisionActions(s.deps, TRIAGE_ID, Date.now()) };
+}
+
+test("rule offers for customers and requests come after 5 same answers", () => {
+  assert.equal(offerThreshold([{ kind: "save_customer" }, { kind: "create_job_request" }, { kind: "notify_owner", urgency: "today" }]), 5);
+  assert.equal(offerThreshold([{ kind: "save_customer" }, { kind: "create_inspection" }, { kind: "reply", template: "request_received" }]), 10, "a reply still needs 10");
+});
+
+test("an approved rule saves the customer and adds a pending job request from the email's details", async () => {
+  const s = ruleSetup();
+  assert.equal(await s.runNow(), "actions:done");
+  assert.deepEqual(s.calls.ensured.map((item) => [item.email, item.fullName, item.phone, (item as { sendInvite?: boolean }).sendInvite]), [["rhodiumsec@example.com", "Rhodium Security", "0431 811 677", false]], "no invite email under a rule");
+  assert.equal(s.calls.requests.length, 1);
+  const request = (s.calls.requests[0] as { request: { customRequest: { title: string }; preferredSlots: { date: string }[]; address: { suburb: string } } }).request;
+  assert.deepEqual([request.customRequest.title, request.address.suburb, request.preferredSlots.length], ["26 downlights installation", "Lydbrook", 1]);
+  assert.ok(request.preferredSlots[0].date > new Date().toISOString().slice(0, 10), "a free day from tomorrow");
+  assert.equal(s.decision().detailsBy, "sophie");
+});
+
+test("a rule never guesses: missing phone, a spoofable sender or a full calendar goes back to a card", async () => {
+  const noPhone = ruleSetup({ result: { ...JOB_RESULT, extracted: { ...JOB_RESULT.extracted, phone: undefined } } });
+  assert.equal(await noPhone.runNow(), "returned:details");
+  assert.match(String(noPhone.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /phone/);
+  assert.deepEqual([noPhone.calls.ensured.length, noPhone.calls.requests.length], [0, 0]);
+  assert.equal(noPhone.table("ai_email_decisions").get(TRIAGE_ID), undefined, "the owner's answer replaces it");
+
+  const spoofable = ruleSetup({ authResult: "fail" });
+  assert.equal(await spoofable.runNow(), "returned:details");
+  assert.match(String(spoofable.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /really came from them/);
+
+  const full = ruleSetup();
+  full.deps.sessionDays = async () => [];
+  assert.equal(await full.runNow(), "returned:details");
+  assert.match(String(full.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /no free time/);
+});
+
+test("a rule adds at most 20 a day on its own", async () => {
+  const s = ruleSetup();
+  s.table("ai_email_settings").set("business-a", { ruleDetailsDay: new Date().toISOString().slice(0, 10), ruleDetailsCount: 20 });
+  assert.equal(await s.runNow(), "returned:details");
+  assert.match(String(s.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /most I'm allowed/);
+  assert.equal(s.calls.requests.length, 0);
 });

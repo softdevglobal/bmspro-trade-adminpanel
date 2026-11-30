@@ -10,7 +10,8 @@ import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 
 import { cardPush, cardUrgency } from "../cards";
 import { EMAIL_DECISIONS_COLLECTION, EMAIL_TRIAGE_COLLECTION } from "../collections";
-import { DETAIL_ACTIONS } from "../details";
+import { DETAIL_ACTIONS, needsDetails } from "../details";
+import { buildRuleDetails, claimRuleDetails } from "../rule-details";
 import { demoteRule, ruleStillActive } from "../rules";
 import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
 import type { ActionResult, ActionResultStatus, EmailAction, EmailActionKind, EmailDecision } from "../types";
@@ -131,7 +132,7 @@ const RETURN_REASONS: Partial<Record<PolicyReason, string>> = {
  * A rule decision Sophie hasn't started: nothing was done, so the email goes back to the owner as
  * a card, as if no rule had matched. The decision is removed so the owner's answer replaces it.
  */
-async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyReason, now: number): Promise<boolean> {
+async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyReason, now: number, text?: string): Promise<boolean> {
   const db = deps.db;
   const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(triageId);
   const triageRef = db.collection(EMAIL_TRIAGE_COLLECTION).doc(triageId);
@@ -146,12 +147,25 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
       status: "new",
       decisionId: null,
       spotCheck: false,
-      ruleReason: RETURN_REASONS[reason] ?? "I'm asking you about this one.",
+      ruleReason: text ?? RETURN_REASONS[reason] ?? "I'm asking you about this one.",
       returnedAt: Timestamp.fromMillis(now),
       decidedAt: FieldValue.delete(),
     }, { merge: true });
     return true;
   });
+}
+
+/** A rule's email back with the owner never got a push when it was sorted, because Sophie was handling it. */
+async function pushReturnedCard(deps: ActionDeps, businessId: string, triageId: string, triage: DocumentData) {
+  const urgency = cardUrgency(triage);
+  if (urgency !== "now" && urgency !== "today") return;
+  const sender = (triage.sender ?? {}) as { name?: unknown; address?: unknown };
+  await deps.pushOwner(businessId, cardPush({
+    triageId,
+    urgency,
+    senderName: String(sender.name || sender.address || ""),
+    subject: String(triage.subject ?? ""),
+  })).catch((error) => console.error("[ai/email] card push failed", (error as Error)?.name));
 }
 
 /**
@@ -185,6 +199,30 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   const autoReplyAllowed = emailAutoReplyEnabled(env);
   const results: Partial<Record<EmailActionKind, ActionResult>> = { ...(decision.results ?? {}) };
 
+  // A learned rule that saves a customer or adds a request: Sophie fills in the details the owner would have
+  // confirmed, from the email (rule-details.ts). Anything missing, or today's limit reached: back to a card.
+  if (
+    decision.via === "rule" && ruleLevel === "auto" && autoAllowed && !settings.paused
+    && needsDetails(actions.map((action) => action.kind)) && !decision.details
+  ) {
+    const built = await buildRuleDetails(deps, { businessId, triage: loaded.triage, kinds: actions.map((action) => action.kind) }, now);
+    const claimed = built.ok && await claimRuleDetails(deps, { businessId, triageId, details: built.details, requestInput: built.requestInput }, now);
+    if (!built.ok || !claimed) {
+      const text = built.ok ? "I've already added the most I'm allowed to on my own today, so I'm asking you." : built.reason;
+      if (await returnToCard(deps, triageId, "NEEDS_OWNER", now, text)) {
+        await recordAgentAction(deps.db, {
+          businessId, eventId: `email.decided:${triageId}`, eventType: "email.decided",
+          actionKey: "return_to_owner", action: "return_to_owner", status: "suggested", reason: "NEEDS_OWNER",
+        }, now);
+        await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+        return "returned:details";
+      }
+    } else {
+      decision.details = built.details;
+      decision.requestInput = built.requestInput;
+    }
+  }
+
   const save = async (kind: EmailActionKind, value: ActionResult, policyReason: string | null, wouldBe: string | null) => {
     results[kind] = value;
     await decisionRef.set({ results: { [kind]: value } }, { merge: true });
@@ -209,10 +247,13 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
       businessPaused: settings.paused,
       authority: viaRule ? { kind: "rule", level: ruleLevel } : { kind: "owner_approved" },
       autoAllowed: viaRule ? (SENDS_EMAIL.has(action.kind) ? autoReplyAllowed : autoAllowed) : true,
-      // Saving customers and adding requests need details the owner confirms: never by a rule.
-      // Sophie registers a stranger herself only on an answer she sends on her own (grounded-auto.ts); a customer
-      // is never saved by a learned rule, and a request is never added without the owner's confirmed details.
-      neverAuto: (DETAIL_ACTIONS.includes(action.kind) && !(decision.via === "grounded" && action.kind === "save_customer")) || NEVER_BY_RULE.has(action.kind),
+      // Saving customers and adding requests need confirmed details. The owner confirms them on a card; an
+      // approved learned rule has them filled in and checked above (rule-details.ts); an answer Sophie sends on
+      // her own may register a stranger (grounded-auto.ts) but never adds a request.
+      neverAuto: (DETAIL_ACTIONS.includes(action.kind)
+        && !(decision.via === "grounded" && action.kind === "save_customer")
+        && !(decision.via === "rule" && decision.details))
+        || NEVER_BY_RULE.has(action.kind),
       dedupeKeyUsed: false,
       stillNeeded: loaded.message !== null || action.kind === "ignore",
       contact: null,
@@ -229,17 +270,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
           status: "suggested",
           reason: policy.reason,
         }, now);
-        // It never got a push of its own when it was sorted, because Sophie was handling it.
-        const urgency = cardUrgency(loaded.triage);
-        if (urgency === "now" || urgency === "today") {
-          const sender = (loaded.triage.sender ?? {}) as { name?: unknown; address?: unknown };
-          await deps.pushOwner(businessId, cardPush({
-            triageId,
-            urgency,
-            senderName: String(sender.name || sender.address || ""),
-            subject: String(loaded.triage.subject ?? ""),
-          })).catch((error) => console.error("[ai/email] card push failed", (error as Error)?.name));
-        }
+        await pushReturnedCard(deps, businessId, triageId, loaded.triage);
         return `returned:${policy.reason}`;
       }
       // Part-way through: what's left waits for the owner.

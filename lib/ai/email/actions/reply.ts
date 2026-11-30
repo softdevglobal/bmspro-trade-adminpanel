@@ -6,7 +6,7 @@ import { autoReplyDailyCap, checkReplyGate } from "../reply-gate";
 import { isOptedOut, localDate, readReplyThread, recordReplySent, repliesToday, threadChangedSince } from "../replies";
 import { senderKey } from "../senders";
 import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION } from "../settings";
-import { suggestFreeSessions } from "../free-sessions";
+import { suggestFreeSessions, type FreeSession } from "../free-sessions";
 import { mapStyle } from "../style";
 import { hoursAnswer, type HoursAsk } from "../hours";
 import { replyByLabel, replyByTime } from "../complaints/cases";
@@ -70,7 +70,16 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
  * owner switched it on. A time the owner picked on the card goes first. Never booked: the customer replies,
  * and the owner confirms.
  */
-async function offeredTimes(context: Pick<ActionContext, "deps" | "businessId">, confirmed: ConfirmedDetails | null, now: number): Promise<string[] | null> {
+async function offeredTimes(context: Pick<ActionContext, "deps" | "businessId">, confirmed: Pick<ConfirmedDetails, "preferredSlots"> | null, now: number): Promise<string[] | null> {
+  const sessions = await offeredSessions(context, confirmed, now);
+  return sessions ? sessions.map((slot) => slot.label) : null;
+}
+
+/**
+ * The (up to three) sessions the "request received" reply offers, in the order the customer sees them.
+ * Shared with the request Sophie adds, so the request lists exactly the days the customer was offered.
+ */
+export async function offeredSessions(context: Pick<ActionContext, "deps" | "businessId">, confirmed: Pick<ConfirmedDetails, "preferredSlots"> | null, now: number): Promise<FreeSession[] | null> {
   const { deps, businessId } = context;
   if (!emailOfferTimesInReply(deps.env ?? process.env) || !deps.sessionDays) return null;
   // Look wider than three, so a time the owner picked later in the fortnight is still found (and only if it is still free).
@@ -78,8 +87,8 @@ async function offeredTimes(context: Pick<ActionContext, "deps" | "businessId">,
   const chosen = confirmed?.preferredSlots?.[0];
   const picked = chosen?.date ? free.find((slot) => slot.date === chosen.date && slot.timeRange === chosen.timeRange) : undefined;
   const ordered = picked ? [picked, ...free.filter((slot) => slot !== picked)] : free;
-  const labels = ordered.slice(0, 3).map((slot) => slot.label);
-  return labels.length > 0 ? labels : null;
+  const top = ordered.slice(0, 3);
+  return top.length > 0 ? top : null;
 }
 
 /** The draft text from the triage row, only when it was written and passed every check. */

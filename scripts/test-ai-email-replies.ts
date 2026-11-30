@@ -515,10 +515,10 @@ test("when she can't register them she says why, so the owner can add them", asy
   assert.equal(clash.sent.length, 1);
 });
 
-test("a learned rule still never saves a customer", async () => {
-  const s = registerSetup({ via: "rule" });
+test("a learned rule never saves a customer without details it could check: back to the owner", async () => {
+  const s = registerSetup({ via: "rule", details: null });
   s.table("ai_email_rules").set("r".repeat(40), { businessId: BIZ, status: "approved", level: "auto", version: 1 });
   s.table("ai_email_decisions").set(ID, { ...s.table("ai_email_decisions").get(ID)!, ruleId: "r".repeat(40), ruleVersion: 1 });
   await s.run();
-  assert.equal(s.saved.length, 0, "only an answer Sophie sends herself registers a stranger");
+  assert.equal(s.saved.length, 0, "nothing read from the email to check, so nothing is saved");
 });

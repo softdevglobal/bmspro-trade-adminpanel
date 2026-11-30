@@ -32,10 +32,14 @@ const OFFER_AFTER: Partial<Record<EmailActionKind, number>> = {
   add_bill_item: 5,
   pause_reminders: 5,
   add_calendar_reminder: 5,
+  // Saving a customer and adding a PENDING request (the owner still confirms the visit). Under a rule Sophie
+  // fills in the details herself from the email; when any are missing it goes back to a card (rule-details.ts).
+  save_customer: 5,
+  create_inspection: 5,
+  create_job_request: 5,
   // An email can't be unsent (plan §4.5).
   reply: 10,
   resend_document: 10,
-  // Never in a rule: saving a customer and adding requests need details the owner confirms (step 6b).
 };
 
 /** Types that always go to the owner, whatever they answered before. */
