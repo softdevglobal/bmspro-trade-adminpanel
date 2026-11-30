@@ -101,11 +101,12 @@ const matchInput = (overrides: Partial<Parameters<typeof matchRule>[1]> = {}): P
 
 // ---- Offers (§5.3) ------------------------------------------------------------------------
 
-test("offer thresholds: 3 for sorting, 5 for records, never for customers or requests", () => {
+test("offer thresholds: 3 for sorting, 5 for records, customers and pending requests, never for complaints", () => {
   assert.equal(offerThreshold(PROMO_ACTIONS), 3);
   assert.equal(offerThreshold([{ kind: "add_bill_item" }, { kind: "mark_read" }]), 5);
-  assert.equal(offerThreshold([{ kind: "save_customer" }]), null);
-  assert.equal(offerThreshold([{ kind: "create_inspection" }, { kind: "mark_read" }]), null);
+  assert.equal(offerThreshold([{ kind: "save_customer" }]), 5);
+  assert.equal(offerThreshold([{ kind: "create_inspection" }, { kind: "mark_read" }]), 5);
+  assert.equal(offerThreshold([{ kind: "open_complaint_case" }]), null);
   assert.equal(offerThreshold([]), null);
 });
 

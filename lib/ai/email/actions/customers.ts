@@ -3,7 +3,9 @@ import { createHash } from "node:crypto";
 import type { InspectionRequestInput } from "@/lib/inspection/types";
 
 import type { ConfirmedDetails } from "../details";
+import type { EmailAction } from "../types";
 import type { ActionContext, ActionHandler } from "./context";
+import { offeredSessions } from "./reply";
 
 /**
  * Saving a customer, and adding a site inspection or job request (step 6b). They use only the
@@ -24,8 +26,9 @@ export const saveCustomer: ActionHandler = {
   async run(context) {
     const confirmed = details(context);
     const email = sender(context);
-    // Sophie registering a stranger on her own (an answer she sent herself): no invite email, and the owner is told when she can't.
-    const auto = context.decision.via === "grounded";
+    // Sophie registering a stranger on her own (an answer she sent herself, or an approved rule): no invite email,
+    // and the owner is told when she can't.
+    const auto = context.decision.via === "grounded" || context.decision.via === "rule";
     if (!confirmed || !email) {
       return {
         status: "needs_details",
@@ -57,12 +60,36 @@ export const saveCustomer: ActionHandler = {
   // No undo: a saved customer is a real account. Remove it under Customers if it was a mistake.
 };
 
+/**
+ * When the "request received" reply goes out with free times, the customer is offered up to three days.
+ * The request lists those same days (the owner's own pick first), so the inspection shows what the
+ * customer was told instead of only the first day. They are still only suggestions: nothing is booked
+ * until the owner confirms. A request needs distinct dates, so a day's second session is left out.
+ */
+async function withOfferedDays(context: ActionContext, request: InspectionRequestInput): Promise<InspectionRequestInput> {
+  const actions = (context.decision.actions ?? []) as EmailAction[];
+  const replies = actions.some((action) => action.kind === "reply" && action.template === "request_received");
+  if (!replies) return request;
+  try {
+    const offered = await offeredSessions(context, { preferredSlots: request.preferredSlots.map(({ date, timeRange }) => ({ date, timeRange: timeRange === "afternoon" ? "afternoon" : "morning" })) }, context.now);
+    if (!offered) return request;
+    const slots: InspectionRequestInput["preferredSlots"] = [];
+    for (const slot of [...request.preferredSlots.slice(0, 1), ...offered]) {
+      if (slots.length < 3 && !slots.some((item) => item.date === slot.date)) slots.push({ date: slot.date, timeRange: slot.timeRange });
+    }
+    return slots.length > 0 ? { ...request, preferredSlots: slots } : request;
+  } catch {
+    return request;
+  }
+}
+
 function addRequest(kind: "inspection_request" | "job_request"): ActionHandler {
   const what = kind === "job_request" ? "job request" : "site inspection request";
   return {
     async run(context) {
-      const request = (context.decision.requestInput ?? null) as InspectionRequestInput | null;
-      if (!request) return { status: "needs_details", summary: "Confirm the customer's details and a preferred date on the card first." };
+      const confirmedRequest = (context.decision.requestInput ?? null) as InspectionRequestInput | null;
+      if (!confirmedRequest) return { status: "needs_details", summary: "Confirm the customer's details and a preferred date on the card first." };
+      const request = await withOfferedDays(context, confirmedRequest);
       const requestId = emailRequestId(context.triageId, kind);
       const customerId = await context.deps.findCustomer(context.businessId, request.customer.email);
       const result = await context.deps.createRequest({
