@@ -25,9 +25,12 @@ type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | nu
   conversationBookingAvailable?: boolean;
   /** How many of Sophie's answers the owner has sent as written in a row, out of how many are needed (§8.4). */
   groundedTrial?: { needed: number; sent: number; eligible: boolean } | null; kindsOff?: string[]; style?: EmailStyle;
-  safetyReply?: { version: number; approved: boolean };
-  /** The exact wording, with your business name and phone; null until both are set. */
+  /** The owner's own safety reply: its words, the version they last changed, and whether those words are approved. */
+  safetyReply?: { version: number; approved: boolean; body: string | null };
+  /** The reply exactly as it would be sent, with the signature; null until they write one. */
   safetyReplyText?: string | null;
+  /** The platform's suggested wording from this business's name, phone, email and local emergency number. A draft only. */
+  safetyReplySuggestion?: string | null;
   /** The owner's usual greeting and sign-off, learnt from their sent email (§8.5). */
   styleSuggestion?: StyleSuggestion | null;
 };
@@ -40,6 +43,7 @@ type Patch = {
   kindOff?: { kind: string; off: boolean };
   style?: { greeting: string; greetingUnknown: string; signOff: string };
   safetyReplyVersion?: number | null;
+  safetyReplyBody?: string | null;
 };
 
 /** Types the owner may tell Sophie to leave alone, in the order of the labels list. */
@@ -88,9 +92,15 @@ export function EmailSophieSettings() {
       });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error ?? "Could not save Sophie's email settings.");
-      // PATCH answers without the safety wording; keep the one already shown.
+      // PATCH sends the safety wording back only when it changed; otherwise keep the one already shown.
       // A saved style answers the suggestion; "Not now" is a separate call.
-      setSettings((current) => ({ ...result, safetyReplyText: current?.safetyReplyText ?? null, styleSuggestion: patch.style ? null : current?.styleSuggestion ?? null }));
+      setSettings((current) => ({
+        ...result,
+        safetyReplyText: "safetyReplyText" in result ? result.safetyReplyText : current?.safetyReplyText ?? null,
+        // PATCH answers don't carry the suggestion; keep the one already loaded.
+        safetyReplySuggestion: current?.safetyReplySuggestion ?? null,
+        styleSuggestion: patch.style ? null : current?.styleSuggestion ?? null,
+      }));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save Sophie's email settings.");
     } finally {
@@ -192,28 +202,14 @@ export function EmailSophieSettings() {
       {settings.enabled && <EmailTemplateList />}
       {settings.enabled && <ComplaintPolicySettings />}
       {settings.enabled && settings.safetyReply && (
-        <div className="space-y-2 rounded-xl border border-rose-200 px-3 py-3">
-          <p className="text-sm font-semibold text-on-surface">Safety reply</p>
-          <p className="text-xs text-on-surface-variant">
-            When an email says something is dangerous right now (sparks, gas, water near electrics, someone hurt), Sophie tells you at once.
-            {settings.safetyReply.approved
-              ? " She also sends this reply straight away, at any hour, because waiting could be dangerous."
-              : " Approve this reply and she'll also send it straight away, at any hour. Until then she sends nothing."}
-            {" "}She never says anything is safe.
-          </p>
-          {settings.safetyReplyText ? (
-            <pre className="whitespace-pre-wrap rounded-lg bg-surface-container-low px-3 py-2 font-body text-[12px] text-on-surface-variant">{settings.safetyReplyText}</pre>
-          ) : (
-            <p className="text-xs text-error">Add your business name and phone number first: the reply gives them.</p>
-          )}
-          <button type="button" disabled={saving || (!settings.safetyReply.approved && !settings.safetyReplyText)}
-            onClick={() => void save({ safetyReplyVersion: settings.safetyReply!.approved ? null : settings.safetyReply!.version })}
-            className={settings.safetyReply.approved
-              ? "inline-flex h-9 items-center rounded-lg border border-outline-variant px-3 text-[13px] font-semibold text-on-surface disabled:opacity-50"
-              : "inline-flex h-9 items-center rounded-lg bg-primary px-3 text-[13px] font-semibold text-on-primary disabled:opacity-50"}>
-            {settings.safetyReply.approved ? "Stop sending it" : "Approve this safety reply"}
-          </button>
-        </div>
+        <SafetyReplyEditor
+          key={settings.safetyReply.version}
+          safetyReply={settings.safetyReply}
+          preview={settings.safetyReplyText ?? null}
+          suggestion={settings.safetyReplySuggestion ?? null}
+          saving={saving}
+          onSave={(patch) => save(patch)}
+        />
       )}
       {settings.enabled && settings.style && settings.styleSuggestion && (
         <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/60 px-3 py-3">
@@ -255,6 +251,93 @@ export function EmailSophieSettings() {
       )}
       {saving && <p role="status" className="text-xs text-on-surface-variant">Saving…</p>}
       {error && <p role="alert" className="text-xs text-error">{error}</p>}
+    </div>
+  );
+}
+
+const SAFETY_MAX = 1000;
+
+/**
+ * The owner's own safety reply (§10.5). Nothing is built in: they write what to do right now, their local
+ * emergency number and how to reach them. Sophie sends it straight away to a safety email only after they
+ * approve those exact words; changing the words withdraws the approval until they approve again.
+ */
+function SafetyReplyEditor({ safetyReply, preview, suggestion, saving, onSave }: {
+  safetyReply: { version: number; approved: boolean; body: string | null };
+  preview: string | null;
+  /** The platform's suggested wording, a draft for the owner to read and change. */
+  suggestion: string | null;
+  saving: boolean;
+  onSave: (patch: Patch) => Promise<void>;
+}) {
+  const saved = safetyReply.body ?? "";
+  // The parent remounts this with the saved version as its key, so a save starts a fresh draft.
+  const [draft, setDraft] = useState(saved);
+  const changed = draft.trim() !== saved.trim();
+
+  return (
+    <div className="space-y-2 rounded-xl border border-rose-200 px-3 py-3">
+      <p className="text-sm font-semibold text-on-surface">Safety reply</p>
+      <p className="text-xs text-on-surface-variant">
+        When an email says something is dangerous right now (sparks, gas, water near electrics, someone hurt), Sophie tells you at once.
+        {safetyReply.approved
+          ? " She also sends your reply below straight away, at any hour, because waiting could be dangerous."
+          : " Write your reply and approve it, and she'll also send it straight away, at any hour. Until then she sends nothing."}
+        {" "}Write it in your own words: what to do right now, your local emergency number, and how to reach you. Sophie never says anything is safe.
+      </p>
+      {suggestion && draft.trim() !== suggestion.trim() ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={saving} onClick={() => setDraft(suggestion)}
+            className="inline-flex h-8 items-center rounded-lg border border-outline-variant px-3 text-[12px] font-semibold text-on-surface disabled:opacity-50">
+            Use suggested wording
+          </button>
+          <span className="text-[11px] text-on-surface-variant">Filled from your business name, phone and email, with your local emergency number. Check it, change anything, then save.</span>
+        </div>
+      ) : null}
+      <label className="block">
+        <span className="sr-only">Your safety reply</span>
+        <textarea
+          value={draft}
+          maxLength={SAFETY_MAX}
+          rows={5}
+          onChange={(event) => setDraft(event.target.value)}
+          placeholder="What should someone do right now if something is unsafe? Include your local emergency number and how to reach you."
+          className="w-full rounded-lg border border-outline-variant bg-surface px-3 py-2 font-body text-[13px] text-on-surface"
+        />
+        <span className="block text-right text-[11px] text-on-surface-variant">{draft.length}/{SAFETY_MAX}</span>
+      </label>
+      {changed ? (
+        <div className="flex flex-wrap gap-2">
+          <button type="button" disabled={saving || draft.trim().length < 20}
+            onClick={() => void onSave({ safetyReplyBody: draft })}
+            className="inline-flex h-9 items-center rounded-lg bg-primary px-3 text-[13px] font-semibold text-on-primary disabled:opacity-50">
+            Save safety reply
+          </button>
+          <button type="button" disabled={saving} onClick={() => setDraft(saved)}
+            className="inline-flex h-9 items-center rounded-lg border border-outline-variant px-3 text-[13px] font-semibold text-on-surface disabled:opacity-50">
+            Cancel
+          </button>
+          {safetyReply.approved ? <p className="w-full text-[11px] text-on-surface-variant">Saving new words stops Sophie sending it until you approve them.</p> : null}
+        </div>
+      ) : saved ? (
+        <>
+          {preview ? (
+            <>
+              <p className="text-[12px] font-semibold text-on-surface">Exactly what the customer gets:</p>
+              <pre className="whitespace-pre-wrap rounded-lg bg-surface-container-low px-3 py-2 font-body text-[12px] text-on-surface-variant">{preview}</pre>
+            </>
+          ) : (
+            <p className="text-xs text-error">Add your business name under Settings first: the reply is signed with it.</p>
+          )}
+          <button type="button" disabled={saving || (!safetyReply.approved && !preview)}
+            onClick={() => void onSave({ safetyReplyVersion: safetyReply.approved ? null : safetyReply.version })}
+            className={safetyReply.approved
+              ? "inline-flex h-9 items-center rounded-lg border border-outline-variant px-3 text-[13px] font-semibold text-on-surface disabled:opacity-50"
+              : "inline-flex h-9 items-center rounded-lg bg-primary px-3 text-[13px] font-semibold text-on-primary disabled:opacity-50"}>
+            {safetyReply.approved ? "Stop sending it" : "Approve this safety reply"}
+          </button>
+        </>
+      ) : null}
     </div>
   );
 }

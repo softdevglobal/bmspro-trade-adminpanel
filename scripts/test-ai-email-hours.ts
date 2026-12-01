@@ -7,7 +7,12 @@ import { runDecisionActions } from "../lib/ai/email/actions";
 import type { ActionDeps, ReplySend } from "../lib/ai/email/actions/context";
 import { defaultActions, parseActions } from "../lib/ai/email/action-list";
 import { askedDay, asksMoreThanHours, clockLabel, dateLabel, hoursAnswer, type HoursSetup } from "../lib/ai/email/hours";
-import { isSafetyEmail, runSafetyReply, SAFETY_TEMPLATE_VERSION } from "../lib/ai/email/safety";
+import { isSafetyEmail, runSafetyReply } from "../lib/ai/email/safety";
+import { emergencyNumberFor, suggestSafetyReply } from "../lib/ai/email/safety-suggestion";
+
+/** The owner's own safety reply, written and approved in Settings. Nothing in it is built in. */
+const OWN_SAFETY = "Move away from it now and call 111 from a safe place. Then ring us on (02) 9000 0000.";
+const SAFETY_APPROVED = { safetyReplyBody: OWN_SAFETY, safetyReplyBodyVersion: 2, safetyReplyVersion: 2 };
 import { DEFAULT_STYLE } from "../lib/ai/email/style";
 import { renderReply } from "../lib/ai/email/templates";
 import type { EmailAction, EmailTriageResult } from "../lib/ai/email/types";
@@ -222,29 +227,37 @@ test("the safety reply goes at once, at any hour, to anyone, but only once the o
   const notApproved = setup({ actions: [], triage: { result: RESULT } });
   assert.equal(await runSafetyReply(notApproved.deps, ID, "owner-a", at(23)), "safety:not_approved");
   assert.equal(notApproved.sent.length, 0);
-  assert.match(String((notApproved.table("ai_email_triage").get(ID)?.safetyReply as Row).summary), /approve it/);
+  assert.match(String((notApproved.table("ai_email_triage").get(ID)?.safetyReply as Row).summary), /write and approve one/);
+
+  // Words approved, then changed: the new words aren't approved, so nothing goes.
+  const edited = setup({ actions: [], triage: { result: RESULT } });
+  edited.table("ai_email_settings").set("business-a", { ...SAFETY_APPROVED, safetyReplyBodyVersion: 3 });
+  assert.equal(await runSafetyReply(edited.deps, ID, "owner-a", at(23)), "safety:not_approved");
+  assert.equal(edited.sent.length, 0);
 
   const approved = setup({ actions: [], triage: { result: RESULT } });
-  approved.table("ai_email_settings").set("business-a", { safetyReplyVersion: SAFETY_TEMPLATE_VERSION });
+  approved.table("ai_email_settings").set("business-a", SAFETY_APPROVED);
   assert.equal(await runSafetyReply(approved.deps, ID, "owner-a", at(23)), "safety:sent", "11 pm, unverified sender");
   const body = approved.sent[0].bodyText;
-  assert.ok(body.includes("call Triple Zero (000)") && body.includes("(02) 9000 0000") && body.includes("Sophie\nNorthside Workshop"), body);
+  // Exactly the owner's words, then the signature: no built-in emergency number.
+  assert.equal(body, `${OWN_SAFETY}\n\nSophie\nNorthside Workshop`);
+  assert.ok(!body.includes("Triple Zero"), body);
   assert.ok(!/\bsafe now\b|it's safe/i.test(body), "never says it's safe");
   assert.equal(approved.sent[0].idempotencyKey, `sophie-reply-${ID}-safety_holding`);
   assert.equal(await runSafetyReply(approved.deps, ID, "owner-a", at(23)), "already_sent");
   assert.equal(approved.sent.length, 1);
 
   const paused = setup({ actions: [], triage: { result: RESULT } });
-  paused.table("ai_email_settings").set("business-a", { safetyReplyVersion: SAFETY_TEMPLATE_VERSION, paused: true });
+  paused.table("ai_email_settings").set("business-a", { ...SAFETY_APPROVED, paused: true });
   assert.equal(await runSafetyReply(paused.deps, ID, "owner-a", at(23)), "safety:paused");
 
   const practice = setup({ actions: [], triage: { result: RESULT }, env: { ...ENV, AI_AGENT_DRY_RUN: "true" } });
-  practice.table("ai_email_settings").set("business-a", { safetyReplyVersion: SAFETY_TEMPLATE_VERSION });
+  practice.table("ai_email_settings").set("business-a", SAFETY_APPROVED);
   assert.equal(await runSafetyReply(practice.deps, ID, "owner-a", at(23)), "safety:dry_run");
   assert.equal(practice.sent.length, 0);
 
   const stopped = setup({ actions: [], triage: { result: RESULT, neverReply: true } });
-  stopped.table("ai_email_settings").set("business-a", { safetyReplyVersion: SAFETY_TEMPLATE_VERSION });
+  stopped.table("ai_email_settings").set("business-a", SAFETY_APPROVED);
   assert.equal(await runSafetyReply(stopped.deps, ID, "owner-a", at(23)), "safety:not_sent", "never to an automatic sender");
 });
 
@@ -304,4 +317,19 @@ test("a safety email keeps pushing every 15 minutes, up to 8 times, until the ow
   assert.ok(pushes.every((item) => item === "business-a:safe1"), "never for an answered or an ordinary email");
   table("ai_email_triage").set("safe1", { ...table("ai_email_triage").get("safe1")!, status: "owner_done" });
   assert.equal(await scanSafetyAcknowledgements(db, push, at(20)), 0, "answering the card is the acknowledgement");
+});
+
+test("the platform suggests a safety reply from the business's own details, and it is only a draft", () => {
+  const facts = { businessName: "Northside Workshop", phone: "(02) 9000 0000", email: "hello@northside.example", ownerFirstName: "Dan", timeZone: "Australia/Sydney" };
+  const text = suggestSafetyReply(facts)!;
+  assert.ok(text.startsWith("This is Sophie, the AI assistant at Northside Workshop."), text);
+  assert.ok(text.includes("call Triple Zero (000)") && text.includes("Dan and the team at Northside Workshop"), text);
+  assert.ok(text.includes("call us on (02) 9000 0000 or email hello@northside.example"), text);
+  assert.ok(!/\bsafe now\b|it's safe/i.test(text), "never says it's safe");
+  // Only what's known goes in: no phone, no email means "reply to this email"; an unknown country asks the owner to fill it in.
+  const bare = suggestSafetyReply({ ...facts, phone: null, email: null, ownerFirstName: null, timeZone: "Asia/Tokyo" })!;
+  assert.ok(bare.includes("call your local emergency number") && bare.includes("the team at Northside Workshop") && bare.endsWith("reply to this email."), bare);
+  assert.equal(suggestSafetyReply({ ...facts, businessName: null }), null);
+  assert.deepEqual(["Australia/Perth", "Pacific/Auckland", "Europe/London", "America/New_York", "Europe/Paris", "Asia/Colombo", "Asia/Tokyo"].map(emergencyNumberFor),
+    ["Triple Zero (000)", "111", "999", "911", "112", "119", null]);
 });

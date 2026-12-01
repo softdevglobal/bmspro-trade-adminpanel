@@ -127,9 +127,11 @@ test("the safety reply, the owner's own wording and knowledge answers are never 
   assert.equal(composable("grounded_answer"), false);
   assert.equal(composable(`custom_${"a".repeat(40)}`), false);
   assert.equal(composable("quote_request_received"), true);
-  const facts: ReplyFacts = { businessName: "Safe Spark Electrical", businessPhone: "(03) 9000 0000", ownerFirstName: null, firstName: "Jamie", serviceName: null, suburb: null, originalSubject: "Smoke", firstInThread: true };
+  const facts: ReplyFacts = { businessName: "Safe Spark Electrical", businessPhone: "(03) 9000 0000", ownerFirstName: null, firstName: "Jamie", serviceName: null, suburb: null, originalSubject: "Smoke", firstInThread: true, safetyBody: "Leave the room and call 112 now." };
   const safety = renderReply("safety_holding", facts, DEFAULT_STYLE, 0, "Something else entirely.");
-  assert.ok(safety.ok && !safety.body.includes("Something else") && safety.body.includes("Triple Zero (000)"));
+  assert.ok(safety.ok && !safety.body.includes("Something else") && safety.body.startsWith("Leave the room and call 112 now."));
+  // Without the owner's own words there is no safety reply at all: nothing is built in.
+  assert.deepEqual(renderReply("safety_holding", { ...facts, safetyBody: null }, DEFAULT_STYLE), { ok: false, missing: ["safetyBody"] });
 });
 
 test("SE-001 second turn: the work site the customer wrote is acknowledged, never a signature address", () => {

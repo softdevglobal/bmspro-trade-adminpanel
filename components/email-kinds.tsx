@@ -135,6 +135,9 @@ export function EmailOwnWords({ disabled, confirmLabel = "Yes, that's right", on
 }
 
 /** Ticks from the fixed list, with the folder name editable. */
+/** The most actions one type or group can have (action-list.ts MAX_ACTIONS). */
+const MAX_PICKED = 6;
+
 function ActionPicker({ options, value, onChange, disabled }: {
   options: Labelled[];
   value: EmailAction[];
@@ -146,11 +149,15 @@ function ActionPicker({ options, value, onChange, disabled }: {
     ? value.filter((item) => item.kind !== action.kind)
     : action.kind === "ignore" ? [action] : [...value.filter((item) => item.kind !== "ignore"), action]);
   const folder = ticked("move_folder");
+  const full = value.length >= MAX_PICKED;
   return (
     <fieldset className="space-y-1.5">
+      <p className="text-[11px] text-on-surface-variant">
+        {full ? `That's the most: ${MAX_PICKED}. Untick one to choose another.` : `Choose up to ${MAX_PICKED}.`}
+      </p>
       {options.map((item) => (
         <label key={item.action.kind} className="flex items-start gap-2 text-[13px] text-on-surface">
-          <input type="checkbox" className="mt-0.5 accent-primary" disabled={disabled}
+          <input type="checkbox" className="mt-0.5 accent-primary" disabled={disabled || (full && !ticked(item.action.kind) && item.action.kind !== "ignore")}
             checked={!!ticked(item.action.kind)} onChange={() => toggle(item.action)} />
           {item.action.kind === "move_folder" ? "Move it to a folder" : item.label}
         </label>
