@@ -2,7 +2,7 @@ import { Timestamp } from "firebase-admin/firestore";
 
 import { AgentHoldError } from "@/lib/ai/agent/types";
 
-import { autoReplyDailyCap, checkReplyGate } from "../reply-gate";
+import { autoReplyDailyCap, checkReplyGate, THREAD_WINDOW_MS } from "../reply-gate";
 import { isOptedOut, localDate, readReplyThread, recordReplySent, repliesToday, threadChangedSince } from "../replies";
 import { senderKey } from "../senders";
 import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION } from "../settings";
@@ -13,7 +13,14 @@ import { replyByLabel, replyByTime } from "../complaints/cases";
 import { statusFact } from "../status";
 import { theOpenBooking } from "./reschedule";
 import { loadApprovedTemplate, parseCustomTemplateRef } from "../reply-learning";
-import { isCustomTemplate, renderReply, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
+import { composable, isCustomTemplate, renderReply, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
+import { composeKey, composeReply, type ConversationTurn } from "../compose";
+import { needsSentence, type DetailNeed } from "../conversation";
+import { timeChoiceOf } from "./time-choice";
+// customers.ts imports this file too: only used inside functions, so the cycle is safe.
+import { emailRequestId } from "./customers";
+import { EMAIL_TRIAGE_COLLECTION } from "../collections";
+import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 import type { ConfirmedDetails } from "../details";
 import type { ActionContext, ActionHandler, ActionOutcome } from "./context";
 
@@ -26,8 +33,36 @@ import type { ActionContext, ActionHandler, ActionOutcome } from "./context";
 const VERIFIED = new Set(["verified_sender", "verified_thread"]);
 const toMillis = (value: unknown) => (value instanceof Timestamp ? value.toMillis() : null);
 
+/**
+ * The work a quote request names ("26 downlights installation"), as the sender wrote it, for the quote reply
+ * only. Plain words only: anything with a link, an address, an email or odd characters is left out, and the
+ * reply then just says "about a quote".
+ */
+export function quotedWork(triage: { result?: unknown }): string | null {
+  const service = (triage.result as { extracted?: { service?: unknown } } | null | undefined)?.extracted?.service;
+  if (typeof service !== "string") return null;
+  const text = service.replace(/\s+/g, " ").trim();
+  if (!/^[\p{L}\p{N} ,.&'’()/-]{3,80}$/u.test(text) || /https?|www\.|@/i.test(text)) return null;
+  return text.charAt(0).toLowerCase() + text.slice(1);
+}
+
+/**
+ * The work site the customer wrote, for the quote reply only. The classifier never takes it from a signature,
+ * letterhead or office address. Plain words only, or nothing.
+ */
+export function quotedSite(triage: { result?: unknown }): string | null {
+  const extracted = (triage.result as { extracted?: { address?: unknown; suburb?: unknown } } | null | undefined)?.extracted;
+  const part = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+  const address = part(extracted?.address);
+  const suburb = part(extracted?.suburb);
+  if (!address) return null;
+  const site = suburb && !address.toLowerCase().includes(suburb.toLowerCase()) ? `${address}, ${suburb}` : address;
+  if (!/^[\p{L}\p{N} ,.'’/-]{5,100}$/u.test(site) || /https?|www\.|@|\b(office|po box|p\.o\.)/i.test(site)) return null;
+  return site;
+}
+
 /** The facts and the rendered reply for one email, as the card preview and the action see them. */
-export async function prepareReply(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message" | "decision">, template: TemplateId | CustomTemplateRef, details?: ConfirmedDetails | null, now = Date.now()) {
+export async function prepareReply(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message" | "decision"> & { triageId?: string }, template: TemplateId | CustomTemplateRef, details?: ConfirmedDetails | null, now = Date.now()) {
   const { deps, businessId, triage, message } = context;
   const connectionId = String(message?.connectionId ?? triage.connectionId ?? "");
   const threadId = String(message?.threadId ?? triage.threadId ?? "");
@@ -43,7 +78,12 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     ownerFirstName: profile.ownerFirstName,
     // A name from a record or the owner's confirmation only: never a guess from the email.
     firstName: confirmed?.fullName ?? (VERIFIED.has(String(triage.identity)) && typeof triage.customerName === "string" ? triage.customerName : null),
-    serviceName: null,
+    serviceName: template === "quote_request_received" ? quotedWork(triage) : null,
+    siteAddress: template === "quote_request_received" ? quotedSite(triage) : null,
+    chosenTime: template === "time_noted" ? timeChoiceOf(triage)?.label ?? null : null,
+    missingDetails: template === "details_needed" && Array.isArray(context.decision?.missingDetails)
+      ? needsSentence(context.decision.missingDetails as DetailNeed[]) || null
+      : null,
     suburb: confirmed?.address?.suburb || null,
     originalSubject: String(message?.subject ?? triage.subject ?? ""),
     firstInThread: (thread?.replyCount ?? 0) === 0,
@@ -61,8 +101,59 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     freeTimes: template === "request_received" ? await offeredTimes(context, confirmed, now) : null,
   };
   const variant = parseInt(String(context.triage.messageId ?? "").replace(/[^0-9a-f]/gi, "").slice(-6) || "0", 16) || 0;
-  const rendered = renderReply(template, facts, mapStyle(settings.data()?.style), variant);
-  return { rendered, thread, connectionId, threadId };
+  const style = mapStyle(settings.data()?.style);
+  const rendered = renderReply(template, facts, style, variant);
+  if (!rendered.ok || !composable(template) || !deps.compose) return { rendered, thread, connectionId, threadId };
+
+  // AI-written (compose.ts): this business's knowledge and the conversation, from the approved message. Any
+  // failure keeps the template's own words. The draft is kept on the email's row under a key of the approved
+  // message and conversation, so the owner's preview and the send are the same words.
+  const composed = await composedBody(context, {
+    businessName: facts.businessName ?? "",
+    intent: templateTitle(template),
+    approved: rendered.approved,
+    subject: facts.originalSubject,
+    conversation: await conversationTurns(context, connectionId, threadId),
+  }).catch((error) => { console.error("[ai/email] compose failed", (error as Error)?.name); return null; });
+  return { rendered: composed ? renderReply(template, facts, style, variant, composed) : rendered, thread, connectionId, threadId };
+}
+
+/** The last few messages of the thread, oldest first, as snippets: never the full bodies. */
+async function conversationTurns(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message">, connectionId: string, threadId: string): Promise<ConversationTurn[]> {
+  const latest = (data: { subject?: unknown; snippet?: unknown } | null | undefined): string => String(data?.snippet ?? "").trim();
+  if (!connectionId || !threadId) {
+    const only = latest(context.message);
+    return only ? [{ from: "customer", text: only }] : [];
+  }
+  const snap = await context.deps.db.collection(EMAIL_MESSAGES_COLLECTION)
+    .where("businessId", "==", context.businessId)
+    .where("threadId", "==", threadId)
+    .limit(20)
+    .get();
+  return snap.docs
+    .map((doc) => doc.data())
+    .filter((data) => data.connectionId === connectionId && (data.folder === "inbox" || data.folder === "sent" || data.folder === "archive"))
+    .sort((a, b) => (toMillis(a.sentAt) ?? 0) - (toMillis(b.sentAt) ?? 0))
+    .slice(-6)
+    .map((data): ConversationTurn => ({ from: data.folder === "sent" ? "business" : "customer", text: latest(data) }))
+    .filter((turn) => turn.text);
+}
+
+async function composedBody(
+  context: Pick<ActionContext, "deps" | "businessId"> & { triageId?: string },
+  input: Omit<Parameters<typeof composeReply>[1], "businessId">,
+): Promise<string | null> {
+  const { deps, businessId, triageId } = context;
+  if (!deps.compose) return null;
+  const key = composeKey(input);
+  const ref = triageId ? deps.db.collection(EMAIL_TRIAGE_COLLECTION).doc(triageId) : null;
+  const cached = ref ? ((await ref.get()).data()?.composedReplies as Record<string, { ok?: boolean; text?: string }> | undefined)?.[key] : undefined;
+  if (cached) return cached.ok && typeof cached.text === "string" ? cached.text : null;
+  const result = await composeReply(deps.compose, { ...input, businessId });
+  if (ref) {
+    await ref.set({ composedReplies: { [key]: result.ok ? { ok: true, text: result.text, sources: result.sources, at: Timestamp.now() } : { ok: false, reason: result.reason, at: Timestamp.now() } } }, { merge: true });
+  }
+  return result.ok ? result.text : null;
 }
 
 /**
@@ -159,9 +250,24 @@ async function hoursFacts(context: Pick<ActionContext, "deps" | "businessId" | "
 export const reply: ActionHandler = {
   async run(context) {
     if (context.action.kind !== "reply") throw new Error("Wrong action.");
+    // "We'll be in touch to confirm a time" is wrong once Sophie booked the visit: the platform's own booking
+    // confirmation already went to the customer, with the time and the technician.
+    if (context.action.template === "request_received" && await bookedFromThisEmail(context)) {
+      return { status: "skipped", summary: "No separate reply: the visit is booked, and the customer got the booking confirmation email." };
+    }
     return sendTemplateReply(context, context.action.template);
   },
 };
+
+/** Whether the request this email added was confirmed by Sophie under the owner's booking permission. */
+async function bookedFromThisEmail(context: ActionContext): Promise<boolean> {
+  const requests = context.deps.db.collection("requests");
+  const snaps = await Promise.all((["inspection_request", "job_request"] as const).map((kind) => requests.doc(emailRequestId(context.triageId, kind)).get()));
+  return snaps.some((snap) => {
+    const data = snap.data();
+    return data?.businessId === context.businessId && data.status === "scheduled" && data.aiBookingConfirmedBy === "sophie";
+  });
+}
 
 /** Renders one template from records, checks the gate, and queues it. Shared with the safety reply. */
 export async function sendTemplateReply(context: Omit<ActionContext, "action">, template: TemplateId | CustomTemplateRef): Promise<ActionOutcome> {
@@ -218,6 +324,7 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
     threadChanged: changed,
     mailboxReady: mailbox !== null,
     lastSophieReplyAt: thread?.lastReplyAt ?? null,
+    threadRepliesToday: (thread?.recentReplyAts ?? []).filter((at) => now - at < THREAD_WINDOW_MS).length,
     repliesToday: sentToday,
     dailyCap: autoReplyDailyCap(deps.env ?? process.env),
     timeZone,

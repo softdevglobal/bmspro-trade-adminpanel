@@ -19,6 +19,7 @@ import type { ActionContext, ActionDeps, ActionHandler } from "./context";
 import { markRead, moveFolder } from "./mailbox";
 import { createInspection, createJobRequest, saveCustomer } from "./customers";
 import { addBillItem, addCalendarReminder, ignore, linkThread, notifyOwner, pauseReminders } from "./records";
+import { notePreferredTime } from "./time-choice";
 import { openComplaintCaseAction } from "./complaint";
 import { proposeReschedule } from "./reschedule";
 import { reply } from "./reply";
@@ -46,6 +47,7 @@ export const ACTION_HANDLERS: Record<EmailActionKind, ActionHandler> = {
   resend_document: resendDocument,
   open_complaint_case: openComplaintCaseAction,
   propose_reschedule: proposeReschedule,
+  note_preferred_time: notePreferredTime,
   ignore,
 };
 
@@ -110,7 +112,7 @@ function contextFor(deps: ActionDeps, triageId: string, loaded: { decision: Docu
     triageId,
     triage: loaded.triage,
     message: loaded.message,
-    authority: loaded.decision.via === "rule" || loaded.decision.via === "grounded" ? "rule" : "owner",
+    authority: loaded.decision.via === "rule" || loaded.decision.via === "grounded" || loaded.decision.via === "conversation" ? "rule" : "owner",
     actorUid: String(loaded.decision.decidedBy ?? ""),
     decision: loaded.decision,
     action,
@@ -139,7 +141,7 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
   return db.runTransaction(async (tx) => {
     const [decisionSnap, triageSnap] = [await tx.get(decisionRef), await tx.get(triageRef)];
     const decision = decisionSnap.data();
-    if (!decision || (decision.via !== "rule" && decision.via !== "grounded") || decision.actionsStatus !== "pending") return false;
+    if (!decision || (decision.via !== "rule" && decision.via !== "grounded" && decision.via !== "conversation") || decision.actionsStatus !== "pending") return false;
     const started = Object.values((decision.results ?? {}) as Record<string, ActionResult>).some((result) => result?.status !== "failed");
     if (started || triageSnap.data()?.decisionId !== triageId) return false;
     tx.delete(decisionRef);
@@ -188,9 +190,12 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   // automatic, and automatic actions still allowed. Otherwise the owner decides (T08).
   // "grounded": Sophie answered a general question herself because the owner switched that on (§8.4). It is
   // checked again now, like a rule: both the platform switch and the business's own switch must still be on.
-  const viaRule = decision.via === "rule" || decision.via === "grounded";
+  const viaRule = decision.via === "rule" || decision.via === "grounded" || decision.via === "conversation";
   let ruleLevel: AutomationLevel = "suggest";
-  if (decision.via === "grounded") {
+  if (decision.via === "conversation") {
+    // Checked again now: the owner's switch must still be on (conversation.ts).
+    ruleLevel = settings.conversationBooking ? "auto" : "suggest";
+  } else if (decision.via === "grounded") {
     ruleLevel = settings.groundedAutoSend && emailGroundedAutoSendEnabled(env) ? "auto" : "suggest";
   } else if (viaRule && typeof decision.ruleId === "string" && typeof decision.ruleVersion === "number") {
     ruleLevel = await ruleStillActive(deps.db, businessId, decision.ruleId, decision.ruleVersion) ? "auto" : "suggest";
@@ -202,10 +207,13 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   // A learned rule that saves a customer or adds a request: Sophie fills in the details the owner would have
   // confirmed, from the email (rule-details.ts). Anything missing, or today's limit reached: back to a card.
   if (
-    decision.via === "rule" && ruleLevel === "auto" && autoAllowed && !settings.paused
+    (decision.via === "rule" || decision.via === "conversation") && ruleLevel === "auto" && autoAllowed && !settings.paused
     && needsDetails(actions.map((action) => action.kind)) && !decision.details
   ) {
-    const built = await buildRuleDetails(deps, { businessId, triage: loaded.triage, kinds: actions.map((action) => action.kind) }, now);
+    // In a conversation the details come from every email the customer sent in the thread, gathered at sorting time.
+    const collected = decision.via === "conversation" && decision.collected ? decision.collected : null;
+    const triage = collected ? { ...loaded.triage, result: { ...(loaded.triage.result ?? {}), extracted: collected } } : loaded.triage;
+    const built = await buildRuleDetails(deps, { businessId, triage, kinds: actions.map((action) => action.kind) }, now);
     const claimed = built.ok && await claimRuleDetails(deps, { businessId, triageId, details: built.details, requestInput: built.requestInput }, now);
     if (!built.ok || !claimed) {
       const text = built.ok ? "I've already added the most I'm allowed to on my own today, so I'm asking you." : built.reason;
@@ -252,7 +260,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
       // her own may register a stranger (grounded-auto.ts) but never adds a request.
       neverAuto: (DETAIL_ACTIONS.includes(action.kind)
         && !(decision.via === "grounded" && action.kind === "save_customer")
-        && !(decision.via === "rule" && decision.details))
+        && !((decision.via === "rule" || decision.via === "conversation") && decision.details))
         || NEVER_BY_RULE.has(action.kind),
       dedupeKeyUsed: false,
       stillNeeded: loaded.message !== null || action.kind === "ignore",

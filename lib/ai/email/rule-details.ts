@@ -6,6 +6,7 @@ import type { ActionDeps } from "./actions/context";
 import { EMAIL_DECISIONS_COLLECTION } from "./collections";
 import { detailsPrefill, parseCardDetails, type ConfirmedDetails } from "./details";
 import { suggestFreeSessions } from "./free-sessions";
+import { chooseOffered } from "./time-choice";
 import { EMAIL_SETTINGS_COLLECTION } from "./settings";
 import type { EmailActionKind, EmailTriageResult } from "./types";
 import type { InspectionRequestInput } from "@/lib/inspection/types";
@@ -55,9 +56,13 @@ export async function buildRuleDetails(
   const timeZone = await deps.timeZone(input.businessId);
   if (kinds.some((kind) => REQUEST_KINDS.includes(kind))) {
     if (!deps.sessionDays) return { ok: false, reason: "I couldn't check your calendar, so I'm asking you." };
-    const free = await suggestFreeSessions({ timeZone: deps.timeZone, businessHours: deps.businessHours, sessionDays: deps.sessionDays }, input.businessId, now);
+    // Wider than three, so a day the customer named later in the fortnight is found (only if it's free).
+    const free = await suggestFreeSessions({ timeZone: deps.timeZone, businessHours: deps.businessHours, sessionDays: deps.sessionDays }, input.businessId, now, 28);
     if (free.length === 0) return { ok: false, reason: "Your calendar has no free time in the next two weeks, so I'm asking you." };
-    prefill.preferredSlots = [{ date: free[0].date, timeRange: free[0].timeRange }];
+    // "Wednesday morning suits": that free session first, so the request and the reply both lead with it.
+    const named = chooseOffered((result.extracted.preferredTimes ?? []).join(". "), free);
+    const first = named ?? free[0];
+    prefill.preferredSlots = [{ date: first.date, timeRange: first.timeRange }];
   }
   const parsed = parseCardDetails(prefill, { kinds, email: address, timeZone });
   if (!parsed.ok) return { ok: false, reason: `The email doesn't give me everything I need (${parsed.error.replace(/\.$/, "").toLowerCase()}), so I'm asking you.` };

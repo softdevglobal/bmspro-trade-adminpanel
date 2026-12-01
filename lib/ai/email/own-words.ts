@@ -40,6 +40,7 @@ const ACTION_MEANINGS: Record<Exclude<EmailActionKind, "reply" | "resend_documen
   add_calendar_reminder: "add a calendar reminder a number of days (daysBefore, 1 to 60) before a date written in the email; \"a week\" is 7",
   move_folder: "move the email to a folder (folder: the folder name the owner gave, up to 40 letters, numbers, spaces, - or _)",
   mark_read: "mark the email as read",
+  note_preferred_time: "put the time the customer picked first on their pending request",
   notify_owner: "tell the owner (urgency: now for straight away, today for a normal notification, routine to just show it in the queue)",
   ignore: "do nothing with it (only on its own)",
 };

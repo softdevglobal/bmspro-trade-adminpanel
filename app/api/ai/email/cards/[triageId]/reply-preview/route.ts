@@ -43,6 +43,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
     const { rendered } = await prepareReply({
       deps: emailActionDeps(adminDb),
       businessId: auth.businessId,
+      triageId,
       triage,
       message: message && message.businessId === auth.businessId ? message : null,
       decision: {},

@@ -47,6 +47,9 @@ export function defaultActions(kind: EmailKind | null, hints: SuggestionHints = 
       return [{ kind: "save_customer" }, { kind: "create_inspection" }, { kind: "reply", template: "request_received" }, { kind: "notify_owner", urgency: "today" }];
     case "job_request":
       return [{ kind: "save_customer" }, { kind: "create_job_request" }, { kind: "reply", template: "request_received" }, { kind: "notify_owner", urgency: "today" }];
+    // "Quote only, please": no customer account, no pending job or inspection, no visit times (sample CR-16).
+    case "quote_request":
+      return [{ kind: "reply", template: "quote_request_received" }, { kind: "notify_owner", urgency: "today" }];
     case "customer_enquiry":
       return [{ kind: "save_customer" }, { kind: "reply", template: "enquiry_received" }, { kind: "notify_owner", urgency: "routine" }];
     case "customer_question":
@@ -110,10 +113,11 @@ export function actionLabel(action: EmailAction): string {
     case "add_calendar_reminder": return `Add a calendar reminder ${action.daysBefore} day${action.daysBefore === 1 ? "" : "s"} before the date`;
     case "notify_owner":
       return action.urgency === "now" ? "Tell me straight away" : action.urgency === "today" ? "Notify me" : "Show it in my queue";
-    case "reply": return `Reply with “${templateTitle(action.template)}” (Sophie says she's an AI assistant)`;
+    case "reply": return `Reply with “${templateTitle(action.template)}”`;
     case "resend_document": return "Send them the quote or invoice again (only to the address on record)";
     case "open_complaint_case": return "Open a complaint case with the facts from your records";
     case "propose_reschedule": return "Find free times for their booking and tell me (I change nothing)";
+    case "note_preferred_time": return "Put the time they picked first on their pending request (you still confirm it)";
     case "ignore": return "Ignore it";
   }
 }
@@ -152,6 +156,7 @@ export function parseActions(raw: unknown): EmailAction[] | null {
       case "resend_document":
       case "open_complaint_case":
       case "propose_reschedule":
+      case "note_preferred_time":
       case "mark_read":
       case "ignore":
         action = { kind: value.kind };

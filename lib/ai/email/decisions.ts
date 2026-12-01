@@ -225,7 +225,7 @@ export async function sameDecisionsRun(
   const run: DecisionRunItem[] = [];
   for (const doc of snap.docs) {
     const data = doc.data();
-    if (data.businessId !== businessId || data.via === "rule" || data.via === "grounded") continue;
+    if (data.businessId !== businessId || data.via === "rule" || data.via === "grounded" || data.via === "conversation") continue;
     const same = data.actionsKey === like.actionsKey && data.replyEdited !== true && data.undone !== true
       && (!like.senderKey || data.senderKey === like.senderKey);
     if (!same) break;

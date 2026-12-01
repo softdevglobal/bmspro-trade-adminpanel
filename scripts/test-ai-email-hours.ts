@@ -228,7 +228,7 @@ test("the safety reply goes at once, at any hour, to anyone, but only once the o
   approved.table("ai_email_settings").set("business-a", { safetyReplyVersion: SAFETY_TEMPLATE_VERSION });
   assert.equal(await runSafetyReply(approved.deps, ID, "owner-a", at(23)), "safety:sent", "11 pm, unverified sender");
   const body = approved.sent[0].bodyText;
-  assert.ok(body.includes("call 000 in an emergency") && body.includes("(02) 9000 0000") && body.includes("AI assistant"), body);
+  assert.ok(body.includes("call Triple Zero (000)") && body.includes("(02) 9000 0000") && body.includes("Sophie\nNorthside Workshop"), body);
   assert.ok(!/\bsafe now\b|it's safe/i.test(body), "never says it's safe");
   assert.equal(approved.sent[0].idempotencyKey, `sophie-reply-${ID}-safety_holding`);
   assert.equal(await runSafetyReply(approved.deps, ID, "owner-a", at(23)), "already_sent");

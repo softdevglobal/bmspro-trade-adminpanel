@@ -160,16 +160,16 @@ test("a saved reply is a suggestion in place of the built-in one, named by its i
   assert.deepEqual(parseActions([{ kind: "reply", template: ref }]), [{ kind: "reply", template: ref }]);
   assert.equal(parseActions([{ kind: "reply", template: "custom_nothex" }]), null);
   assert.equal(parseActions([{ kind: "reply", template: "custom_" + "a".repeat(41) }]), null);
-  assert.equal(actionLabel({ kind: "reply", template: ref }), "Reply with “Your saved reply” (Sophie says she's an AI assistant)");
+  assert.equal(actionLabel({ kind: "reply", template: ref }), "Reply with “Your saved reply”");
   assert.equal(actionsKey([{ kind: "reply", template: ref }]), `reply:${ref}`);
 });
 
-test("the saved wording is sent with Sophie's own introduction and signature, and the name slot is filled or left out", () => {
+test("the saved wording is sent with Sophie's own signature, and the name slot is filled or left out", () => {
   const facts = { businessName: "Northside Workshop", businessPhone: "(02) 9000 0000", ownerFirstName: "Dan", firstName: "Priya Shah", serviceName: null, suburb: null, originalSubject: "Enquiry", firstInThread: true, customBody: "Thanks {firstName}, we'll look at this and come back to you shortly." };
   const ref = customTemplateRef("a".repeat(40));
   const named = renderReply(ref, facts, DEFAULT_STYLE);
-  assert.ok(named.ok && named.body.includes("I'm Sophie, the AI assistant at Northside Workshop.\nThanks Priya, we'll look at this and come back to you shortly."), named.ok ? named.body : "");
-  assert.ok(named.ok && named.body.includes('Reply "person" to reach Dan') && named.body.includes("Reply STOP"));
+  assert.ok(named.ok && named.body.includes("Hi Priya,\n\nThanks Priya, we'll look at this and come back to you shortly."), named.ok ? named.body : "");
+  assert.ok(named.ok && named.body.endsWith("Sophie\nNorthside Workshop") && !named.body.includes("Reply STOP"));
   const unnamed = renderReply(ref, { ...facts, firstName: null }, DEFAULT_STYLE);
   assert.ok(unnamed.ok && unnamed.body.includes("Thanks, we'll look at this and come back to you shortly.") && !unnamed.body.includes("{firstName}"), unnamed.ok ? unnamed.body : "");
   assert.deepEqual(renderReply(ref, { ...facts, customBody: null }, DEFAULT_STYLE), { ok: false, missing: ["customBody"] });
@@ -204,7 +204,7 @@ test("an approved saved reply is sent with the customer's first name, in the own
   assert.equal(await s.run(), "actions:done");
   assert.equal(s.sent.length, 1);
   assert.ok(s.sent[0].bodyText.includes("We do service the northern suburbs, and one of our team will look at your enquiry"), s.sent[0].bodyText);
-  assert.ok(s.sent[0].bodyText.includes("Sophie · AI assistant at Northside Workshop"));
+  assert.ok(s.sent[0].bodyText.includes("Sophie\nNorthside Workshop"));
   assert.equal(s.sent[0].to, "lee@example.com");
 });
 

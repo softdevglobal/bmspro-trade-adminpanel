@@ -5,6 +5,8 @@ import { Timestamp } from "firebase-admin/firestore";
 
 import { AgentHoldError } from "../lib/ai/agent/types";
 import { runDecisionActions } from "../lib/ai/email/actions";
+import { quotedWork } from "../lib/ai/email/actions/reply";
+import { applyCodeChecks, asksForQuoteOnly } from "../lib/ai/email/classify";
 import type { ActionDeps, ReplySend } from "../lib/ai/email/actions/context";
 import { actionsKey, defaultActions, parseActions } from "../lib/ai/email/action-list";
 import { readTriageHeaders } from "../lib/ai/email/headers";
@@ -37,26 +39,24 @@ const FACTS: ReplyFacts = {
 
 // ---- Templates and voice (§8.3, §8.5) -----------------------------------------------------
 
-test("a reply is filled from records, says Sophie is an AI, and tells them how to reach a person or stop", () => {
+test("a reply is filled from records, in the house format: greeting, answer, Thanks, Sophie and the business", () => {
   const reply = renderReply("request_received", FACTS, DEFAULT_STYLE);
   assert.ok(reply.ok);
   assert.equal(reply.subject, "Re: Intercom not working");
   assert.equal(reply.body, [
     "Hi Priya,",
     "",
-    "I'm Sophie, the AI assistant at Northside Workshop.",
     "Thanks for getting in touch. We've received your request in Ryde, and we'll be in touch to confirm a time.",
     "",
     "If it's urgent, please call us on (02) 9000 0000.",
     "",
-    "Kind regards,",
-    "Sophie · AI assistant at Northside Workshop",
-    `(02) 9000 0000 · Reply "person" to reach Dan`,
-    "Reply STOP if you'd rather not get emails from our assistant.",
+    "Thanks,",
+    "Sophie",
+    "Northside Workshop",
   ].join("\n"));
   const later = renderReply("request_received", { ...FACTS, firstInThread: false }, DEFAULT_STYLE);
-  assert.ok(later.ok && !later.body.includes("I'm Sophie"), "introduced once per conversation");
-  assert.ok(later.ok && later.body.includes("Sophie · AI assistant at Northside Workshop"), "the signature always says so");
+  assert.ok(later.ok && !/AI assistant|Reply STOP|Reply "person"/.test(later.body), "no AI label, marketing or footer");
+  assert.ok(later.ok && later.body.endsWith("Thanks,\nSophie\nNorthside Workshop"), "always signed the same way");
 });
 
 test("Sophie never guesses: missing facts hold the reply, and odd names become “Hi there”", () => {
@@ -64,7 +64,7 @@ test("Sophie never guesses: missing facts hold the reply, and odd names become �
   const unknown = renderReply("enquiry_received", { ...FACTS, firstName: "ACCOUNTS@ACME", ownerFirstName: null }, DEFAULT_STYLE);
   assert.ok(unknown.ok);
   assert.ok(unknown.body.startsWith("Hi there,\n"), unknown.body);
-  assert.ok(unknown.body.includes("the team will get back to you"));
+  assert.ok(unknown.body.includes("The team will then get back to you"));
   const noPhone = renderReply("request_received", { ...FACTS, businessPhone: null, suburb: null }, DEFAULT_STYLE);
   assert.ok(noPhone.ok && !noPhone.body.includes("urgent") && noPhone.body.includes("received your request, and"));
   assert.equal(safeFirstName("  o'Brien  Jones"), "o'Brien");
@@ -77,7 +77,7 @@ test("Sophie never guesses: missing facts hold the reply, and odd names become �
 test("friendly replies rotate their wording, and a plain “ok” gets none", () => {
   const words = new Set([0, 1, 2].map((variant) => {
     const reply = renderReply("friendly_thanks", FACTS, DEFAULT_STYLE, variant);
-    return reply.ok ? reply.body.split("\n")[3] : "";
+    return reply.ok ? reply.body.split("\n")[2] : "";
   }));
   assert.equal(words.size, 3);
   assert.deepEqual(defaultActions("friendly", { friendlyType: "thanks" }).map((action) => action.kind), ["reply", "mark_read"]);
@@ -124,7 +124,9 @@ test("the reply gate: a rule's reply passes every check", () => {
   assert.equal(gate({ personRequested: true }).outcome, "ask");
   assert.equal(gate({ threadChanged: true }).outcome, "ask", "newer email or the owner already answered");
   assert.equal(gate({ autoReplyAllowed: false }).outcome, "ask");
-  assert.equal(gate({ lastSophieReplyAt: NOON - 60 * 60_000 }).outcome, "ask", "one reply per thread per day");
+  assert.deepEqual(gate({ lastSophieReplyAt: NOON - 60 * 60_000, threadRepliesToday: 1 }), { outcome: "send" }, "a conversation can go on");
+  assert.equal(gate({ lastSophieReplyAt: NOON - 60 * 60_000, threadRepliesToday: 5 }).outcome, "ask", "at most 5 a day in one conversation");
+  assert.deepEqual(gate({ lastSophieReplyAt: NOON - 10_000, threadRepliesToday: 1 }), { outcome: "hold", reason: "THREAD_GAP", until: NOON + 50_000 }, "never two within a minute");
   assert.equal(gate({ text: "Our BSB and account number are below" }).outcome, "ask");
   assert.equal(gate({ text: "Card 4111 1111 1111 1111" }).outcome, "ask");
 });
@@ -228,7 +230,7 @@ test("the owner's answer sends the reply to the From address, threaded, once", a
   assert.equal(send.to, "priya@customer.example", "the address on the email, never Reply-To (T23)");
   assert.equal(send.idempotencyKey, `sophie-reply-${ID}-request_received`);
   assert.deepEqual(send.replyTo, { providerMessageId: "m1", threadId: "t1", messageIdHeader: "<m1@customer.example>", references: "" });
-  assert.ok(send.bodyText.startsWith("Hi Priya,\n\nI'm Sophie, the AI assistant at Northside Workshop."));
+  assert.ok(send.bodyText.startsWith("Hi Priya,\n\nThanks for getting in touch."));
   assert.ok(send.bodyText.includes("request in Ryde"));
   assert.equal(s.result()?.status, "done");
   const thread = s.table("ai_email_reply_threads").get(replyThreadId(BIZ, "conn-a", "t1"))!;
@@ -310,7 +312,7 @@ test("with the owner's switch on, the checked answer is sent by itself, threaded
   assert.equal(send.to, "priya@customer.example");
   assert.equal(send.idempotencyKey, `sophie-reply-${ID}-grounded_answer`);
   assert.ok(send.bodyText.includes(DRAFT_TEXT));
-  assert.ok(send.bodyText.includes("Sophie · AI assistant at Northside Workshop"));
+  assert.ok(send.bodyText.includes("Sophie\nNorthside Workshop"));
   assert.equal(s.result()?.status, "done");
   assert.equal(await s.run(), "nothing_to_run");
   assert.equal(s.sent.length, 1);
@@ -347,9 +349,9 @@ test("the reply gate still applies: at 11 pm it waits for 7 am, and newer email 
   assert.match(newer.result()!.summary, /newer email/);
 
   const already = groundedSetup();
-  already.table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, replyCount: 1, lastReplyAt: Timestamp.fromMillis(NOON - 60_000), sentMessageIds: [], personRequested: false });
+  already.table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, replyCount: 5, lastReplyAt: Timestamp.fromMillis(NOON - 60 * 60_000), recentReplyAts: [5, 4, 3, 2, 1].map((hours) => Timestamp.fromMillis(NOON - hours * 60 * 60_000)), sentMessageIds: [], personRequested: false });
   await already.run();
-  assert.equal(already.sent.length, 0, "one automatic reply per conversation per day");
+  assert.equal(already.sent.length, 0, "at most 5 automatic replies in one conversation a day");
 });
 
 test("no checked draft on the row means nothing is sent", async () => {
@@ -521,4 +523,42 @@ test("a learned rule never saves a customer without details it could check: back
   s.table("ai_email_decisions").set(ID, { ...s.table("ai_email_decisions").get(ID)!, ruleId: "r".repeat(40), ruleVersion: 1 });
   await s.run();
   assert.equal(s.saved.length, 0, "nothing read from the email to check, so nothing is saved");
+});
+
+// ---- "Quote only, please" (sample CR-16) ----------------------------------------------------
+
+test("a quote-only email is a quote request, never a pending job, whatever the AI said", () => {
+  const alex = "Hi, I'm following up on my call. Could you please send me a quote for installing 26 downlights? I'm after a quote only at this stage.\n\nThanks,\nAlex\nAlex | Example Business | 10 Sample Street, Lynbrook (office)";
+  assert.equal(asksForQuoteOnly(alex), true);
+  assert.equal(asksForQuoteOnly("Could you quote for 26 downlights? Quote only, please."), true);
+  assert.equal(asksForQuoteOnly("Just after a price for a new switchboard."), true);
+  assert.equal(asksForQuoteOnly("Can someone come out Tuesday and replace 3 downlights?"), false);
+  const job = { kind: "job_request" as const, confidence: 0.95, summary: "Quote for 26 downlights.", urgency: "today" as const, customerIntent: null, complaintType: null, friendlyType: null, jobRef: null, extracted: { service: "26 downlights installation", suburb: "Lynbrook" }, flags: [] };
+  assert.equal(applyCodeChecks(job, [], alex).kind, "quote_request");
+  assert.equal(applyCodeChecks(job, [], "Please book someone to install 26 downlights next week.").kind, "job_request");
+});
+
+test("a quote request asks for the work address and does nothing else: no customer, no job, no times", () => {
+  assert.deepEqual(defaultActions("quote_request"), [{ kind: "reply", template: "quote_request_received" }, { kind: "notify_owner", urgency: "today" }]);
+  const reply = renderReply("quote_request_received", { ...FACTS, firstName: "Alex", serviceName: "26 downlights installation", suburb: null, freeTimes: ["Tuesday 1 December, morning"] }, DEFAULT_STYLE);
+  assert.ok(reply.ok);
+  assert.equal(reply.body, [
+    "Hi Alex,",
+    "",
+    "Thanks for getting in touch about a quote for 26 downlights installation. Could you confirm the installation address so we can prepare your quote?",
+    "",
+    "Thanks,",
+    "Sophie",
+    "Northside Workshop",
+  ].join("\n"));
+  assert.ok(!/free at the moment|booked|visit/.test(reply.body), "no times and no visit offered");
+});
+
+test("the work named in a quote reply is plain words only", () => {
+  const work = (service: unknown) => quotedWork({ result: { extracted: { service } } });
+  assert.equal(work("26 downlights installation"), "26 downlights installation");
+  assert.equal(work("Installing 26 downlights"), "installing 26 downlights");
+  assert.equal(work("see www.example.com"), null);
+  assert.equal(work("call me <script>"), null);
+  assert.equal(work(undefined), null);
 });

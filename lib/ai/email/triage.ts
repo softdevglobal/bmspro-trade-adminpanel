@@ -23,6 +23,9 @@ import { askedDay, asksMoreThanHours } from "./hours";
 import { defaultActions } from "./action-list";
 import type { GroundedDraft, GroundedInput } from "./grounded-draft";
 import { recordGroundedDecision } from "./grounded-auto";
+import { conversationActions, missingDetails, threadDetails, threadPendingRequest, TIME_CHOICE_ACTIONS } from "./conversation";
+import { chooseOffered } from "./time-choice";
+import { EMAIL_DECISIONS_COLLECTION } from "./collections";
 import { applyReplyCommand } from "./replies";
 import { approvedTemplateForKind, customTemplateRef, withLearnedReply } from "./reply-learning";
 import { isSafetyEmail } from "./safety";
@@ -350,7 +353,7 @@ export async function triageEmail(
     examples,
     kinds: kindList.options,
   });
-  const checked = answer.ok ? applyCodeChecks(answer.value, flags) : null;
+  const checked = answer.ok ? applyCodeChecks(answer.value, flags, body.text) : null;
   // Danger now: the owner hears at once (U1), and the safety reply goes out (§10.5).
   const safety = isSafetyEmail(checked);
   const result = checked && safety ? { ...checked, urgency: "now" as const } : checked;
@@ -399,6 +402,80 @@ export async function triageEmail(
     }
   }
 
+  // "Wednesday morning suits": a reply picking one of the times offered for Sophie's pending request in this
+  // thread. The choice is kept on the row; the card suggests putting it first on the request, or Sophie does it
+  // herself when the owner lets her book from conversations. Never for a complaint, a flagged or automated email.
+  let timeChoice: { requestId: string; date: string; timeRange: string } | null = null;
+  const choosing = result && status === "new" && !safety && !check.neverReply && command === null
+    && result.flags.length === 0 && flags.length === 0
+    && !["complaint", "suspicious", "private", "system", "promotion", "quote_request", "supplier_bill", "supplier_other"].includes(result.kind);
+  if (choosing) {
+    const pending = await threadPendingRequest(db, { businessId: event.businessId, threadId: message.threadId }).catch(() => null);
+    const picked = pending ? chooseOffered(`${message.subject}\n${body.text.split(/\n\s*(?:on .+ wrote:|-----|from:)/i)[0]}`, pending.slots) : null;
+    if (pending && picked) timeChoice = { requestId: pending.id, date: picked.date, timeRange: picked.timeRange };
+  }
+  if (timeChoice && result && settings.conversationBooking && !shadow && !settings.paused && emailAutoEnabled(env) && emailAutoReplyEnabled(env)
+    && (identity.level !== "none" || identity.auth === "pass")) {
+    const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(ref.id);
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(decisionRef)).exists) return;
+      tx.set(decisionRef, {
+        businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+        confirmedKind: result.kind, guessedKind: result.kind,
+        actions: TIME_CHOICE_ACTIONS, actionsKey: TIME_CHOICE_ACTIONS.map((action) => action.kind).join("|"),
+        replyEdited: false, matchedSuggestion: true, senderKey: senderKey(event.businessId, message.fromAddress),
+        decidedBy: "sophie", via: "conversation", actionsStatus: "pending", spotCheck: false,
+        decidedAt: Timestamp.fromMillis(now),
+      });
+    });
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = "conversation:time_choice";
+  }
+
+  // Booking from a conversation (conversation.ts): the owner let Sophie collect the details and add a pending
+  // request herself. Only a trusted sender, nothing flagged, no rule already acting, and never a quote-only request.
+  if (
+    result && status === "new" && !timeChoice && (result.kind === "inspection_request" || result.kind === "job_request")
+    && !shadow && !settings.paused && settings.conversationBooking && emailAutoEnabled(env) && emailAutoReplyEnabled(env)
+    && !safety && !check.neverReply && command === null && result.flags.length === 0 && flags.length === 0
+    && (identity.level !== "none" || identity.auth === "pass")
+  ) {
+    const collected = await threadDetails(db, { businessId: event.businessId, threadId: message.threadId, current: result });
+    const knownName = identity.customerName ?? message.fromName ?? null;
+    const needs = missingDetails(collected, knownName);
+    if (!collected.customerName && knownName) collected.customerName = knownName;
+    const actions = conversationActions(result.kind, needs, identity.level !== "none");
+    const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(ref.id);
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(decisionRef)).exists) return;
+      tx.set(decisionRef, {
+        businessId: event.businessId,
+        triageId: ref.id,
+        messageId: event.entityId,
+        confirmedKind: result.kind,
+        guessedKind: result.kind,
+        actions,
+        actionsKey: actions.map((action) => action.kind).join("|"),
+        replyEdited: false,
+        matchedSuggestion: true,
+        senderKey: senderKey(event.businessId, message.fromAddress),
+        decidedBy: "sophie",
+        via: "conversation",
+        actionsStatus: "pending",
+        spotCheck: false,
+        collected,
+        missingDetails: needs,
+        decidedAt: Timestamp.fromMillis(now),
+      });
+    });
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = needs.length > 0 ? `conversation:ask:${needs.join(",")}` : `conversation:request:${result.kind}`;
+  }
+
   // "Are you open on Saturday?": the day asked about, read now because the body isn't kept (§8.6).
   const hoursFields = result?.kind === "hours_question"
     ? { hoursAsk: askedDay(`${message.subject}
@@ -429,7 +506,7 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
   }
   // With a draft, the suggested reply is the answer instead of "we'll get back to you". The owner's own
   // saved reply for this type (R2) keeps priority, and so does one of the owner's own types.
-  let suggestedActions = kindActions;
+  let suggestedActions = timeChoice && status === "new" ? TIME_CHOICE_ACTIONS : kindActions;
   if (grounded?.status === "ready" && result) {
     const base = kindActions ?? defaultActions(result.kind, {
       friendlyType: result.friendlyType, customerIntent: result.customerIntent, complaintType: result.complaintType,
@@ -461,6 +538,7 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
   const sorted = await finish({
     ...known,
     ...ruleFields,
+    timeChoice,
     kindActions: suggestedActions,
     groundedDraft: grounded,
     safety,

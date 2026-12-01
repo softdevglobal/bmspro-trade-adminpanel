@@ -61,9 +61,10 @@ export function searchQuestion(subject: string, text: string): string {
 const WRITE_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["canAnswer", "sentences"],
+  required: ["canAnswer", "sentences", "nextStep"],
   properties: {
     canAnswer: { type: "boolean" },
+    nextStep: { type: "string" },
     sentences: {
       type: "array",
       items: {
@@ -101,6 +102,7 @@ const WRITE_INSTRUCTIONS = [
   "Never state a price, number, date, time, duration or availability unless the cited passage states it in those words.",
   "Never promise anything, never offer a discount, and never say a booking is confirmed. If the question asks for something the passages do not cover, leave that part out.",
   "Never mention costs, margins or suppliers. Plain, friendly Australian English.",
+  "nextStep: one short question that moves the customer towards getting the work done, asking ONLY for the details the business would need to help (what exactly they need, model numbers, photos, the suburb or site address). It asks; it states nothing: no facts, prices, numbers, dates, times, availability or promises. \"\" when the answer is complete without one.",
 ].join("\n");
 
 const CHECK_INSTRUCTIONS = [
@@ -112,9 +114,9 @@ const CHECK_INSTRUCTIONS = [
 const clean = (value: unknown, max: number) =>
   typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
 
-function parseWrite(raw: unknown): { canAnswer: boolean; sentences: Sentence[] } | null {
+function parseWrite(raw: unknown): { canAnswer: boolean; sentences: Sentence[]; nextStep: string } | null {
   if (!raw || typeof raw !== "object") return null;
-  const value = raw as { canAnswer?: unknown; sentences?: unknown };
+  const value = raw as { canAnswer?: unknown; sentences?: unknown; nextStep?: unknown };
   if (typeof value.canAnswer !== "boolean" || !Array.isArray(value.sentences)) return null;
   const sentences: Sentence[] = [];
   for (const item of value.sentences.slice(0, GROUNDED_MAX_SENTENCES)) {
@@ -123,7 +125,26 @@ function parseWrite(raw: unknown): { canAnswer: boolean; sentences: Sentence[] }
     const sourceId = clean(entry?.sourceId, 200);
     if (text && sourceId) sentences.push({ text, sourceId });
   }
-  return { canAnswer: value.canAnswer, sentences };
+  return { canAnswer: value.canAnswer, sentences, nextStep: clean(value.nextStep, NEXT_STEP_MAX_CHARS) };
+}
+
+const NEXT_STEP_MAX_CHARS = 220;
+/** Said after a next-step question, in fixed words, so the customer knows why they're being asked. */
+export const NEXT_STEP_CLOSING = "We can then let you know how we can help.";
+
+/**
+ * The code's own check on the next-step question (it isn't backed by a passage, so it may not say anything):
+ * one question, asking for details, with no figures, money, promises, booking words or instructions. Null when unsafe.
+ */
+export function safeNextStep(text: string): string | null {
+  const question = text.replace(/\s+/g, " ").trim();
+  if (!question || question.length > NEXT_STEP_MAX_CHARS) return null;
+  if (!question.endsWith("?") || (question.match(/\?/g) ?? []).length !== 1) return null;
+  if (!/^(could|can|would|what|which|where|when|do|does|are|is|have|has|did)\b/i.test(question)) return null;
+  if (/[\d$%]/.test(question)) return null;
+  if (/\b(free|discount|guarantee|promise|cheap|price|cost|book(ed|ing)?|confirm(ed)?|today|tomorrow|available|availability|urgent|asap|click|link|http|www\.)\b/i.test(question)) return null;
+  if (scanKnowledgeText(question).length > 0 || scanOutgoingText(question) !== "clean") return null;
+  return question;
 }
 
 function parseCheck(raw: unknown): Map<number, boolean> | null {
@@ -204,7 +225,9 @@ export async function generateGroundedDraft(deps: GroundedDeps, input: GroundedI
   // Nothing left, or most of the answer was unsupported: half an answer can mislead, so no draft.
   if (kept.length === 0 || dropped > kept.length) return none("unsupported");
 
-  const text = kept.map((sentence) => sentence.text).join(" ");
+  // A question that keeps the conversation going towards the job (sample CR-01), only when it passes the code's check.
+  const next = safeNextStep(written.value.nextStep);
+  const text = [kept.map((sentence) => sentence.text).join(" "), ...(next ? [`${next} ${NEXT_STEP_CLOSING}`] : [])].join(" ");
   if (scanOutgoingText(text) !== "clean") return none("unsafe");
 
   const seen = new Set<string>();

@@ -8,12 +8,15 @@ import { greetingFor, type EmailStyle } from "./style";
  * required facts are missing isn't sent (the owner is asked), and Sophie never fills a slot with a
  * guess. The words are fixed here: no AI writes any part of them.
  *
- * Every reply says Sophie is an AI assistant, near the top of the first reply in a thread and in
- * the signature, and tells the customer how to reach a person and how to stop these emails.
+ * Every reply follows the house format in docs/email/Sophie-Sample-Customer-Emails-and-Expected-Replies.md:
+ * "Hi {name},", the answer, the owner's sign-off ("Thanks,"), then "Sophie" and the business name.
  */
 
 export const REPLY_TEMPLATE_IDS = [
   "request_received",
+  "quote_request_received",
+  "details_needed",
+  "time_noted",
   "enquiry_received",
   "friendly_thanks",
   "compliment_thanks",
@@ -69,6 +72,12 @@ export type ReplyFacts = {
   offerTimes?: string[] | null;
   /** For grounded_answer: the checked draft written from published knowledge (grounded-draft.ts). */
   groundedBody?: string | null;
+  /** For time_noted: the offered time the customer picked ("Wednesday 2 December, morning"). */
+  chosenTime?: string | null;
+  /** For details_needed: what's still missing, as a sentence ("your name and the address where the work is"). */
+  missingDetails?: string | null;
+  /** For quote_request_received: the work site the customer wrote (never a signature address), when given. */
+  siteAddress?: string | null;
   /** For request_received: free times from the calendar ("Tuesday 2 December, morning"), when the owner offers them. */
   freeTimes?: string[] | null;
 };
@@ -102,11 +111,42 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
       ? `These times are free at the moment: ${facts.freeTimes.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked yet.`
       : null,
   },
-  enquiry_received: {
-    title: "Thanks, we'll get back to you",
-    version: 1,
+  // Sample CR-16: thanks them for the quote request and asks where the work is. Offers no visit and no times,
+  // because a quote is all they asked for, and an address in a signature is not the work site.
+  quote_request_received: {
+    title: "Quote request: ask for the work address",
+    version: 2,
     requires: ["businessName"],
-    variants: [(facts) => `Thanks for your email. We've received it, and ${team(facts)} will get back to you soon.`],
+    variants: [(facts) => {
+      const work = facts.serviceName ? ` for ${facts.serviceName}` : "";
+      // The customer told us where the work is (runbook SE-001, second turn): acknowledge it and ask nothing more.
+      // No price, no date, no visit: a quote is all they asked for.
+      if (facts.siteAddress) {
+        return `Thanks for confirming the installation address. We've noted the work is at ${facts.siteAddress}, and we'll prepare your quote${work}. We'll keep this to a quote for now, with no site visit.`;
+      }
+      return `Thanks for getting in touch about a quote${work}. Could you confirm the installation address so we can prepare your quote?`;
+    }],
+  },
+  // In a conversation (conversation.ts): asks for exactly what's missing before a request can be added. No times yet.
+  details_needed: {
+    title: "Ask for the details to add the request",
+    version: 1,
+    requires: ["businessName", "missingDetails"],
+    variants: [(facts) => `Happy to help with that. So we can add your request, could you send ${facts.missingDetails}? We'll then suggest some times that suit.`],
+  },
+  // The customer picked one of the offered times (actions/time-choice.ts). Noted, never confirmed: the owner confirms.
+  time_noted: {
+    title: "Note the time they picked",
+    version: 1,
+    requires: ["businessName", "chosenTime"],
+    variants: [(facts) => `Thanks, we've noted ${facts.chosenTime} as the time that suits you. We'll confirm it with you shortly. Nothing is booked yet.`],
+  },
+  // No answer in the knowledge: keep the conversation going towards the job by asking for what's needed to help.
+  enquiry_received: {
+    title: "Thanks, tell us a bit more",
+    version: 2,
+    requires: ["businessName"],
+    variants: [(facts) => `Thanks for your email. Could you tell us a little more about what you need, and the suburb where the work is? ${team(facts) === "the team" ? "The team" : team(facts)} will then get back to you with the right answer.`],
   },
   friendly_thanks: {
     title: "Thank you",
@@ -195,12 +235,13 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
   },
   safety_holding: {
     title: "Safety: keep clear and call 000",
-    version: 1,
+    version: 2,
     requires: ["businessName", "businessPhone"],
     variants: [(facts) => [
-      "Thank you for telling us. If anything is unsafe right now, please keep clear of it and call 000 in an emergency.",
+      `${facts.firstName ? `${facts.firstName}, if` : "If"} anything is unsafe right now, move away from it and call Triple Zero (000) from a safe place. Don't touch it, and don't wait for our reply or a technician to arrive.`,
+      "",
       `We've alerted ${team(facts)}, and someone will contact you as soon as possible. You can also call us on ${facts.businessPhone}.`,
-    ].join(" ")],
+    ].join("\n")],
   },
 };
 
@@ -246,10 +287,21 @@ export function replySubject(original: string): string {
   return /^re:/i.test(subject) ? subject : `Re: ${subject}`;
 }
 
-export type RenderedReply = { ok: true; subject: string; body: string; templateVersion: number } | { ok: false; missing: (keyof ReplyFacts)[] };
+export type RenderedReply = { ok: true; subject: string; body: string; templateVersion: number; approved: string } | { ok: false; missing: (keyof ReplyFacts)[] };
 
-/** Fills a template from records. `variant` picks the wording (e.g. from the email's id). */
-export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyFacts, style: EmailStyle, variant = 0): RenderedReply {
+/**
+ * Templates the AI may reword (compose.ts). Not the safety reply (it must say exactly this, at once), not the
+ * owner's own saved wording, and not an answer the AI already wrote and checked from knowledge.
+ */
+export const composable = (id: TemplateId | CustomTemplateRef): boolean =>
+  !isCustomTemplate(id) && id !== "safety_holding" && id !== "grounded_answer";
+
+/**
+ * Fills a template from records. `variant` picks the wording (e.g. from the email's id). `composed` is the
+ * AI's body written from this template's approved message (compose.ts): it replaces the template's own words,
+ * inside the same greeting and signature. `approved` in the result is that message, for the AI to work from.
+ */
+export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyFacts, style: EmailStyle, variant = 0, composed: string | null = null): RenderedReply {
   const template = isCustomTemplate(id) ? CUSTOM : REPLY_TEMPLATES[id];
   const facts: ReplyFacts = {
     ...rawFacts,
@@ -259,6 +311,9 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
     firstName: safeFirstName(rawFacts.firstName),
     serviceName: clean(rawFacts.serviceName, 80),
     suburb: clean(rawFacts.suburb, 60),
+    siteAddress: clean(rawFacts.siteAddress, 120),
+    missingDetails: clean(rawFacts.missingDetails, 200),
+    chosenTime: clean(rawFacts.chosenTime, 80),
     responseBy: clean(rawFacts.responseBy, 60),
     visitLine: clean(rawFacts.visitLine, 160),
     bookingCode: clean(rawFacts.bookingCode, 40),
@@ -271,21 +326,27 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
   if (facts.freeTimes?.length === 0) facts.freeTimes = null;
   const missing = template.requires.filter((key) => !facts[key]);
   if (missing.length > 0) return { ok: false, missing };
-  const middle = template.variants[Math.abs(variant) % template.variants.length](facts);
-  const signature = [
-    `Sophie · AI assistant at ${facts.businessName}`,
-    `${facts.businessPhone ? `${facts.businessPhone} · ` : ""}Reply "person" to reach ${team(facts)}`,
-    "Reply STOP if you'd rather not get emails from our assistant.",
-  ].join("\n");
-  const body = [
-    greetingFor(style, facts.firstName),
-    "",
-    ...(facts.firstInThread ? [`I'm Sophie, the AI assistant at ${facts.businessName}.`] : []),
-    middle,
-    ...(template.after?.(facts) ? ["", template.after(facts)!] : []),
-    "",
-    style.signOff,
-    signature,
-  ].join("\n");
-  return { ok: true, subject: replySubject(facts.originalSubject), body, templateVersion: template.version };
+  const own = template.variants[Math.abs(variant) % template.variants.length](facts);
+  const after = template.after?.(facts) ?? null;
+  const approved = [own, ...(after ? [after] : [])].join("\n\n");
+  const written = composed && composable(id) ? cleanBlock(composed, 1500) : null;
+  const middle = written ?? own;
+  // The house format (docs/email/Sophie-Sample-Customer-Emails-and-Expected-Replies.md): a greeting, the
+  // answer, the sign-off, then "Sophie" and the business name. No "AI assistant", no marketing, no footer.
+  // "STOP" and "person" replies still work (replies.ts applyReplyCommand); they just aren't advertised.
+  const signature = `Sophie\n${facts.businessName}`;
+  // A safety reply leads with the instruction, by name, and has no pleasantries (sample CR-23).
+  const body = id === "safety_holding"
+    ? [middle, "", signature].join("\n")
+    : [
+      greetingFor(style, facts.firstName),
+      "",
+      middle,
+      // The AI's body already conveys the extra paragraph (compose.ts checks it); the template adds it itself.
+      ...(!written && after ? ["", after] : []),
+      "",
+      style.signOff,
+      signature,
+    ].join("\n");
+  return { ok: true, subject: replySubject(facts.originalSubject), body, templateVersion: template.version, approved };
 }

@@ -23,6 +23,8 @@ export const replyThreadId = (businessId: string, connectionId: string, threadId
 export type ReplyThread = {
   replyCount: number;
   lastReplyAt: number | null;
+  /** When Sophie's last few replies here went, newest last: for the per-conversation daily limit. */
+  recentReplyAts: number[];
   sentMessageIds: string[];
   personRequested: boolean;
 };
@@ -35,6 +37,9 @@ export async function readReplyThread(db: Firestore, businessId: string, connect
   return {
     replyCount: Number(data.replyCount) || 0,
     lastReplyAt: toMillis(data.lastReplyAt),
+    recentReplyAts: Array.isArray(data.recentReplyAts)
+      ? data.recentReplyAts.map((at: unknown) => toMillis(at)).filter((at: number | null): at is number => at !== null)
+      : (toMillis(data.lastReplyAt) !== null ? [toMillis(data.lastReplyAt)!] : []),
     sentMessageIds: Array.isArray(data.sentMessageIds) ? data.sentMessageIds.filter((id: unknown): id is string => typeof id === "string") : [],
     personRequested: data.personRequested === true,
   };
@@ -58,6 +63,7 @@ export async function recordReplySent(
       threadId: input.threadId,
       replyCount: (Number(thread.replyCount) || 0) + 1,
       lastReplyAt: Timestamp.fromMillis(now),
+      recentReplyAts: [...(Array.isArray(thread.recentReplyAts) ? thread.recentReplyAts : []), Timestamp.fromMillis(now)].slice(-10),
       sentMessageIds: [...ids, ...(input.messageIdHeader ? [input.messageIdHeader] : [])].slice(-MAX_SENT_IDS),
       personRequested: thread.personRequested === true,
     }, { merge: true });

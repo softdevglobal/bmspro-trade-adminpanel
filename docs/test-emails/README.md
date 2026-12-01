@@ -39,6 +39,10 @@ Send **to the connected business Gmail** (Settings → Emails shows which). Your
 | Template replies ("Request received", "Thanks") | Only after you approve a learned rule for that type |
 | Everything else (complaints, bills, bookings, scams) | Never: a card waits for you |
 
+## Group 8: conversations
+
+[08-conversations.md](08-conversations.md) has **50 conversations**, 5 for each kind of email (knowledge, quote-only, requests, status, complaints, billing, friendly and hours, promotions and safety, policy, and booking from a conversation). Each has a first email and a second turn sent as a reply in the same thread. Run them with `AI_EMAIL_COMPOSE_ENABLED=true` to test the AI-written replies.
+
 ## The 62 emails
 
 | # | Group | From | Email | Tick |

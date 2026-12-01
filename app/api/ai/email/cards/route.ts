@@ -35,9 +35,14 @@ export async function GET(request: Request) {
       businessHours: actionDeps.businessHours,
       sessionDays: computeRequestSessionDays,
     }, auth.businessId, filled).catch(() => filled);
+    // The owner's "Allow Sophie to assign staff and confirm bookings": a request added from a card is then booked
+    // with a free, qualified technician when the planner finds one, so the card says so.
+    const business = (await adminDb.collection("businesses").doc(auth.businessId).get()).data();
+    const sophieBooks = process.env.AI_AUTO_ASSIGN_STAFF_ENABLED === "true" && business?.sophieBookingAuthority === true;
     return json({
       available: true,
       enabled: settings.enabled,
+      sophieBooks,
       paused: settings.paused,
       cards: timed,
       // Built-in types and the owner's own; "Do something else" offers the whole fixed list.

@@ -26,6 +26,8 @@ type Queue = {
   cards?: CardView[];
   kinds?: { kind: string; label: string }[];
   actions?: { action: EmailAction; label: string }[];
+  /** The owner let Sophie assign staff and confirm bookings: a request is booked when a technician is free. */
+  sophieBooks?: boolean;
 };
 
 async function sophieApi<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
@@ -205,6 +207,7 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
                 card={card}
                 kinds={kinds}
                 actions={queue.actions ?? []}
+                sophieBooks={queue.sophieBooks === true}
                 busy={busyId === card.triageId}
                 onDecide={(choice) => void decide(card, choice)}
                 onPreviewReply={(template, details) => user

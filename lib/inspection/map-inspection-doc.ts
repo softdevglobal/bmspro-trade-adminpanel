@@ -143,6 +143,7 @@ export function mapInspectionDoc(
         : null,
     address: parseAddress(data.address),
     preferredSlots: parseSlots(data.preferredSlots),
+    customerChosenSlot: parseSlots(data.customerChosenSlot ? [data.customerChosenSlot] : [])[0] ?? null,
     ownerProposedSlots: parseSlots(data.ownerProposedSlots),
     jobPreferredSlots: parseSlots(data.jobPreferredSlots),
     adminJobPreferredSlots: parseSlots(data.adminJobPreferredSlots),

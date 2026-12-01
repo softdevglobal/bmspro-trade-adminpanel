@@ -19,8 +19,15 @@ export function autoReplyDailyCap(env: Readonly<Record<string, string | undefine
   const value = Number(env.AI_EMAIL_AUTO_REPLY_DAILY_CAP?.trim());
   return Number.isInteger(value) && value >= 1 && value <= 1000 ? value : AUTO_REPLY_DAILY_CAP;
 }
-/** One automatic reply per thread per 24 hours. */
-export const THREAD_GAP_MS = 24 * 60 * 60_000;
+/**
+ * A conversation can go back and forth (a question, then another, then "yes, please book it"), so Sophie may
+ * reply more than once in a thread. Two limits stop two automatic mailboxes replying to each other forever:
+ * at most THREAD_DAILY_CAP automatic replies in one conversation in 24 hours, and at least THREAD_MIN_GAP_MS
+ * between two of them. Automated senders are never answered at all (`neverReply`).
+ */
+export const THREAD_DAILY_CAP = 5;
+export const THREAD_MIN_GAP_MS = 60_000;
+export const THREAD_WINDOW_MS = 24 * 60 * 60_000;
 
 export type ReplyGateFacts = {
   now: number;
@@ -41,6 +48,8 @@ export type ReplyGateFacts = {
   /** The mailbox is connected and may send. */
   mailboxReady: boolean;
   lastSophieReplyAt: number | null;
+  /** Sophie's replies in this conversation in the last 24 hours. */
+  threadRepliesToday?: number;
   repliesToday: number;
   /** The daily limit for automatic replies. Defaults to AUTO_REPLY_DAILY_CAP. */
   dailyCap?: number;
@@ -51,7 +60,7 @@ export type ReplyGateFacts = {
 export type ReplyGate =
   | { outcome: "send" }
   /** Not sent now: try again at `until`. */
-  | { outcome: "hold"; reason: "OUTSIDE_HOURS" | "DAILY_CAP"; until: number }
+  | { outcome: "hold"; reason: "OUTSIDE_HOURS" | "DAILY_CAP" | "THREAD_GAP"; until: number }
   /** Not sent: the owner decides, with this reason. */
   | { outcome: "ask"; reason: string }
   /** Never sent, and nothing to ask: e.g. an automated sender. */
@@ -72,8 +81,11 @@ export function checkReplyGate(facts: ReplyGateFacts): ReplyGate {
   // A rule's reply, on its own.
   if (!facts.autoReplyAllowed) return { outcome: "ask", reason: "I'm not allowed to send replies by myself yet." };
   if (scan === "review") return { outcome: "ask", reason: "The reply mentions bank or payment details, so you should read it first." };
-  if (facts.lastSophieReplyAt !== null && facts.now - facts.lastSophieReplyAt < THREAD_GAP_MS) {
-    return { outcome: "ask", reason: "I already replied in this conversation today." };
+  if ((facts.threadRepliesToday ?? 0) >= THREAD_DAILY_CAP) {
+    return { outcome: "ask", reason: `I've already replied ${THREAD_DAILY_CAP} times in this conversation today.` };
+  }
+  if (facts.lastSophieReplyAt !== null && facts.now - facts.lastSophieReplyAt < THREAD_MIN_GAP_MS) {
+    return { outcome: "hold", reason: "THREAD_GAP", until: facts.lastSophieReplyAt + THREAD_MIN_GAP_MS };
   }
   let local: number | null = null;
   try {

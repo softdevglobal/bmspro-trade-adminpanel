@@ -8,6 +8,8 @@ import { checkStyleLine } from "@/lib/ai/email/style";
 import { BUILT_IN_EMAIL_KINDS } from "@/lib/ai/email/types";
 import {
   canTurnKindOff,
+  emailAutoEnabled,
+  emailAutoReplyEnabled,
   emailGroundedAutoSendEnabled,
   emailTriageAvailable,
   getEmailSettings,
@@ -26,6 +28,8 @@ const patchSchema = z.object({
   paused: z.boolean().optional(),
   /** Sophie sends checked answers from published knowledge herself (§8.4). */
   groundedAutoSend: z.boolean().optional(),
+  /** Sophie collects the details in a conversation and adds a pending request herself. */
+  conversationBooking: z.boolean().optional(),
   summaryHour: z.number().int().min(0).max(23).optional(),
   /** "Stop sorting these" for one type, or back on (§5.1). */
   kindOff: z.object({
@@ -52,6 +56,8 @@ const view = (settings: EmailSettings) => ({
   ...settings,
   // The platform switches must allow it before the owner's own switch means anything.
   groundedAutoSendAvailable: emailGroundedAutoSendEnabled(),
+  // Adding a request needs automatic actions, and the replies need automatic replies.
+  conversationBookingAvailable: emailAutoEnabled() && emailAutoReplyEnabled(),
   safetyReply: { version: SAFETY_TEMPLATE_VERSION, approved: settings.safetyReplyVersion === SAFETY_TEMPLATE_VERSION },
 });
 

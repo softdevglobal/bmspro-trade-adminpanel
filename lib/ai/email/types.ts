@@ -12,7 +12,7 @@ import type { SenderIdentity, AuthResult, IdentityReason } from "./identity";
 import type { PrecheckOutcome, PrecheckSignal, PromotionSignal, BlockedSender } from "./precheck";
 
 export const BUILT_IN_EMAIL_KINDS = [
-  "inspection_request", "job_request", "customer_enquiry", "customer_question", "hours_question", "friendly",
+  "inspection_request", "job_request", "quote_request", "customer_enquiry", "customer_question", "hours_question", "friendly",
   "quote_reply", "invoice_reply", "payment_claim",
   "supplier_bill", "supplier_other", "staff", "other_business",
   "promotion", "private", "complaint", "suspicious",
@@ -115,6 +115,8 @@ export type EmailAction =
   | { kind: "open_complaint_case" }
   /** Finds free times for the customer's booking and tells the owner (step 9). Changes nothing on the job. */
   | { kind: "propose_reschedule" }
+  /** The customer picked one of the offered times for Sophie's pending request: it goes first on the request. Nothing is booked. */
+  | { kind: "note_preferred_time" }
   | { kind: "ignore" };
 
 export type EmailActionKind = EmailAction["kind"];
@@ -142,7 +144,7 @@ export type EmailDecision = {
    * "rule": Sophie decided alone, under an approved rule (step 7). "grounded": she answered a general
    * question herself from published knowledge, because the owner switched that on (§8.4).
    */
-  via: "app" | "voice" | "summary" | "rule" | "grounded";
+  via: "app" | "voice" | "summary" | "rule" | "grounded" | "conversation";
   /** The exact rule version behind a rule decision. */
   ruleId?: string | null;
   ruleVersion?: number | null;

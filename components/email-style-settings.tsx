@@ -6,7 +6,7 @@ import type { EmailStyle } from "@/lib/ai/email/style";
 
 /**
  * Settings → Sophie → How Sophie writes (docs/sophie-email-learning-and-auto-reply.md §8.5): the
- * greeting and sign-off in her replies. Her signature always says she is an AI assistant.
+ * greeting and sign-off in her replies. Her signature is always "Sophie" and your business name.
  */
 export function EmailStyleSettings({ style, saving, onSave }: {
   style: EmailStyle;
@@ -30,7 +30,7 @@ export function EmailStyleSettings({ style, saving, onSave }: {
       <summary className="cursor-pointer text-sm font-semibold text-on-surface">How Sophie writes</summary>
       <form className="mt-2 space-y-2" onSubmit={submit}>
         <p className="text-xs text-on-surface-variant">
-          {style.ownerApproved ? "Your own words." : "Sophie's plain default. Change it to sound like you."} Her replies always say she&apos;s an AI assistant at your business, and how to reach you.
+          {style.ownerApproved ? "Your own words." : "Sophie's plain default. Change it to sound like you."} Her replies are signed “Sophie” and your business name.
         </p>
         <div className="grid gap-2 sm:grid-cols-3">
           <label className="grid gap-1 text-[12px] text-on-surface-variant">Greeting

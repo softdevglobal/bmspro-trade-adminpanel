@@ -5,6 +5,10 @@ import { Timestamp } from "firebase-admin/firestore";
 
 import { overallStatus, runDecisionActions, undoDecisionAction } from "../lib/ai/email/actions";
 import { offerThreshold } from "../lib/ai/email/rules";
+import { conversationActions, mergeDetails, missingDetails, needsSentence } from "../lib/ai/email/conversation";
+import { renderReply } from "../lib/ai/email/templates";
+import { chooseOffered } from "../lib/ai/email/time-choice";
+import { DEFAULT_STYLE } from "../lib/ai/email/style";
 import type { ActionDeps, ActionMailbox } from "../lib/ai/email/actions/context";
 import { createInspection, emailRequestId } from "../lib/ai/email/actions/customers";
 import { daysBefore, parseWrittenDate } from "../lib/ai/email/dates";
@@ -78,7 +82,7 @@ function setup(options: { actions: EmailAction[]; triage?: Row; message?: Row | 
   };
   const customers = new Map<string, string>();
   const requests = new Map<string, string>();
-  const behaviour = { customerMismatch: false, requestMovedOn: false };
+  const behaviour = { customerMismatch: false, requestMovedOn: false, book: null as null | "booked" | "nobody_free" };
   let failRead = 0;
   const mailbox: ActionMailbox = {
     async moveToFolder(ids, folder) { calls.moved.push([...ids, folder]); },
@@ -116,6 +120,15 @@ function setup(options: { actions: EmailAction[]; triage?: Row; message?: Row | 
       calls.requests.push(input as unknown as Row);
       if (requests.has(input.requestId)) return { ok: true, requestCode: requests.get(input.requestId)!, existing: true };
       requests.set(input.requestId, `INS-REQ ${requests.size + 1}`);
+      // The owner's booking permission: the platform's planner booked a technician, or found nobody free.
+      if (behaviour.book === "booked") {
+        table("requests").set(input.requestId, { businessId: input.businessId, status: "scheduled", aiBookingConfirmedBy: "sophie" });
+        return { ok: true, requestCode: requests.get(input.requestId)!, existing: false,
+          booked: { date: "2026-12-02", startTime: "09:00", endTime: "10:00", staffName: "Sam Lee" } };
+      }
+      if (behaviour.book === "nobody_free") {
+        return { ok: true, requestCode: requests.get(input.requestId)!, existing: false, booked: null, notBookedReason: "No qualified staff member is free at the preferred times" };
+      }
       return { ok: true, requestCode: requests.get(input.requestId)!, existing: false };
     },
     async cancelRequest(input) {
@@ -482,6 +495,27 @@ test("undoing a request cancels it while it's pending, and never once it has mov
     { ok: false, status: 409, error: "This one can't be undone." });
 });
 
+test("with the owner's booking permission, the request is booked with a free technician and the 'we'll confirm' reply is skipped", async () => {
+  const s = requestSetup([{ kind: "save_customer" }, { kind: "create_inspection" }, { kind: "reply", template: "request_received" }]);
+  s.behaviour.book = "booked";
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.decision().results.create_inspection.summary,
+    "Booked site inspection request INS-REQ 1 for Wednesday 2 December, 09:00 to 10:00 with Sam Lee, under your booking permission. The customer and technician were told. Undo cancels it.");
+  // The platform's booking confirmation already told the customer the time: "we'll be in touch to confirm" would be wrong.
+  assert.equal(s.decision().results.reply.status, "skipped");
+  assert.match(s.decision().results.reply.summary, /booking confirmation/);
+  const undo = await undoDecisionAction(s.deps, { businessId: "business-a", triageId: TRIAGE_ID, kind: "create_inspection", actorUid: "owner-a" }, NOW);
+  assert.deepEqual(undo, { ok: true, summary: "Cancelled the site inspection request INS-REQ 1." });
+});
+
+test("with the owner's booking permission but nobody free, the request stays pending and says why", async () => {
+  const s = requestSetup([{ kind: "create_inspection" }]);
+  s.behaviour.book = "nobody_free";
+  await s.run();
+  assert.equal(s.decision().results.create_inspection.summary,
+    "Added site inspection request INS-REQ 1. It's pending: you confirm the time, as with any request. I couldn't book it myself: No qualified staff member is free at the preferred times.");
+});
+
 // ---- The customer context (§9.4) ---------------------------------------------------------------
 
 const CONTEXT = buildCustomerContext("priya@customer.example", new Set(["Priya Shah"]), {
@@ -588,4 +622,126 @@ test("a rule adds at most 20 a day on its own", async () => {
   assert.equal(await s.runNow(), "returned:details");
   assert.match(String(s.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /most I'm allowed/);
   assert.equal(s.calls.requests.length, 0);
+});
+
+// ---- Booking from a conversation (conversation.ts) -------------------------------------------
+
+test("a conversation's details are gathered from every email, newest wins, and only what's missing is asked", () => {
+  const merged = mergeDetails([
+    { service: "video intercom install" },
+    { customerName: "Srijith", suburb: "Penrith" },
+    { phone: "0412 345 678", address: "12 Smith St", suburb: "Ryde" },
+  ]);
+  assert.deepEqual(merged, { service: "video intercom install", customerName: "Srijith", phone: "0412 345 678", address: "12 Smith St", suburb: "Ryde" });
+  assert.deepEqual(missingDetails(merged, null), []);
+  assert.deepEqual(missingDetails({ service: "video intercom install" }, "Srijith"), ["phone", "site"]);
+  assert.deepEqual(missingDetails({}, null), ["name", "phone", "work", "site"]);
+  assert.equal(needsSentence(["phone", "site"]), "the best phone number to reach you and the address where the work is");
+  assert.deepEqual(conversationActions("inspection_request", ["phone"], true), [{ kind: "reply", template: "details_needed" }]);
+  assert.deepEqual(conversationActions("inspection_request", [], false).map((action) => action.kind), ["save_customer", "create_inspection", "reply", "notify_owner"]);
+  assert.deepEqual(conversationActions("job_request", [], true).map((action) => action.kind), ["create_job_request", "reply", "notify_owner"], "a known customer isn't saved again");
+  const ask = renderReply("details_needed", { businessName: "ymsy", businessPhone: null, ownerFirstName: null, firstName: "Srijith", serviceName: null, suburb: null, originalSubject: "Re: Video intercom install", firstInThread: false, missingDetails: needsSentence(["phone", "site"]) }, DEFAULT_STYLE);
+  assert.ok(ask.ok && ask.body.includes("could you send the best phone number to reach you and the address where the work is?"), ask.ok ? ask.body : "");
+});
+
+test("once the conversation has everything, Sophie adds a pending site inspection from the details gathered across it", async () => {
+  const s = setup({
+    actions: [{ kind: "create_inspection" }, { kind: "notify_owner", urgency: "today" }],
+    env: RULE_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass",
+      sender: { name: "Srijith Yaparathna", address: "srijith@example.com" }, subject: "Re: Video intercom install",
+      // This email only said "yes please, come and look": the rest came earlier in the thread.
+      result: { ...JOB_RESULT, kind: "inspection_request", extracted: {} },
+    },
+    decision: {
+      via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [],
+      collected: { customerName: "Srijith Yaparathna", phone: "0412 345 678", address: "12 Smith St", suburb: "Ryde", service: "video intercom install" },
+    },
+  });
+  s.table("ai_email_settings").set("business-a", { conversationBooking: true });
+  freeCalendar(s);
+  assert.equal(await runDecisionActions(s.deps, TRIAGE_ID, Date.now()), "actions:done");
+  const request = (s.calls.requests[0] as { request: { customRequest: { title: string }; customer: { phone: string }; address: { suburb: string } } } | undefined)?.request;
+  assert.deepEqual([request?.customRequest.title, request?.customer.phone, request?.address.suburb], ["video intercom install", "0412345678", "Ryde"]);
+});
+
+test("with the owner's switch off, a conversation decision goes back to a card and adds nothing", async () => {
+  const s = setup({
+    actions: [{ kind: "create_inspection" }],
+    env: RULE_ENV,
+    triage: { status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass", sender: { name: "Srijith", address: "srijith@example.com" }, result: { ...JOB_RESULT, kind: "inspection_request" } },
+    decision: { via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [], collected: JOB_RESULT.extracted },
+  });
+  freeCalendar(s);
+  await runDecisionActions(s.deps, TRIAGE_ID, Date.now());
+  assert.equal(s.calls.requests.length, 0);
+});
+
+// ---- "Wednesday morning suits": the customer's pick goes first (time-choice.ts) ----------------
+
+const OFFERED = [
+  { date: "2026-12-01", timeRange: "morning" }, // Tuesday
+  { date: "2026-12-02", timeRange: "morning" }, // Wednesday
+  { date: "2026-12-03", timeRange: "afternoon" }, // Thursday
+];
+
+test("the customer's pick is read only among the offered times, and anything unclear is no pick", () => {
+  assert.equal(chooseOffered("Wednesday morning suits us.", OFFERED), OFFERED[1]);
+  assert.equal(chooseOffered("wed works", OFFERED), OFFERED[1]);
+  assert.equal(chooseOffered("Thursday arvo please", OFFERED), OFFERED[2]);
+  assert.equal(chooseOffered("2 Dec is good", OFFERED), OFFERED[1]);
+  assert.equal(chooseOffered("The second one please", OFFERED), OFFERED[1]);
+  assert.equal(chooseOffered("Tuesday afternoon?", OFFERED), null, "not an offered session");
+  assert.equal(chooseOffered("Friday?", OFFERED), null, "not offered");
+  assert.equal(chooseOffered("Wednesday doesn't suit, sorry", OFFERED), null, "a no is never a pick");
+  assert.equal(chooseOffered("Tuesday or Wednesday", OFFERED), null, "two days: the owner reads it");
+  assert.equal(chooseOffered("I am free whenever", OFFERED), null, "a bare 'am' is not a morning");
+  assert.equal(chooseOffered("Thanks!", OFFERED), null);
+});
+
+test("a day the customer already named goes first on the request Sophie adds", async () => {
+  // Name the third free day from tomorrow by its weekday.
+  const third = new Date(Date.now() + 3 * 86_400_000);
+  const weekday = third.toLocaleDateString("en-AU", { weekday: "long", timeZone: "UTC" });
+  const s = setup({
+    actions: [{ kind: "create_inspection" }],
+    env: RULE_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass",
+      sender: { name: "Srijith Yaparathna", address: "srijith@example.com" },
+      result: { ...JOB_RESULT, kind: "inspection_request", extracted: {} },
+    },
+    decision: {
+      via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [],
+      collected: { customerName: "Srijith Yaparathna", phone: "0412 345 678", suburb: "Ryde", service: "video intercom install", preferredTimes: [`${weekday} morning`] },
+    },
+  });
+  s.table("ai_email_settings").set("business-a", { conversationBooking: true });
+  freeCalendar(s);
+  await runDecisionActions(s.deps, TRIAGE_ID, Date.now());
+  const request = (s.calls.requests[0] as { request: { preferredSlots: { date: string; timeRange: string }[] } } | undefined)?.request;
+  assert.ok(request, "a request was added");
+  assert.equal(new Date(`${request!.preferredSlots[0].date}T00:00:00Z`).toLocaleDateString("en-AU", { weekday: "long", timeZone: "UTC" }), weekday);
+  assert.equal(request!.preferredSlots[0].timeRange, "morning");
+});
+
+test("a later pick puts that time first on Sophie's pending request, says so, and Undo puts it back", async () => {
+  const s = setup({
+    actions: [{ kind: "note_preferred_time" }, { kind: "reply", template: "time_noted" }],
+    triage: { timeChoice: { requestId: "req-1", date: "2026-12-02", timeRange: "morning" } },
+  });
+  const calls: unknown[] = [];
+  s.deps.preferRequestSlot = async (input) => { calls.push(input); return { ok: true, code: "INS-REQ 7", previous: OFFERED }; };
+  s.deps.restoreRequestSlots = async (input) => { calls.push(input); return { ok: true }; };
+  await s.run();
+  const results = s.decision().results;
+  assert.equal(results.note_preferred_time.status, "done");
+  assert.match(results.note_preferred_time.summary, /Wednesday 2 December, morning.*INS-REQ 7/);
+  assert.deepEqual(calls[0], { businessId: "business-a", requestId: "req-1", date: "2026-12-02", timeRange: "morning", triageId: TRIAGE_ID });
+  await undoDecisionAction(s.deps, { businessId: "business-a", triageId: TRIAGE_ID, kind: "note_preferred_time", actorUid: "owner-a" }, NOW);
+  assert.deepEqual(calls[1], { businessId: "business-a", requestId: "req-1", slots: OFFERED });
+
+  const reply = renderReply("time_noted", { businessName: "ymsy", businessPhone: null, ownerFirstName: null, firstName: "Srijith", serviceName: null, suburb: null, originalSubject: "Re: Video intercom", firstInThread: false, chosenTime: "Wednesday 2 December, morning" }, DEFAULT_STYLE);
+  assert.ok(reply.ok && reply.body.includes("we've noted Wednesday 2 December, morning as the time that suits you. We'll confirm it with you shortly. Nothing is booked yet."));
 });

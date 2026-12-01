@@ -147,7 +147,7 @@ test("the owner's offer emails the chosen times, once, and the case waits for th
   assert.equal(w.sent.length, 1);
   const body = w.sent[0].bodyText;
   assert.ok(body.includes("we can come back on Saturday 28 November, 8 am to 10 am or Saturday 5 December, 8 am to 10 am."), body);
-  assert.ok(body.includes("Dan will confirm it") && body.includes("AI assistant"), body);
+  assert.ok(body.includes("Dan will confirm it") && body.includes("Sophie\nNorthside Workshop"), body);
   assert.ok(!/\$|free of charge|no charge|refund|sorry we|our fault/i.test(body), "no price, no fault");
   assert.equal(w.sent[0].to, "priya@customer.example");
   assert.equal(w.theCase().status, "waiting_customer");
@@ -205,7 +205,7 @@ test("when the linked return visit is completed the case moves to follow-up and 
   assert.deepEqual(await sendFollowUp(w.deps, { businessId: BIZ, caseId: w.caseId, actorUid: "owner-a" }, NOW + 3000), { ok: true });
   assert.equal(w.sent.length, 1);
   const body = w.sent[0].bodyText;
-  assert.ok(body.includes("return visit is finished") && body.includes("Dan will take another look") && body.includes("AI assistant"), body);
+  assert.ok(body.includes("return visit is finished") && body.includes("Dan will take another look") && body.includes("Sophie\nNorthside Workshop"), body);
   assert.ok(!/\$|refund|sorry we|our fault|discount|free of charge/i.test(body), "no money, no fault");
   assert.ok(JSON.stringify(w.theCase().timeline).includes("Asked the customer if it's fixed."));
   assert.equal((await sendFollowUp(w.deps, { businessId: BIZ, caseId: w.caseId, actorUid: "owner-a" }, NOW + 4000)).ok, true, "a second tap is harmless: the same email key is a no-op in the outbox");

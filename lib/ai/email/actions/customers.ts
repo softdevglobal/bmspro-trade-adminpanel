@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { InspectionRequestInput } from "@/lib/inspection/types";
 
 import type { ConfirmedDetails } from "../details";
+import { dateLabel } from "../hours";
 import type { EmailAction } from "../types";
 import type { ActionContext, ActionHandler } from "./context";
 import { offeredSessions } from "./reply";
@@ -28,7 +29,7 @@ export const saveCustomer: ActionHandler = {
     const email = sender(context);
     // Sophie registering a stranger on her own (an answer she sent herself, or an approved rule): no invite email,
     // and the owner is told when she can't.
-    const auto = context.decision.via === "grounded" || context.decision.via === "rule";
+    const auto = context.decision.via === "grounded" || context.decision.via === "rule" || context.decision.via === "conversation";
     if (!confirmed || !email) {
       return {
         status: "needs_details",
@@ -97,9 +98,19 @@ function addRequest(kind: "inspection_request" | "job_request"): ActionHandler {
       });
       if (!result.ok) return { status: "needs_details", summary: `I couldn't add the ${what}: ${result.error}` };
       const code = result.requestCode ? ` ${result.requestCode}` : "";
+      if (result.booked) {
+        const { date, startTime, endTime, staffName } = result.booked;
+        const time = startTime && endTime ? `, ${startTime} to ${endTime}` : "";
+        return {
+          status: "done",
+          summary: `Booked ${what}${code} for ${dateLabel(date)}${time}${staffName ? ` with ${staffName}` : ""}, under your booking permission. The customer and technician were told. Undo cancels it.`,
+          undo: { requestId, code: result.requestCode, booked: true },
+        };
+      }
+      const why = result.notBookedReason ? ` I couldn't book it myself: ${result.notBookedReason.replace(/\.?$/, ".")}` : "";
       return {
         status: "done",
-        summary: `Added ${what}${code}. It's pending: you confirm the time, as with any request.`,
+        summary: `Added ${what}${code}. It's pending: you confirm the time, as with any request.${why}`,
         undo: { requestId, code: result.requestCode },
       };
     },

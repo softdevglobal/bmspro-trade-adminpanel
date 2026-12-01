@@ -9,6 +9,8 @@ import {
   figuresBacked,
   generateGroundedDraft,
   GROUNDED_MAX_PASSAGES,
+  NEXT_STEP_CLOSING,
+  safeNextStep,
   searchQuestion,
   type GroundedDeps,
   type GroundedPassage,
@@ -189,16 +191,14 @@ const FACTS: ReplyFacts = {
   groundedBody: "Yes, we install video intercoms.\nA standard install takes about 2 hours.",
 };
 
-test("the answer is sent as Sophie: introduced as an AI, signed, with the way to reach a person", () => {
+test("the answer is sent as Sophie in the house format: signed Sophie and the business, no AI label or footer", () => {
   const rendered = renderReply("grounded_answer", FACTS, DEFAULT_STYLE);
   assert.equal(rendered.ok, true);
   if (!rendered.ok) return;
   assert.equal(rendered.subject, "Re: Video intercoms?");
-  assert.ok(rendered.body.includes("I'm Sophie, the AI assistant at Northside Workshop."));
   assert.ok(rendered.body.includes("Yes, we install video intercoms.\nA standard install takes about 2 hours."));
-  assert.ok(rendered.body.includes("Sophie · AI assistant at Northside Workshop"));
-  assert.ok(rendered.body.includes('Reply "person" to reach Dan'));
-  assert.ok(rendered.body.includes("Reply STOP"));
+  assert.ok(rendered.body.endsWith("Thanks,\nSophie\nNorthside Workshop"));
+  assert.ok(!/AI assistant|Reply STOP|Reply "person"/.test(rendered.body));
 });
 
 test("without a checked draft there is no reply, and hostile characters are stripped from one", () => {
@@ -286,3 +286,26 @@ test("only the owner's own sent answers count: waiting, failed, practice, undone
   assert.deepEqual(await groundedTrial(db, "business-a", {}), { needed: 10, sent: 4, eligible: false });
 });
 
+
+// ---- A next step that keeps the conversation going (sample CR-01) ---------------------------
+
+test("an answer can end with one question that asks for what's needed, then a fixed closing", async () => {
+  const { deps } = fakes({
+    passages: [{ sourceId: "s-cams", title: "Customer-supplied cameras", text: "We can install customer-supplied cameras if they are compatible with the recorder and the site." }],
+    write: { canAnswer: true, sentences: [{ text: "We can install customer-supplied cameras if they're compatible with the recorder and the site.", sourceId: "s-cams" }], nextStep: "Could you send the camera model numbers, the recorder model if you have one, and the installation suburb?" } as never,
+  });
+  const draft = await generateGroundedDraft(deps, { businessId: "business-a", subject: "Do you install customer-supplied cameras?", text: "Hi, I already have four cameras. Can you install them? Thanks, Maya." });
+  assert.equal(draft.status, "ready");
+  if (draft.status !== "ready") return;
+  assert.equal(draft.text, `We can install customer-supplied cameras if they're compatible with the recorder and the site. Could you send the camera model numbers, the recorder model if you have one, and the installation suburb? ${NEXT_STEP_CLOSING}`);
+});
+
+test("the next-step question may only ask: no figures, money, promises or bookings", () => {
+  assert.equal(safeNextStep("Could you send a photo of the switchboard and your suburb?"), "Could you send a photo of the switchboard and your suburb?");
+  assert.equal(safeNextStep("Would you like us to book you in for Tuesday?"), null, "booking");
+  assert.equal(safeNextStep("Can you send the model? It's free this week."), null, "two sentences");
+  assert.equal(safeNextStep("Could you confirm 3 cameras?"), null, "a figure");
+  assert.equal(safeNextStep("Could you tell us your budget in $?"), null, "money");
+  assert.equal(safeNextStep("Send us the model numbers."), null, "not a question");
+  assert.equal(safeNextStep(""), null);
+});

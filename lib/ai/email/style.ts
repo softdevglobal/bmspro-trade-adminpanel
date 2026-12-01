@@ -6,8 +6,8 @@ import { scanKnowledgeText } from "@/lib/ai/learning/redact";
  * their own, Sophie uses the plain default. Learning it from the owner's sent email comes later
  * (step 8b); the owner always approves it.
  *
- * Sophie never signs as the owner: the signature line is fixed in templates.ts and always says she
- * is an AI assistant.
+ * Sophie never signs as the owner: the signature is fixed in templates.ts as "Sophie" and the
+ * business name.
  */
 
 export type EmailStyle = {
@@ -27,7 +27,7 @@ export type EmailStyle = {
 export const DEFAULT_STYLE: EmailStyle = {
   greeting: "Hi {firstName},",
   greetingUnknown: "Hi there,",
-  signOff: "Kind regards,",
+  signOff: "Thanks,",
   version: 0,
   ownerApproved: false,
   updatedAt: null,
