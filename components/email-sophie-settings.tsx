@@ -18,8 +18,11 @@ import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
 type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | null; paused?: boolean; summaryHour?: number;
   /** The owner lets Sophie send checked answers from published knowledge herself (§8.4). */
   groundedAutoSend?: boolean;
+  conversationBooking?: boolean;
   /** False until the platform switches allow it. */
   groundedAutoSendAvailable?: boolean;
+  /** False until automatic actions and replies are allowed on the platform. */
+  conversationBookingAvailable?: boolean;
   /** How many of Sophie's answers the owner has sent as written in a row, out of how many are needed (§8.4). */
   groundedTrial?: { needed: number; sent: number; eligible: boolean } | null; kindsOff?: string[]; style?: EmailStyle;
   safetyReply?: { version: number; approved: boolean };
@@ -32,6 +35,7 @@ type Patch = {
   enabled?: boolean;
   paused?: boolean;
   groundedAutoSend?: boolean;
+  conversationBooking?: boolean;
   summaryHour?: number;
   kindOff?: { kind: string; off: boolean };
   style?: { greeting: string; greetingUnknown: string; signOff: string };
@@ -127,7 +131,7 @@ export function EmailSophieSettings() {
             <span className="block text-sm font-semibold text-on-surface">Sophie answers general questions herself</span>
             <span className="block text-xs text-on-surface-variant">
               When someone asks about your services, areas or policies and your published knowledge covers it, Sophie sends the answer without asking you.
-              She only uses what you published, checks every sentence, says she&apos;s an AI, and sends at most one a day per conversation, in your email hours.
+              She only uses what you published, checks every sentence, says she&apos;s an AI, and replies at most 5 times a day in one conversation, in your email hours.
               If your knowledge doesn&apos;t cover it, or she isn&apos;t sure, it comes to you as a card. Pause stops it at once.
             </span>
             {settings.groundedTrial && !settings.groundedAutoSend ? (
@@ -140,6 +144,21 @@ export function EmailSophieSettings() {
           </span>
           <input type="checkbox" role="switch" aria-label="Sophie answers general questions herself" checked={settings.groundedAutoSend === true}
             disabled={saving || (settings.groundedAutoSend !== true && settings.groundedTrial?.eligible !== true)} onChange={event => void save({ groundedAutoSend: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
+      {settings.enabled && settings.conversationBookingAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie books requests from conversations</span>
+            <span className="block text-xs text-on-surface-variant">
+              When a customer asks for a visit or a job, Sophie replies asking for anything missing (name, phone, the work, the address),
+              then saves the customer, adds a pending site inspection or job request and offers free times. You still confirm every visit, unless you allow Sophie to assign staff and confirm bookings under Booking authority: then she books a free, qualified technician.
+              Only for known customers or email that passed your mail provider&apos;s checks, at most 20 a day. Quote-only requests and complaints always come to you.
+            </span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie books requests from conversations" checked={settings.conversationBooking === true}
+            disabled={saving} onChange={event => void save({ conversationBooking: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
       )}

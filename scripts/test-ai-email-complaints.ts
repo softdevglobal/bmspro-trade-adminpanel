@@ -128,7 +128,7 @@ const FACTS = { businessName: "Northside Workshop", businessPhone: "(02) 9000 00
 test("the acknowledgement shows sympathy, never fault, and gives a time", () => {
   const reply = renderReply("complaint_received", FACTS, DEFAULT_STYLE);
   assert.ok(reply.ok);
-  assert.ok(reply.body.includes("I'm Sophie, the AI assistant at Northside Workshop."));
+  assert.ok(reply.body.includes("Sophie\nNorthside Workshop") && !reply.body.includes("AI assistant"));
   assert.ok(reply.body.includes("I'm sorry to hear about this, and thank you for letting us know. I've passed it to Dan, and we'll get back to you by 1 pm Friday 27 November."));
   assert.ok(!/we were late|our fault|apolog|refund|discount|credit|technician|sam\b/i.test(reply.body), "no fault, offers or staff");
   assert.deepEqual(renderReply("complaint_received", { ...FACTS, responseBy: null }, DEFAULT_STYLE), { ok: false, missing: ["responseBy"] });

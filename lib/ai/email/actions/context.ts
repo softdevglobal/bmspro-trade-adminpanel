@@ -7,12 +7,16 @@ import type { ComplaintJob } from "../complaints/find-job";
 import type { StaffCheckIn } from "../complaints/facts";
 import type { WorkingSchedule } from "../complaints/working-time";
 import type { EmailAction } from "../types";
+import type { ComposeDeps } from "../compose";
 
 /**
  * What every email action gets, and what it gives back (docs/sophie-email-learning-and-auto-reply.md
  * §13, step 6). The services come in through `deps`, so each action is tested without Firebase,
  * the mail provider or push.
  */
+
+/** A visit Sophie confirmed under the owner's booking permission: the technician and the exact time. */
+export type BookedVisit = { date: string; startTime: string | null; endTime: string | null; staffName: string | null };
 
 export type ActionMailbox = {
   moveToFolder(messageIds: string[], folderName: string): Promise<void>;
@@ -56,7 +60,13 @@ export type ActionDeps = {
   ensureCustomer(input: { businessId: string; email: string; fullName: string; phone: string; actorUid: string; sendInvite?: boolean }): Promise<{ uid: string; created: boolean; welcomeEmailSent?: boolean }>;
   /** The one customer of this business with this email, or null. */
   findCustomer(businessId: string, email: string): Promise<string | null>;
-  /** Adds a pending request under a fixed id; returns the existing one when it was already added. */
+  /**
+   * Adds a request under a fixed id; returns the existing one when it was already added. It is pending, unless
+   * the owner allowed Sophie to assign staff and confirm bookings (business setting `sophieBookingAuthority`,
+   * plus the platform's AI_AUTO_ASSIGN_STAFF_ENABLED): then the platform's own planner picks a qualified, free
+   * technician and one of the request's times, and the visit is confirmed (`booked`). When it can't, the request
+   * stays pending and `notBookedReason` says why.
+   */
   createRequest(input: {
     businessId: string;
     requestId: string;
@@ -64,7 +74,10 @@ export type ActionDeps = {
     customerId: string | null;
     triageId: string;
     kind: "inspection_request" | "job_request";
-  }): Promise<{ ok: true; requestCode: string | null; existing: boolean } | { ok: false; error: string }>;
+  }): Promise<
+    | { ok: true; requestCode: string | null; existing: boolean; booked?: BookedVisit | null; notBookedReason?: string | null }
+    | { ok: false; error: string }
+  >;
   /** The business's name and phone, and the owner's first name, for replies (step 8). */
   businessProfile(businessId: string): Promise<{ name: string | null; phone: string | null; ownerFirstName: string | null }>;
   /**
@@ -100,6 +113,8 @@ export type ActionDeps = {
   customerRecords(businessId: string, email: string): Promise<Pick<MailboxCustomerContext, "jobs" | "inspections" | "quotes"> | null>;
   businessHours(businessId: string, fromDate: string, toDate: string): Promise<{ startTime: string | null; endTime: string | null; openDays: number[] | null; closedDates: string[] }>;
   /** Morning and afternoon sessions per day and whether they are full (computeRequestSessionDays), for free times in a reply. */
+  /** The AI writer and this business's knowledge search, when AI-written replies are on (compose.ts). */
+  compose?: ComposeDeps | null;
   sessionDays?(businessId: string, fromDate: string, toDate: string): Promise<{ date: string; sessions: { timeRange: "morning" | "afternoon"; exists: boolean; full: boolean }[] }[]>;
   /**
    * Sends the platform's own quote or invoice email again (enqueueDocumentEmail), only to the
@@ -119,6 +134,13 @@ export type ActionDeps = {
    * otherwise (it's been scheduled, or someone changed it), so a confirmed visit is never undone.
    */
   cancelRequest(input: { businessId: string; requestId: string; triageId: string; actorUid: string }): Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Puts one of a pending Sophie request's own times first, as the customer's choice. Only a pending request
+   * Sophie added, and only a time it already lists. Returns the old order, for Undo.
+   */
+  preferRequestSlot?(input: { businessId: string; requestId: string; date: string; timeRange: "morning" | "afternoon"; triageId: string }): Promise<{ ok: true; code: string | null; previous: unknown[] } | { ok: false; reason: string }>;
+  /** Undo of preferRequestSlot, while the request is still pending. */
+  restoreRequestSlots?(input: { businessId: string; requestId: string; slots: unknown[] }): Promise<{ ok: true } | { ok: false; reason: string }>;
 };
 
 export type ActionContext = {

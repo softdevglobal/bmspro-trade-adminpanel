@@ -8,7 +8,29 @@ import { nearMissDistance, searchPassages } from "@/lib/ai/rag/retriever";
 import { knowledgeSettings } from "@/lib/ai/rag/settings";
 import { createVectorStore } from "@/lib/ai/rag/vector-store";
 
+import type { ComposeDeps } from "./compose";
 import { generateGroundedDraft, type GroundedDraft, type GroundedInput } from "./grounded-draft";
+
+/** The real services behind compose.ts: the same knowledge search and AI writer. Null without an API key. */
+export function composeRuntime(db: Firestore): ComposeDeps | null {
+  const settings = knowledgeSettings();
+  if (!settings.apiKey) return null;
+  const store = createVectorStore(db);
+  const embed = createQueryEmbedder(settings);
+  return {
+    async search(businessId, question) {
+      const { hits } = await searchPassages({
+        embed,
+        nearest: (id, vector) => store.nearest(id, vector, settings.topK, nearMissDistance(settings.maxDistance)),
+        maxDistance: settings.maxDistance,
+        keywordCandidates: (id, terms) => store.keywordCandidates(id, terms),
+      }, businessId, question);
+      return hits.map((hit) => ({ sourceId: hit.sourceId, title: hit.sourceTitle, text: hit.text }));
+    },
+    runJob: (job) => runWriterJob(job),
+    model: process.env.AI_EMAIL_MODEL?.trim() || undefined,
+  };
+}
 
 /**
  * The real services behind grounded-draft.ts: the same knowledge search Sophie uses on calls (published

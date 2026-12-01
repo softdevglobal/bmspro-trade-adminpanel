@@ -5,12 +5,12 @@ import type { Firestore } from "firebase-admin/firestore";
 import { runDecisionActions, type ActionDeps } from "@/lib/ai/email/actions";
 import { notifyNewCard } from "@/lib/ai/email/cards";
 import { classifyEmail } from "@/lib/ai/email/classify";
-import { groundedEmailDraft } from "@/lib/ai/email/grounded-draft-runtime";
+import { composeRuntime, groundedEmailDraft } from "@/lib/ai/email/grounded-draft-runtime";
 import { createEmailMemory } from "@/lib/ai/email/memory";
 import { runSafetyReply } from "@/lib/ai/email/safety";
 import { learnReplyTemplate } from "@/lib/ai/email/reply-learning";
 import { learnKnowledgeFromReply } from "@/lib/ai/email/knowledge-from-replies";
-import { emailGroundedDraftsEnabled } from "@/lib/ai/email/settings";
+import { emailComposeEnabled, emailGroundedDraftsEnabled } from "@/lib/ai/email/settings";
 import { learnFromSentEmail } from "@/lib/ai/email/style-learning";
 import { emailReceivedHandler, type TriageDeps } from "@/lib/ai/email/triage";
 import { createEmbedder } from "@/lib/ai/rag/embeddings";
@@ -265,6 +265,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
       return loadCustomerContext(db, businessId, email, { customers: await cachedCustomers(businessId) });
     },
     sessionDays: computeRequestSessionDays,
+    compose: emailComposeEnabled() ? composeRuntime(db) : null,
     async businessHours(businessId, fromDate, toDate) {
       const business = (await db.collection("businesses").doc(businessId).get()).data() ?? {};
       // Only hours the owner saved: the calendar's default window isn't the business's real hours.
@@ -372,22 +373,37 @@ export function emailActionDeps(db: Firestore): ActionDeps {
     },
 
     async createRequest(input) {
+      // The owner's "Allow Sophie to assign staff and confirm bookings" covers Sophie's email requests too, as it
+      // does the customer portal and calls. The platform's planner picks the technician and time, or it stays pending.
+      const business = (await db.collection("businesses").doc(input.businessId).get()).data();
+      const authority = process.env.AI_AUTO_ASSIGN_STAFF_ENABLED === "true" && business?.sophieBookingAuthority === true;
       const result = await createInspectionRequest(input.businessId, input.request, {
         customerId: input.customerId,
         createdSource: "sophie_email",
         requestId: input.requestId,
         markers: { sophieEmailTriageId: input.triageId, sophieEmailKind: input.kind },
+        ...(authority ? { autoAssignStaff: true, autoConfirmStaff: true, assignmentSource: "sophie" as const } : {}),
       });
       if (!result.ok) return result;
+      const request = result.request;
+      const booked = request.status === "scheduled" && request.scheduledSlot?.date
+        ? { date: request.scheduledSlot.date, startTime: request.scheduledStartTime, endTime: request.scheduledEndTime, staffName: request.assignedTo?.name ?? null }
+        : null;
       if (!result.existing) {
+        const what = input.kind === "job_request" ? "Job request" : "Inspection request";
         await logAuditEvent({
           businessId: input.businessId, category: "inspection", action: "inspection.created",
           actor: sophieActor(null), source: "system",
-          summary: `${input.kind === "job_request" ? "Job request" : "Inspection request"} ${result.request.requestCode || result.request.id} added by Sophie from an email.`,
-          targetId: result.request.id, targetLabel: result.request.customRequest?.title ?? null,
+          summary: booked
+            ? `${what} ${request.requestCode || request.id} added and confirmed by Sophie from an email, under the owner's booking permission.`
+            : `${what} ${request.requestCode || request.id} added by Sophie from an email.`,
+          targetId: request.id, targetLabel: request.customRequest?.title ?? null,
         });
       }
-      return { ok: true, requestCode: result.request.requestCode, existing: result.existing === true };
+      return {
+        ok: true, requestCode: request.requestCode, existing: result.existing === true, booked,
+        notBookedReason: authority && !booked ? request.aiAssignment?.reason ?? null : null,
+      };
     },
 
     async cancelRequest(input) {
@@ -396,12 +412,41 @@ export function emailActionDeps(db: Firestore): ActionDeps {
       if (!snap.exists || data?.businessId !== input.businessId || data.sophieEmailTriageId !== input.triageId) {
         return { ok: false, reason: "That request isn't there any more." };
       }
-      // Once someone confirmed or changed it, cancelling is the owner's call on the request itself.
-      if (data.status !== "pending") return { ok: false, reason: "That request has moved on. Change it under Requests." };
+      // Once someone confirmed or changed it, cancelling is the owner's call on the request itself. A visit Sophie
+      // confirmed herself and nobody has started can be undone: it's cancelled as any request is.
+      const sophieBooked = data.status === "scheduled" && data.aiBookingConfirmedBy === "sophie";
+      if (data.status !== "pending" && !sophieBooked) return { ok: false, reason: "That request has moved on. Change it under Requests." };
       const result = await applyOwnerAction(input.requestId, input.businessId,
         { type: "cancel", note: "Added by Sophie from an email, then undone." },
         { actor: sophieActor(input.actorUid), source: "system" });
       return result.ok ? { ok: true } : { ok: false, reason: result.error };
+    },
+    async preferRequestSlot(input) {
+      const ref = db.collection("requests").doc(input.requestId);
+      return db.runTransaction(async (tx) => {
+        const data = (await tx.get(ref)).data();
+        if (!data || data.businessId !== input.businessId || typeof data.sophieEmailTriageId !== "string") {
+          return { ok: false as const, reason: "that request isn't there any more." };
+        }
+        if (data.status !== "pending") return { ok: false as const, reason: "the request has moved on. Check it under Requests." };
+        const slots = Array.isArray(data.preferredSlots) ? (data.preferredSlots as { date?: unknown; timeRange?: unknown }[]) : [];
+        const index = slots.findIndex((slot) => slot.date === input.date && slot.timeRange === input.timeRange);
+        if (index < 0) return { ok: false as const, reason: "that time isn't one of the request's times." };
+        tx.update(ref, {
+          preferredSlots: [slots[index], ...slots.filter((_, i) => i !== index)],
+          customerChosenSlot: { date: input.date, timeRange: input.timeRange, viaEmailTriageId: input.triageId, at: new Date().toISOString() },
+          updatedAt: new Date().toISOString(),
+        });
+        return { ok: true as const, code: typeof data.requestCode === "string" ? data.requestCode : null, previous: slots };
+      });
+    },
+    async restoreRequestSlots(input) {
+      const ref = db.collection("requests").doc(input.requestId);
+      const data = (await ref.get()).data();
+      if (!data || data.businessId !== input.businessId) return { ok: false, reason: "That request isn't there any more." };
+      if (data.status !== "pending") return { ok: false, reason: "That request has moved on. Change it under Requests." };
+      await ref.update({ preferredSlots: input.slots, customerChosenSlot: null, updatedAt: new Date().toISOString() });
+      return { ok: true };
     },
   };
 }

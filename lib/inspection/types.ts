@@ -167,6 +167,8 @@ export type InspectionRequestDetail = {
   requestCode: string | null;
   address: InspectionAddress;
   preferredSlots: InspectionSlot[];
+  /** Sophie (email): the offered time the customer picked; it is also first in preferredSlots. Nothing is booked. */
+  customerChosenSlot?: InspectionSlot | null;
   ownerProposedSlots: InspectionSlot[];
   /** Up to 3 job days the customer picks when accepting a quotation. */
   jobPreferredSlots: InspectionSlot[];

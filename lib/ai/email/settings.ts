@@ -39,6 +39,15 @@ export function emailGroundedDraftsEnabled(env: Readonly<Record<string, string |
 }
 
 /**
+ * `AI_EMAIL_COMPOSE_ENABLED`: every customer reply is written by the AI from the template's approved message,
+ * the conversation and this business's published knowledge (compose.ts), and falls back to the template's own
+ * words whenever a check fails. Off by default.
+ */
+export function emailComposeEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
+  return emailTriageAvailable(env) && env.AI_EMAIL_COMPOSE_ENABLED?.trim() === "true";
+}
+
+/**
  * `AI_EMAIL_GROUNDED_AUTO_SEND_ENABLED`: the platform allows Sophie to send a checked, knowledge-based answer
  * herself (§8.4). Needs drafts and automatic replies on. Each business also has to switch it on
  * (`groundedAutoSend` below). Off by default.
@@ -94,6 +103,8 @@ export type EmailSettings = {
   safetyReplyVersion: number | null;
   /** The owner lets Sophie send a checked answer from published knowledge herself (§8.4). Off by default. */
   groundedAutoSend: boolean;
+  /** The owner lets Sophie collect the details in a conversation and add a pending request herself (conversation.ts). Off by default. */
+  conversationBooking: boolean;
 };
 
 export const DEFAULT_SUMMARY_HOUR = 17;
@@ -117,6 +128,7 @@ export function mapEmailSettings(data: DocumentData | undefined): EmailSettings 
     style: mapStyle(data?.style),
     safetyReplyVersion: Number.isInteger(data?.safetyReplyVersion) ? data!.safetyReplyVersion : null,
     groundedAutoSend: data?.groundedAutoSend === true,
+    conversationBooking: data?.conversationBooking === true,
     kindsOff: Array.isArray(data?.kindsOff) ? data.kindsOff.filter((kind: unknown): kind is string => typeof kind === "string").slice(0, 50) : [],
   };
 }
@@ -159,6 +171,8 @@ export async function updateEmailSettings(
     safetyReplyVersion?: number | null;
     /** Let Sophie send checked answers from published knowledge herself, or stop. */
     groundedAutoSend?: boolean;
+    /** Let Sophie collect the details in a conversation and add a pending request herself, or stop. */
+    conversationBooking?: boolean;
   },
   actorUid: string,
   now = Date.now(),
@@ -202,6 +216,7 @@ export async function updateEmailSettings(
       next.safetyReplyVersion = patch.safetyReplyVersion === null || Number.isInteger(patch.safetyReplyVersion) ? patch.safetyReplyVersion : current.safetyReplyVersion;
     }
     if (typeof patch.groundedAutoSend === "boolean") next.groundedAutoSend = patch.groundedAutoSend;
+    if (typeof patch.conversationBooking === "boolean") next.conversationBooking = patch.conversationBooking;
     const stamp = (value: number | null) => (value === null ? null : Timestamp.fromMillis(value));
     tx.set(ref, {
       businessId,
@@ -212,6 +227,7 @@ export async function updateEmailSettings(
       summaryHour: next.summaryHour,
       kindsOff: next.kindsOff,
       groundedAutoSend: next.groundedAutoSend,
+      conversationBooking: next.conversationBooking,
       ...(next.style !== current.style ? { style: next.style } : {}),
       ...(next.safetyReplyVersion !== current.safetyReplyVersion
         ? { safetyReplyVersion: next.safetyReplyVersion, safetyReplyApprovedAt: next.safetyReplyVersion === null ? null : Timestamp.fromMillis(now), safetyReplyApprovedBy: actorUid }

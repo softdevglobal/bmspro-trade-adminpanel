@@ -3061,8 +3061,12 @@ function SlotsOverview({
           {request.preferredSlots.length > 0 ? (
             <ScheduleSubsection
               category="inspection"
-              label="Customer preferred visit times"
-              hint="Chosen when they first booked the inspection."
+              label={request.createdSource === "sophie_email" ? "Visit times Sophie offered" : "Customer preferred visit times"}
+              hint={request.createdSource !== "sophie_email"
+                ? "Chosen when they first booked the inspection."
+                : request.customerChosenSlot
+                  ? "The customer picked the first one by email. Nothing is booked until you confirm."
+                  : "Offered to the customer by email. Nothing is booked until you confirm."}
             >
               <ScheduleSlotsList
                 slots={request.preferredSlots}

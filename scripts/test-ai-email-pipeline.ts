@@ -435,7 +435,7 @@ test("T72: no knowledge: no draft, the ordinary acknowledgement stays suggested,
   assert.equal(row.kindActions, null);
   const card = cardView([...p.table("ai_email_triage").keys()][0], row);
   assert.equal(card.knowledge?.status, "none");
-  assert.ok(card.suggestions.some((item) => item.label.includes("Thanks, we'll get back to you")));
+  assert.ok(card.suggestions.some((item) => item.label.includes("Thanks, tell us a bit more")));
   assert.ok(!card.suggestions.some((item) => item.label.includes("Answer from your knowledge")));
 });
 

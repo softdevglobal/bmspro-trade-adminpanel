@@ -54,6 +54,7 @@ export function EmailDecisionCard({
   card,
   kinds,
   actions,
+  sophieBooks = false,
   busy,
   onDecide,
   onEmailCustomer,
@@ -62,6 +63,8 @@ export function EmailDecisionCard({
   card: CardView;
   kinds: PickOption<string>[];
   actions: { action: EmailAction; label: string }[];
+  /** The owner let Sophie assign staff and confirm bookings (Settings → Booking authority). */
+  sophieBooks?: boolean;
   busy: boolean;
   onDecide: (choice: CardChoiceBody) => void;
   onEmailCustomer: (email: string) => void;
@@ -296,7 +299,7 @@ export function EmailDecisionCard({
                         onClick={() => setSlot({ date: slot.date, timeRange: slot.timeRange })}>{slot.label}</button>
                     ))}
                   </div>
-                  <p className="text-[11px] text-on-surface-variant">These come from your calendar, working hours and open days. Nothing is booked until you confirm.</p>
+                  <p className="text-[11px] text-on-surface-variant">These come from your calendar, working hours and open days.{sophieBooks ? "" : " Nothing is booked until you confirm."}</p>
                 </div>
               ) : null}
               <div className="flex flex-wrap items-end gap-2">
@@ -315,7 +318,9 @@ export function EmailDecisionCard({
                   <p className="pb-2 text-[12px] text-on-surface-variant">They asked for: {card.prefill.askedFor.join(", ")}</p>
                 ) : null}
               </div>
-              <p className="text-[11px] text-on-surface-variant">It&apos;s added as a pending request: you still confirm the time. The customer gets the usual “request received” email.</p>
+              <p className="text-[11px] text-on-surface-variant">{sophieBooks
+                ? "You let Sophie confirm bookings: she books the first of these times that a qualified technician is free for, and the customer and technician get the booking confirmation. If nobody is free, it stays pending for you."
+                : <>It&apos;s added as a pending request: you still confirm the time. The customer gets the usual “request received” email.</>}</p>
             </>
           ) : null}
           <div className="flex gap-2 pt-1">

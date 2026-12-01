@@ -121,7 +121,7 @@ test("a verified customer gets the one sentence from their own record", async ()
   assert.equal(await s.run(), "actions:done");
   assert.deepEqual(s.asked, ["priya@customer.example"]);
   assert.ok(s.sent[0].bodyText.includes("Your booking J-1042 is under way."), s.sent[0].bodyText);
-  assert.ok(s.sent[0].bodyText.includes("AI assistant"));
+  assert.ok(s.sent[0].bodyText.includes("Sophie\nNorthside Workshop"));
 });
 
 test("nobody else gets their records: unverified, copied in, or no single record", async () => {

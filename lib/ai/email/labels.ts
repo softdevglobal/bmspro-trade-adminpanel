@@ -6,6 +6,7 @@
 export const EMAIL_KIND_LABELS: Record<string, string> = {
   inspection_request: "Site inspection request",
   job_request: "Job request",
+  quote_request: "Quote request",
   customer_enquiry: "Enquiry",
   customer_question: "Customer question",
   hours_question: "Opening hours question",
