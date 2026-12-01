@@ -87,6 +87,8 @@ export type EmailTriageResult = {
   /** Candidates only, shown to the owner. Never verified facts. */
   extracted: ExtractedDetails;
   flags: EmailRiskFlag[];
+  /** Each separate question the sender asked in their newest message, as written (at most 6). Empty when none. */
+  questions?: string[];
 };
 
 export type EmailTriageStatus = "processing" | "new" | "asked" | "auto_done" | "owner_done" | "ignored" | "held" | "failed";

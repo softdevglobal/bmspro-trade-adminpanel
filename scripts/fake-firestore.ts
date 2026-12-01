@@ -68,6 +68,7 @@ export function fakeFirestore() {
         const left = millis(field.includes(".") ? field.split(".").reduce<unknown>((value, key) => (value && typeof value === "object" ? (value as Row)[key] : undefined), row) : row[field]);
         const right = millis(value);
         if (op === "==") return left === right;
+        if (op === "in") return Array.isArray(value) && value.includes(left);
         if (op === "<") return typeof left === "number" && left < (right as number);
         if (op === ">") return typeof left === "number" && left > (right as number);
         throw new Error(`Unsupported operator ${op}`);

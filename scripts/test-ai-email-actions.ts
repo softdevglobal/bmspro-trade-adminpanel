@@ -8,6 +8,7 @@ import { offerThreshold } from "../lib/ai/email/rules";
 import { conversationActions, mergeDetails, missingDetails, needsSentence } from "../lib/ai/email/conversation";
 import { renderReply } from "../lib/ai/email/templates";
 import { chooseOffered } from "../lib/ai/email/time-choice";
+import { checkChosenTime, OFFER_MAX_AGE_MS } from "../lib/ai/email/actions/time-choice";
 import { DEFAULT_STYLE } from "../lib/ai/email/style";
 import type { ActionDeps, ActionMailbox } from "../lib/ai/email/actions/context";
 import { createInspection, emailRequestId } from "../lib/ai/email/actions/customers";
@@ -734,6 +735,7 @@ test("a later pick puts that time first on Sophie's pending request, says so, an
   const calls: unknown[] = [];
   s.deps.preferRequestSlot = async (input) => { calls.push(input); return { ok: true, code: "INS-REQ 7", previous: OFFERED }; };
   s.deps.restoreRequestSlots = async (input) => { calls.push(input); return { ok: true }; };
+  freeCalendar(s);
   await s.run();
   const results = s.decision().results;
   assert.equal(results.note_preferred_time.status, "done");
@@ -744,4 +746,138 @@ test("a later pick puts that time first on Sophie's pending request, says so, an
 
   const reply = renderReply("time_noted", { businessName: "ymsy", businessPhone: null, ownerFirstName: null, firstName: "Srijith", serviceName: null, suburb: null, originalSubject: "Re: Video intercom", firstInThread: false, chosenTime: "Wednesday 2 December, morning" }, DEFAULT_STYLE);
   assert.ok(reply.ok && reply.body.includes("we've noted Wednesday 2 December, morning as the time that suits you. We'll confirm it with you shortly. Nothing is booked yet."));
+});
+
+// ---- A date that has passed, and a place the business doesn't go to (request-guard.ts) ----------------
+
+const GUARD_ENV = { ...RULE_ENV, AI_EMAIL_AUTO_REPLY_ENABLED: "true" };
+function conversationSetup(collected: Record<string, unknown>, areas?: string[]) {
+  const s = setup({
+    actions: [{ kind: "create_inspection" }, { kind: "reply", template: "request_received" }, { kind: "notify_owner", urgency: "today" }],
+    env: GUARD_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass",
+      sender: { name: "Morgan Test", address: "morgan@example.com" }, subject: "Intercom inspection",
+      result: { ...JOB_RESULT, kind: "inspection_request", extracted: {} },
+    },
+    decision: { via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [], collected },
+  });
+  s.table("ai_email_settings").set("business-a", { conversationBooking: true });
+  // The business's own Service areas (Settings, Service areas).
+  if (areas) s.deps.serviceAreas = async () => areas;
+  freeCalendar(s);
+  return s;
+}
+const WHOLE = { customerName: "Morgan Test", phone: "0412 345 678", address: "8 Test Lane", suburb: "Ryde", service: "video intercom inspection" };
+
+test("a request for a date that has passed adds nothing and asks for a new date, with no times", async () => {
+  const s = conversationSetup({ ...WHOLE, preferredTimes: ["15 January 2024"] });
+  await runDecisionActions(s.deps, TRIAGE_ID, Date.now()).catch(() => undefined);
+  assert.equal(s.calls.requests.length, 0, "no request, no held slot");
+  const decision = s.decision() as unknown as { actions: { kind: string; template?: string }[]; guardedBy: string };
+  assert.equal(decision.guardedBy, "past_date");
+  assert.deepEqual(decision.actions.map((action) => action.template ?? action.kind), ["date_needed", "notify_owner"]);
+});
+
+test("a place that isn't in the business's Service areas goes back to the owner as a card, and nothing is added", async () => {
+  const s = conversationSetup({ ...WHOLE, suburb: "Parramatta" }, ["Ryde"]);
+  assert.equal(await runDecisionActions(s.deps, TRIAGE_ID, Date.now()), "returned:details");
+  assert.equal(s.calls.requests.length, 0);
+  const triage = s.table("ai_email_triage").get(TRIAGE_ID) as { status: string; ruleReason: string };
+  assert.equal(triage.status, "new");
+  assert.match(triage.ruleReason, /isn't on your list of where you work/);
+});
+
+test("a listed place with a future date is added as before", async () => {
+  const s = conversationSetup({ ...WHOLE, preferredTimes: ["Wednesday morning"] }, ["Ryde", "Epping"]);
+  await runDecisionActions(s.deps, TRIAGE_ID, Date.now()).catch(() => undefined);
+  assert.equal(s.calls.requests.length, 1);
+});
+
+// ---- The picked time is checked again, and the offer is the list that was sent (docs/sophie-email-improvements/05) ----
+
+test("a picked time is only noted while it is still free and the offer is recent", async () => {
+  const s = setup({ actions: [{ kind: "note_preferred_time" }] });
+  freeCalendar(s);
+  // A weekday inside the free window: the calendar is open Monday to Friday.
+  let day = new Date(NOW + 2 * 86_400_000);
+  while ([0, 6].includes(day.getUTCDay())) day = new Date(day.getTime() + 86_400_000);
+  const date = day.toISOString().slice(0, 10);
+  assert.deepEqual(await checkChosenTime(s.deps, "business-a", { date, timeRange: "morning", offeredAt: NOW - 3_600_000 }, NOW), { outcome: "free" });
+  const stale = await checkChosenTime(s.deps, "business-a", { date, timeRange: "morning", offeredAt: NOW - OFFER_MAX_AGE_MS - 1 }, NOW);
+  assert.equal(stale.outcome, "gone", "an old offer is looked at again");
+  const taken = await checkChosenTime(s.deps, "business-a", { date, timeRange: "afternoon", offeredAt: NOW }, NOW);
+  assert.equal(taken.outcome === "gone" && taken.free.length > 0, true, "that session isn't free, but others are");
+  assert.deepEqual(await checkChosenTime(s.deps, "business-a", { date, timeRange: "morning", offeredAt: null }, NOW), { outcome: "free" }, "no kept offer time: availability alone decides");
+  delete s.deps.sessionDays;
+  assert.deepEqual(await checkChosenTime(s.deps, "business-a", { date, timeRange: "morning", offeredAt: NOW }, NOW), { outcome: "unavailable" });
+});
+
+test("a time that is no longer free is not noted: nothing changes and no 'we've noted it' reply goes out", async () => {
+  const s = setup({
+    actions: [{ kind: "note_preferred_time" }, { kind: "reply", template: "time_noted" }],
+    triage: { timeChoice: { requestId: "req-1", date: "2026-12-02", timeRange: "afternoon" } },
+  });
+  freeCalendar(s); // only mornings are free
+  const calls: unknown[] = [];
+  s.deps.preferRequestSlot = async (input) => { calls.push(input); return { ok: true, code: "INS-REQ 7", previous: OFFERED }; };
+  await s.run();
+  const results = s.decision().results;
+  assert.equal(calls.length, 0, "the request is left as it was");
+  assert.equal(results.note_preferred_time.status, "needs_details");
+  assert.match(results.note_preferred_time.summary, /isn't free any more/);
+  assert.equal(results.reply.status, "skipped");
+  assert.match(results.reply.summary, /choice wasn't noted/);
+});
+
+test("with the owner's switch on, a time that is gone gets fresh times instead, and the request is left alone", async () => {
+  const s = setup({
+    actions: [{ kind: "note_preferred_time" }, { kind: "reply", template: "time_noted" }, { kind: "notify_owner", urgency: "today" }],
+    env: GUARD_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass",
+      sender: { name: "Morgan Test", address: "morgan@example.com" },
+      timeChoice: { requestId: "req-1", date: "2026-12-02", timeRange: "afternoon" },
+    },
+    decision: { via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [] },
+  });
+  s.table("ai_email_settings").set("business-a", { conversationBooking: true });
+  freeCalendar(s);
+  const calls: unknown[] = [];
+  s.deps.preferRequestSlot = async (input) => { calls.push(input); return { ok: true, code: "INS-REQ 7", previous: OFFERED }; };
+  await s.run().catch(() => undefined);
+  assert.equal(calls.length, 0);
+  const decision = s.decision() as unknown as { actions: { kind: string; template?: string }[]; guardedBy: string };
+  assert.equal(decision.guardedBy, "time_gone");
+  assert.deepEqual(decision.actions.map((action) => action.template ?? action.kind), ["times_updated", "notify_owner"]);
+});
+
+test("with no calendar to read, the owner decides and nothing is noted", async () => {
+  const s = setup({
+    actions: [{ kind: "note_preferred_time" }, { kind: "reply", template: "time_noted" }],
+    env: GUARD_ENV,
+    triage: {
+      status: "auto_done", decisionId: TRIAGE_ID, identity: "verified_sender", authResult: "pass",
+      sender: { name: "Morgan Test", address: "morgan@example.com" },
+      timeChoice: { requestId: "req-1", date: "2026-12-02", timeRange: "morning" },
+    },
+    decision: { via: "conversation", decidedBy: "sophie", confirmedKind: "inspection_request", missingDetails: [] },
+  });
+  s.table("ai_email_settings").set("business-a", { conversationBooking: true });
+  const calls: unknown[] = [];
+  s.deps.preferRequestSlot = async (input) => { calls.push(input); return { ok: true, code: "INS-REQ 7", previous: OFFERED }; };
+  assert.equal(await s.run(), "returned:time");
+  assert.equal(calls.length, 0);
+  assert.match((s.table("ai_email_triage").get(TRIAGE_ID) as { ruleReason: string }).ruleReason, /couldn't check your calendar/);
+});
+
+test("the fresh-times reply says the time is gone, lists only free times, and books nothing", () => {
+  const facts = { businessName: "Safe Spark Electrical", businessPhone: null, ownerFirstName: null, firstName: "Avery", serviceName: null, suburb: null, originalSubject: "Re: Site inspection", firstInThread: false };
+  const reply = renderReply("times_updated", { ...facts, freeTimes: ["Thursday 3 December, morning", "Friday 4 December, morning"] }, DEFAULT_STYLE);
+  assert.ok(reply.ok);
+  assert.ok(reply.body.includes("That time is no longer available."));
+  assert.ok(reply.body.includes("These times are free at the moment: Thursday 3 December, morning; Friday 4 December, morning."));
+  assert.ok(reply.body.includes("Nothing is booked yet."));
+  assert.ok(!/confirmed|we've booked/i.test(reply.body));
+  assert.deepEqual(renderReply("times_updated", { ...facts, firstName: null }, DEFAULT_STYLE), { ok: false, missing: ["freeTimes"] });
 });

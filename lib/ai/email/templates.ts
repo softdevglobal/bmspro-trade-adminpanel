@@ -16,7 +16,11 @@ export const REPLY_TEMPLATE_IDS = [
   "request_received",
   "quote_request_received",
   "details_needed",
+  "date_needed",
+  "date_unclear",
+  "out_of_area",
   "time_noted",
+  "times_updated",
   "enquiry_received",
   "friendly_thanks",
   "compliment_thanks",
@@ -80,6 +84,13 @@ export type ReplyFacts = {
   missingDetails?: string | null;
   /** For quote_request_received: the work site the customer wrote (never a signature address), when given. */
   siteAddress?: string | null;
+  /** For date_needed: the date they asked for that has already passed ("15 January 2024"). */
+  pastDate?: string | null;
+  /** For date_unclear: the date as written ("03/04") and what it could mean ("3 April or 4 March"). */
+  unclearDate?: string | null;
+  unclearReadings?: string | null;
+  /** For out_of_area: the place the business doesn't go to. */
+  areaPlace?: string | null;
   /** For request_received: free times from the calendar ("Tuesday 2 December, morning"), when the owner offers them. */
   freeTimes?: string[] | null;
 };
@@ -136,6 +147,35 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     requires: ["businessName", "missingDetails"],
     variants: [(facts) => `Happy to help with that. So we can add your request, could you send ${facts.missingDetails}? We'll then suggest some times that suit.`],
   },
+  // The date asked for has passed (request-guard.ts): ask for a new one. No times are offered and nothing is held.
+  date_needed: {
+    title: "Ask for a new date",
+    version: 1,
+    requires: ["businessName", "pastDate"],
+    variants: [(facts) => `Thanks for getting in touch${facts.serviceName ? ` about ${facts.serviceName}` : ""}. ${facts.pastDate} has already passed. Could you send a future date that suits you? Nothing has been booked.`],
+  },
+  // A day and month that could be read two ways (request-guard.ts unclearDate): ask which, offer nothing.
+  date_unclear: {
+    title: "Ask which date they mean",
+    version: 1,
+    requires: ["businessName", "unclearDate", "unclearReadings"],
+    variants: [(facts) => `Thanks for getting in touch${facts.serviceName ? ` about ${facts.serviceName}` : ""}. Could you confirm which date you mean by ${facts.unclearDate}? It could be ${facts.unclearReadings}. Nothing has been booked.`],
+  },
+  // The place is on the owner's "never go" list (service-area.ts): said once, politely, and nothing is offered.
+  out_of_area: {
+    title: "We don't work in that area",
+    version: 1,
+    requires: ["businessName", "areaPlace"],
+    variants: [(facts) => `Thanks for getting in touch. Sorry, we don't service ${facts.areaPlace}, so we can't quote or book work at that address.`],
+  },
+  // The time they picked is no longer free (or the offer is old): fresh times from the calendar, offered and never booked.
+  times_updated: {
+    title: "That time isn't free: other times",
+    version: 1,
+    requires: ["businessName", "freeTimes"],
+    variants: [() => "Thanks for getting back to us. That time is no longer available."],
+    after: (facts) => `These times are free at the moment: ${facts.freeTimes!.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked yet.`,
+  },
   // The customer picked one of the offered times (actions/time-choice.ts). Noted, never confirmed: the owner confirms.
   time_noted: {
     title: "Note the time they picked",
@@ -148,7 +188,7 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     title: "Thanks, tell us a bit more",
     version: 2,
     requires: ["businessName"],
-    variants: [(facts) => `Thanks for your email. Could you tell us a little more about what you need, and the suburb where the work is? ${team(facts) === "the team" ? "The team" : team(facts)} will then get back to you with the right answer.`],
+    variants: [(facts) => `Thanks for your email. Could you tell us a little more about what you need${facts.suburb ? "" : ", and the suburb where the work is"}? ${team(facts) === "the team" ? "The team" : team(facts)} will then get back to you with the right answer.`],
   },
   friendly_thanks: {
     title: "Thank you",

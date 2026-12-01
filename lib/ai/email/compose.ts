@@ -44,6 +44,12 @@ export type ComposeInput = {
   subject: string;
   /** Oldest first; the last one is the email being answered. Snippets only, never full bodies. */
   conversation: ConversationTurn[];
+  /** Each separate question in the customer's newest message. Every one is answered from a source or said to need checking. */
+  questions?: string[];
+  /** Whether the approved workflow really assigns a person to follow up (the owner is notified). When false, no reply may promise one. */
+  followUp?: boolean;
+  /** A quote, not a visit: no sentence of the AI's own may bring up a site visit or inspection. */
+  noVisit?: boolean;
 };
 
 export type ComposeResult = { ok: true; text: string; sources: string[] } | { ok: false; reason: ComposeFailure };
@@ -58,6 +64,9 @@ const PASSAGE_MAX_CHARS = 1_500;
 /** Source ids the AI may cite besides a passage. */
 const APPROVED = "approved";
 const CUSTOMER = "customer";
+/** A sentence that only says the answer needs checking: no facts, no figures. */
+const CHECK = "check";
+const MAX_QUESTIONS = 6;
 
 const WRITE_SCHEMA = {
   type: "object",
@@ -69,8 +78,8 @@ const WRITE_SCHEMA = {
       items: {
         type: "object",
         additionalProperties: false,
-        required: ["text", "source"],
-        properties: { text: { type: "string" }, source: { type: "string" } },
+        required: ["text", "source", "answers"],
+        properties: { text: { type: "string" }, source: { type: "string" }, answers: { type: "array", items: { type: "integer" } } },
       },
     },
   },
@@ -103,6 +112,9 @@ const WRITE_INSTRUCTIONS = [
   "Never add anything else. No price, number, date, time, duration or availability unless `approved`, a passage or the customer's own words state it. No promise, discount, booking, confirmation or cancellation that `approved` does not make. Never admit fault or blame anyone.",
   "If an earlier reply in the conversation offered visit times the customer didn't want, you may say those times were offered in error, but never say a booking or inspection was cancelled.",
   `At most ${MAX_SENTENCES} short sentences. For each, give its source: "${APPROVED}" for the approved message, a passage's sourceId, or "${CUSTOMER}" when it only repeats what the customer wrote.`,
+  "`questions` lists each separate question the customer asked, numbered from 0. Answer every one, once. Put the numbers of the questions a sentence answers in its `answers` (an empty list when it answers none).",
+  "Answer a question only from `approved` or a passage, and cite that source. If neither states the answer, say plainly that you can't confirm it or that it needs checking, with source \"" + CHECK + "\" and no number, price, date or time. Never guess, and never say yes or no without a source.",
+  "If `followUp` is false, never say anyone will check, call, contact or get back to the customer, and never offer to check: say only that you can't confirm it from the information available. If it is true, you may say the business will check.",
   "Plain, warm Australian English. Use contractions. No marketing language, no exclamation marks, no emojis, no links.",
 ].join("\n");
 
@@ -113,7 +125,15 @@ const CHECK_INSTRUCTIONS = [
   "coversApproved=true only if the draft as a whole conveys everything in the approved message: every fact, question, caution and time in it.",
 ].join("\n");
 
-type Sentence = { text: string; source: string };
+type Sentence = { text: string; source: string; answers: number[] };
+
+/** A site visit or inspection being brought up. */
+const VISIT_WORDS = /\b(site visit|visit|inspect(?:ion)?|come out|come and (?:look|inspect)|drop by)\b/i;
+
+/** Says an answer needs checking (and nothing more). */
+const NEEDS_CHECK = /\b(check|confirm|verify|find out|not sure)\b/i;
+/** Promises or offers a person's follow-up. Only allowed when the workflow assigns one. */
+const PROMISES_FOLLOW_UP = /\b(i|we)(?:'ll| will| can| could)\b.{0,40}\b(check|find out|look into|call|contact|get back|come back|follow up|let you know)\b|\b(someone|a team member|our team|the team|the owner)\b.{0,30}\b(will|can)\b.{0,30}\b(check|call|contact|get back|follow up|let you know)\b|\bget back to you\b/i;
 
 const clean = (value: unknown, max: number) =>
   typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f​-‏‪-‮⁦-⁩]/g, " ").replace(/\s+/g, " ").trim().slice(0, max) : "";
@@ -126,7 +146,10 @@ function parseWrite(raw: unknown): Sentence[] | null {
     const entry = item as { text?: unknown; source?: unknown } | null;
     const text = clean(entry?.text, SENTENCE_MAX_CHARS);
     const source = clean(entry?.source, 200);
-    if (text && source) sentences.push({ text, source });
+    const answers = Array.isArray((entry as { answers?: unknown } | null)?.answers)
+      ? ((entry as { answers: unknown[] }).answers).filter((value): value is number => Number.isInteger(value) && (value as number) >= 0 && (value as number) < MAX_QUESTIONS)
+      : [];
+    if (text && source) sentences.push({ text, source, answers });
   }
   return sentences;
 }
@@ -151,8 +174,8 @@ export function keepsApprovedFigures(approved: string, draft: string): boolean {
 }
 
 /** A stable key for one approved message in one conversation, so a preview and the send use the same draft. */
-export function composeKey(input: Pick<ComposeInput, "intent" | "approved" | "conversation">): string {
-  return createHash("sha256").update(JSON.stringify([input.intent, input.approved, input.conversation])).digest("hex").slice(0, 32);
+export function composeKey(input: Pick<ComposeInput, "intent" | "approved" | "conversation" | "questions" | "followUp" | "noVisit">): string {
+  return createHash("sha256").update(JSON.stringify([input.intent, input.approved, input.conversation, input.questions ?? [], input.followUp ?? true, input.noVisit ?? false])).digest("hex").slice(0, 32);
 }
 
 export async function composeReply(deps: ComposeDeps, input: ComposeInput): Promise<ComposeResult> {
@@ -162,24 +185,30 @@ export async function composeReply(deps: ComposeDeps, input: ComposeInput): Prom
     .filter((turn) => turn.text);
   const latest = [...conversation].reverse().find((turn) => turn.from === "customer")?.text ?? "";
 
+  const questions = (input.questions ?? []).map((question) => redactPersonalData(clean(question, 200))).filter((question) => question.length >= 3).slice(0, MAX_QUESTIONS);
   let passages: GroundedPassage[] = [];
   try {
-    const question = redactPersonalData(`${input.subject}\n${latest}`).replace(/\s+/g, " ").slice(0, 300);
-    passages = question.trim().length >= 3 ? await deps.search(input.businessId, question) : [];
+    // One search for each question (at most four), so every question has its own chance of a published answer.
+    const asked = questions.length > 0
+      ? questions.slice(0, 4)
+      : [redactPersonalData(`${input.subject}\n${latest}`).replace(/\s+/g, " ").slice(0, 300)];
+    const found = await Promise.all(asked.filter((question) => question.trim().length >= 3).map((question) => deps.search(input.businessId, question)));
+    const seen = new Set<string>();
+    passages = found.flat().filter((passage) => (seen.has(passage.sourceId) ? false : !!seen.add(passage.sourceId)));
   } catch {
     // Knowledge is optional here: the approved message alone is enough to write from.
     passages = [];
   }
   const usable = passages
     .filter((passage) => passage.sourceId && passage.text.trim() && passage.sourceId !== APPROVED && passage.sourceId !== CUSTOMER)
-    .slice(0, MAX_PASSAGES)
+    .slice(0, questions.length > 1 ? MAX_PASSAGES + 2 : MAX_PASSAGES)
     .map((passage) => ({ sourceId: passage.sourceId, title: clean(passage.title, 120), text: passage.text.slice(0, PASSAGE_MAX_CHARS) }));
-  const sourceText = new Map<string, string>([[APPROVED, input.approved], [CUSTOMER, latest], ...usable.map((passage): [string, string] => [passage.sourceId, passage.text])]);
+  const sourceText = new Map<string, string>([[APPROVED, input.approved], [CUSTOMER, latest], [CHECK, "No published information covers this. The sentence may only say that the answer can't be confirmed or needs checking."], ...usable.map((passage): [string, string] => [passage.sourceId, passage.text])]);
 
   const written = await deps.runJob({
     name: "email_compose_reply",
     instructions: WRITE_INSTRUCTIONS,
-    data: { business: clean(input.businessName, 80), intent: clean(input.intent, 120), subject: clean(input.subject, 200), conversation, approved: input.approved, passages: usable },
+    data: { business: clean(input.businessName, 80), intent: clean(input.intent, 120), subject: clean(input.subject, 200), conversation, approved: input.approved, passages: usable, questions, followUp: input.followUp ?? true },
     schema: WRITE_SCHEMA as unknown as Record<string, unknown>,
     parse: parseWrite,
     model: deps.model,
@@ -192,7 +221,16 @@ export async function composeReply(deps: ComposeDeps, input: ComposeInput): Prom
     const source = sourceText.get(sentence.source);
     if (source === undefined || !figuresBacked(sentence.text, source)) return fail("unsupported");
     if (scanKnowledgeText(sentence.text).includes("instruction_like")) return fail("unsafe");
+    // Whatever source it claims: a visit is only mentioned when the approved message or the customer's own words do.
+    if (input.noVisit && VISIT_WORDS.test(sentence.text) && !VISIT_WORDS.test(input.approved) && !VISIT_WORDS.test(latest)) return fail("unsupported");
+    if (sentence.source === CHECK && (/\d/.test(sentence.text) || !NEEDS_CHECK.test(sentence.text))) return fail("unsupported");
+    // A person's follow-up is only promised when the approved workflow really assigns one.
+    if (input.followUp === false && PROMISES_FOLLOW_UP.test(sentence.text) && !PROMISES_FOLLOW_UP.test(input.approved)) return fail("unsupported");
   }
+  // Every question the customer asked is answered from the approved message or a passage, or said to need checking:
+  // repeating their own words back doesn't answer anything.
+  const answered = new Set(sentences.filter((sentence) => sentence.source !== CUSTOMER).flatMap((sentence) => sentence.answers));
+  if (questions.some((_, index) => !answered.has(index))) return fail("incomplete");
   const text = sentences.map((sentence) => sentence.text).join(" ");
   if (!keepsApprovedFigures(input.approved, text)) return fail("incomplete");
   if (scanOutgoingText(text) !== "clean" || /https?:|www\.|@/i.test(text)) return fail("unsafe");
@@ -209,5 +247,5 @@ export async function composeReply(deps: ComposeDeps, input: ComposeInput): Prom
   if (!sentences.every((_, index) => checked.value.supported.get(index) === true)) return fail("unsupported");
   if (!checked.value.covers) return fail("incomplete");
 
-  return { ok: true, text, sources: [...new Set(sentences.map((sentence) => sentence.source).filter((source) => source !== APPROVED && source !== CUSTOMER))] };
+  return { ok: true, text, sources: [...new Set(sentences.map((sentence) => sentence.source).filter((source) => source !== APPROVED && source !== CUSTOMER && source !== CHECK))] };
 }

@@ -109,8 +109,10 @@ async function upsertGenerated(businessId: string, kind: "business_facts" | "ser
     if (current && (current.body === body || current.status === "archived")) return false;
     tx.set(ref, {
       businessId, kind, title, body, generated: true,
-      // New generated text starts as a draft. An owner-published source stays published when settings change.
-      status: current?.status === "published" ? "published" : "draft",
+      // The business's own details (name, phone, hours, service areas, services) are published into the knowledge Sophie
+      // reads as soon as they are generated. A source the owner already has as a draft stays a draft; one they published
+      // stays published when settings change.
+      status: current ? (current.status === "published" ? "published" : "draft") : "published",
       flags: [],
       version: Number(current?.version ?? 0) + 1,
       indexedVersion: Number(current?.indexedVersion ?? 0),
