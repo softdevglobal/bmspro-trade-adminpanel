@@ -1,9 +1,9 @@
 import { z } from "zod";
 
 import { emailActionDeps } from "@/lib/ai/agent/handlers";
-import { SAFETY_TEMPLATE_VERSION } from "@/lib/ai/email/safety";
+import { suggestSafetyReply } from "@/lib/ai/email/safety-suggestion";
 import { styleSuggestion } from "@/lib/ai/email/style-learning";
-import { renderReply } from "@/lib/ai/email/templates";
+import { renderReply, SAFETY_REPLY_MAX } from "@/lib/ai/email/templates";
 import { checkStyleLine } from "@/lib/ai/email/style";
 import { BUILT_IN_EMAIL_KINDS } from "@/lib/ai/email/types";
 import {
@@ -13,6 +13,7 @@ import {
   emailGroundedAutoSendEnabled,
   emailTriageAvailable,
   getEmailSettings,
+  safetyReplyApproved,
   updateEmailSettings,
   type EmailSettings,
 } from "@/lib/ai/email/settings";
@@ -38,6 +39,8 @@ const patchSchema = z.object({
   }).strict().optional(),
   /** Approve the safety reply at this exact version, or withdraw it (§10.5). */
   safetyReplyVersion: z.number().int().min(1).nullable().optional(),
+  /** The owner's own safety reply. Saving new words withdraws the approval until they approve again. */
+  safetyReplyBody: z.string().max(SAFETY_REPLY_MAX).nullable().optional(),
   /** Sophie's greeting and sign-off (§8.5). */
   style: z.object({
     greeting: z.string().max(80),
@@ -58,17 +61,33 @@ const view = (settings: EmailSettings) => ({
   groundedAutoSendAvailable: emailGroundedAutoSendEnabled(),
   // Adding a request needs automatic actions, and the replies need automatic replies.
   conversationBookingAvailable: emailAutoEnabled() && emailAutoReplyEnabled(),
-  safetyReply: { version: SAFETY_TEMPLATE_VERSION, approved: settings.safetyReplyVersion === SAFETY_TEMPLATE_VERSION },
+  safetyReply: { version: settings.safetyReplyBodyVersion, approved: safetyReplyApproved(settings), body: settings.safetyReplyBody },
 });
 
-/** The exact safety reply, with this business's name and phone, for the owner to approve (§10.5). */
+/** The safety reply exactly as it would be sent: the owner's words and the signature (§10.5). Null until they write one. */
 async function safetyReplyText(businessId: string, settings: EmailSettings): Promise<string | null> {
   const profile = await emailActionDeps(adminDb).businessProfile(businessId);
   const rendered = renderReply("safety_holding", {
     businessName: profile.name, businessPhone: profile.phone, ownerFirstName: profile.ownerFirstName,
-    firstName: null, serviceName: null, suburb: null, originalSubject: "", firstInThread: true,
+    safetyBody: settings.safetyReplyBody, firstName: null, serviceName: null, suburb: null, originalSubject: "", firstInThread: true,
   }, settings.style);
   return rendered.ok ? rendered.body : null;
+}
+
+/** The platform's suggested safety reply for this business: its name, phone, email, owner and local emergency number. */
+async function safetyReplySuggestion(businessId: string): Promise<string | null> {
+  const [profile, business] = await Promise.all([
+    emailActionDeps(adminDb).businessProfile(businessId),
+    adminDb.collection("businesses").doc(businessId).get().then((snap) => snap.data() ?? {}),
+  ]);
+  const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
+  return suggestSafetyReply({
+    businessName: profile.name,
+    phone: profile.phone,
+    email: text(business.businessEmail),
+    ownerFirstName: profile.ownerFirstName,
+    timeZone: text(business.timezone),
+  });
 }
 
 /** Sophie's email settings for the owner's business. `available: false` while the platform switches are off. */
@@ -83,7 +102,10 @@ export async function GET(request: Request) {
       styleSuggestion(adminDb, auth.businessId, settings.style).catch(() => null),
     ]);
     const trial = await groundedTrial(adminDb, auth.businessId).catch(() => null);
-    return json({ ...view(settings), safetyReplyText: safetyText, styleSuggestion: suggestion, groundedTrial: trial });
+    // A starting point for the owner's safety reply, from the business's own details. Only a draft: they edit,
+    // save and approve it themselves.
+    const safetySuggestion = await safetyReplySuggestion(auth.businessId).catch(() => null);
+    return json({ ...view(settings), safetyReplyText: safetyText, safetyReplySuggestion: safetySuggestion, styleSuggestion: suggestion, groundedTrial: trial });
   } catch {
     return json({ error: "Could not load Sophie's email settings." }, 500);
   }
@@ -97,8 +119,16 @@ export async function PATCH(request: Request) {
     if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
     const patch = patchSchema.safeParse(await request.json().catch(() => null));
     if (!patch.success) return json({ error: "Enter valid email settings." }, 400);
-    if (typeof patch.data.safetyReplyVersion === "number" && patch.data.safetyReplyVersion !== SAFETY_TEMPLATE_VERSION) {
-      return json({ error: "The safety reply changed since you opened it. Look at it again." }, 409);
+    if (typeof patch.data.safetyReplyVersion === "number") {
+      // Approve only the exact words the owner is looking at, and only words that exist.
+      const current = await getEmailSettings(adminDb, auth.businessId);
+      if (!current.safetyReplyBody) return json({ error: "Write your safety reply first, then approve it." }, 400);
+      if (patch.data.safetyReplyVersion !== current.safetyReplyBodyVersion) {
+        return json({ error: "The safety reply changed since you opened it. Look at it again." }, 409);
+      }
+    }
+    if (typeof patch.data.safetyReplyBody === "string" && patch.data.safetyReplyBody.trim().length < 20) {
+      return json({ error: "Write the full safety reply: what to do right now, and how to reach you.", field: "safetyReplyBody" }, 400);
     }
     // Sophie may answer by herself only after the owner has sent enough of her answers as written (§8.4).
     if (patch.data.groundedAutoSend === true) {
@@ -114,7 +144,12 @@ export async function PATCH(request: Request) {
         if (problem) return json({ error: problem, field: key }, 400);
       }
     }
-    return json(view(await updateEmailSettings(adminDb, auth.businessId, patch.data, auth.uid)));
+    const updated = await updateEmailSettings(adminDb, auth.businessId, patch.data, auth.uid);
+    // New safety words: send back the reply exactly as it would go, for the owner to read before approving.
+    if (patch.data.safetyReplyBody !== undefined) {
+      return json({ ...view(updated), safetyReplyText: await safetyReplyText(auth.businessId, updated) });
+    }
+    return json(view(updated));
   } catch {
     return json({ error: "Could not save Sophie's email settings." }, 500);
   }

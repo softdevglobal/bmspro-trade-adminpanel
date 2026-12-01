@@ -99,6 +99,10 @@ export type EmailSettings = {
   kindsOff: string[];
   /** Sophie's greeting and sign-off in replies (§8.5). */
   style: EmailStyle;
+  /** The owner's own safety reply (§10.5): their words, their emergency number. Null until they write one. */
+  safetyReplyBody: string | null;
+  /** Goes up by one each time the owner changes the safety reply, so an approval is for exact words. */
+  safetyReplyBodyVersion: number;
   /** The safety reply version the owner approved (§10.5); null until they do. */
   safetyReplyVersion: number | null;
   /** The owner lets Sophie send a checked answer from published knowledge herself (§8.4). Off by default. */
@@ -108,6 +112,21 @@ export type EmailSettings = {
 };
 
 export const DEFAULT_SUMMARY_HOUR = 17;
+
+/** Line breaks kept (at most one blank line), spaces tidied, nothing else changed. Empty is null. */
+export function tidySafetyBody(value: string): string | null {
+  const text = value
+    .replace(/\r\n?/g, "\n")
+    .replace(/[ \t]+/g, " ")
+    .replace(/ *\n */g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+  return text ? text : null;
+}
+
+/** Sophie sends the safety reply only when the owner wrote one and approved those exact words. */
+export const safetyReplyApproved = (settings: Pick<EmailSettings, "safetyReplyBody" | "safetyReplyBodyVersion" | "safetyReplyVersion">) =>
+  !!settings.safetyReplyBody && settings.safetyReplyVersion === settings.safetyReplyBodyVersion;
 
 export const canTurnKindOff = (kind: string) =>
   !KINDS_ALWAYS_ON.includes(kind) && (/^[a-z_]{2,40}$/.test(kind) || /^custom:[a-z0-9_]{1,40}$/.test(kind));
@@ -126,6 +145,8 @@ export function mapEmailSettings(data: DocumentData | undefined): EmailSettings 
     lastSummaryDate: typeof data?.lastSummaryDate === "string" ? data.lastSummaryDate : null,
     lastSummaryAt: toMillis(data?.lastSummaryAt),
     style: mapStyle(data?.style),
+    safetyReplyBody: typeof data?.safetyReplyBody === "string" && data.safetyReplyBody.trim() ? data.safetyReplyBody : null,
+    safetyReplyBodyVersion: Number.isInteger(data?.safetyReplyBodyVersion) ? data!.safetyReplyBodyVersion : 0,
     safetyReplyVersion: Number.isInteger(data?.safetyReplyVersion) ? data!.safetyReplyVersion : null,
     groundedAutoSend: data?.groundedAutoSend === true,
     conversationBooking: data?.conversationBooking === true,
@@ -169,6 +190,8 @@ export async function updateEmailSettings(
     style?: { greeting: string; greetingUnknown: string; signOff: string };
     /** Approve the exact safety reply shown (its version), or withdraw it with null. */
     safetyReplyVersion?: number | null;
+    /** The owner's own safety reply. Changing it withdraws the approval: the new words need approving. */
+    safetyReplyBody?: string | null;
     /** Let Sophie send checked answers from published knowledge herself, or stop. */
     groundedAutoSend?: boolean;
     /** Let Sophie collect the details in a conversation and add a pending request herself, or stop. */
@@ -212,7 +235,15 @@ export async function updateEmailSettings(
         updatedAt: now,
       };
     }
-    if (patch.safetyReplyVersion !== undefined) {
+    if (patch.safetyReplyBody !== undefined) {
+      const body = typeof patch.safetyReplyBody === "string" ? tidySafetyBody(patch.safetyReplyBody) : null;
+      if (body !== current.safetyReplyBody) {
+        next.safetyReplyBody = body;
+        next.safetyReplyBodyVersion = current.safetyReplyBodyVersion + 1;
+        next.safetyReplyVersion = null;
+      }
+    }
+    if (patch.safetyReplyVersion !== undefined && patch.safetyReplyBody === undefined) {
       next.safetyReplyVersion = patch.safetyReplyVersion === null || Number.isInteger(patch.safetyReplyVersion) ? patch.safetyReplyVersion : current.safetyReplyVersion;
     }
     if (typeof patch.groundedAutoSend === "boolean") next.groundedAutoSend = patch.groundedAutoSend;
@@ -229,6 +260,9 @@ export async function updateEmailSettings(
       groundedAutoSend: next.groundedAutoSend,
       conversationBooking: next.conversationBooking,
       ...(next.style !== current.style ? { style: next.style } : {}),
+      ...(next.safetyReplyBodyVersion !== current.safetyReplyBodyVersion
+        ? { safetyReplyBody: next.safetyReplyBody, safetyReplyBodyVersion: next.safetyReplyBodyVersion }
+        : {}),
       ...(next.safetyReplyVersion !== current.safetyReplyVersion
         ? { safetyReplyVersion: next.safetyReplyVersion, safetyReplyApprovedAt: next.safetyReplyVersion === null ? null : Timestamp.fromMillis(now), safetyReplyApprovedBy: actorUid }
         : {}),

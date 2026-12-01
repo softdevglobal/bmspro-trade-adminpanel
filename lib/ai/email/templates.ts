@@ -72,6 +72,8 @@ export type ReplyFacts = {
   offerTimes?: string[] | null;
   /** For grounded_answer: the checked draft written from published knowledge (grounded-draft.ts). */
   groundedBody?: string | null;
+  /** For safety_holding: the owner's own approved safety wording (settings `safetyReplyBody`). */
+  safetyBody?: string | null;
   /** For time_noted: the offered time the customer picked ("Wednesday 2 December, morning"). */
   chosenTime?: string | null;
   /** For details_needed: what's still missing, as a sentence ("your name and the address where the work is"). */
@@ -233,17 +235,18 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     requires: ["businessName", "groundedBody"],
     variants: [(facts) => facts.groundedBody!],
   },
+  // The owner's own words, written and approved under Settings → Sophie → Safety reply. Nothing is built in: the
+  // emergency number and who to call are the business's to choose. Without approved words, nothing is sent.
   safety_holding: {
-    title: "Safety: keep clear and call 000",
-    version: 2,
-    requires: ["businessName", "businessPhone"],
-    variants: [(facts) => [
-      `${facts.firstName ? `${facts.firstName}, if` : "If"} anything is unsafe right now, move away from it and call Triple Zero (000) from a safe place. Don't touch it, and don't wait for our reply or a technician to arrive.`,
-      "",
-      `We've alerted ${team(facts)}, and someone will contact you as soon as possible. You can also call us on ${facts.businessPhone}.`,
-    ].join("\n")],
+    title: "Safety reply",
+    version: 3,
+    requires: ["businessName", "safetyBody"],
+    variants: [(facts) => facts.safetyBody!],
   },
 };
+
+/** The longest safety reply the owner can write. */
+export const SAFETY_REPLY_MAX = 1000;
 
 export const templateTitle = (id: TemplateId | CustomTemplateRef) => (isCustomTemplate(id) ? "Your saved reply" : REPLY_TEMPLATES[id].title);
 
@@ -319,6 +322,7 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
     bookingCode: clean(rawFacts.bookingCode, 40),
     customBody: isCustomTemplate(id) ? clean(rawFacts.customBody, 700) : null,
     groundedBody: id === "grounded_answer" ? cleanBlock(rawFacts.groundedBody, 1200) : null,
+    safetyBody: id === "safety_holding" ? cleanBlock(rawFacts.safetyBody, SAFETY_REPLY_MAX) : null,
     freeTimes: (rawFacts.freeTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
     offerTimes: (rawFacts.offerTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
   };

@@ -107,6 +107,9 @@ export async function addCustomKind(
   if (scanKnowledgeText(description).length > 0) {
     return { ok: false, status: 400, error: "Describe what the emails are about, without email addresses, phone numbers or instructions." };
   }
+  if (Array.isArray(input.actions) && input.actions.length > 6) {
+    return { ok: false, status: 400, error: "Choose up to 6 things for Sophie to suggest." };
+  }
   const actions = parseActions(input.actions);
   if (!actions || actions.length === 0) return { ok: false, status: 400, error: "Choose what Sophie should suggest for these emails." };
   if (needsDetails(actions.map((action) => action.kind))) {

@@ -5,7 +5,7 @@ import { AgentHoldError } from "@/lib/ai/agent/types";
 import { autoReplyDailyCap, checkReplyGate, THREAD_WINDOW_MS } from "../reply-gate";
 import { isOptedOut, localDate, readReplyThread, recordReplySent, repliesToday, threadChangedSince } from "../replies";
 import { senderKey } from "../senders";
-import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION } from "../settings";
+import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION, mapEmailSettings, safetyReplyApproved } from "../settings";
 import { suggestFreeSessions, type FreeSession } from "../free-sessions";
 import { mapStyle } from "../style";
 import { hoursAnswer, type HoursAsk } from "../hours";
@@ -99,6 +99,8 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     // The checked draft saved at sorting time (grounded-draft.ts). The email body itself is never kept.
     groundedBody: template === "grounded_answer" ? groundedText(triage.groundedDraft) : null,
     freeTimes: template === "request_received" ? await offeredTimes(context, confirmed, now) : null,
+    // The owner's own safety wording, only once approved as written (settings.ts safetyReplyApproved).
+    safetyBody: template === "safety_holding" ? approvedSafetyBody(settings.data()) : null,
   };
   const variant = parseInt(String(context.triage.messageId ?? "").replace(/[^0-9a-f]/gi, "").slice(-6) || "0", 16) || 0;
   const style = mapStyle(settings.data()?.style);
@@ -258,6 +260,12 @@ export const reply: ActionHandler = {
     return sendTemplateReply(context, context.action.template);
   },
 };
+
+/** The owner's safety reply, when they approved those exact words; otherwise null and nothing is sent. */
+function approvedSafetyBody(data: Record<string, unknown> | undefined): string | null {
+  const settings = mapEmailSettings(data);
+  return safetyReplyApproved(settings) ? settings.safetyReplyBody : null;
+}
 
 /** Whether the request this email added was confirmed by Sophie under the owner's booking permission. */
 async function bookedFromThisEmail(context: ActionContext): Promise<boolean> {

@@ -9,20 +9,18 @@ import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 import type { ActionDeps } from "./actions/context";
 import { sendTemplateReply } from "./actions/reply";
 import { EMAIL_TRIAGE_COLLECTION } from "./collections";
-import { getEmailSettings } from "./settings";
-import { REPLY_TEMPLATES } from "./templates";
+import { getEmailSettings, safetyReplyApproved } from "./settings";
 import type { EmailTriageResult } from "./types";
 
 /**
  * Safety emails (docs/sophie-email-learning-and-auto-reply.md §10.5): sparks, gas, water near
  * electrics, someone hurt. The owner hears at once (a U1 card). Sophie replies straight away with
- * the safety template, even to an unverified sender, because waiting could be dangerous; but only
- * once the owner has approved that exact template in Settings. Otherwise she sends nothing.
+ * the owner's own safety reply, even to an unverified sender, because waiting could be dangerous; but only
+ * once the owner has written it and approved those exact words in Settings. Otherwise she sends nothing.
+ * Nothing in it is built in: the emergency number and who to call are the owner's words.
  *
  * Nothing else is automatic: no diagnosis, no staff question, and never "it's safe".
  */
-
-export const SAFETY_TEMPLATE_VERSION = REPLY_TEMPLATES.safety_holding.version;
 
 /** Another push this often, until the owner answers the card (§10.5: keep pushing until someone acknowledges). */
 export const SAFETY_REPUSH_MS = 15 * 60_000;
@@ -61,8 +59,8 @@ export async function runSafetyReply(deps: ActionDeps, triageId: string, ownerUi
 
   const settings = await getEmailSettings(db, businessId);
   if (settings.paused) return settle("paused", "Not sent: Sophie's email actions are paused.");
-  if (settings.safetyReplyVersion !== SAFETY_TEMPLATE_VERSION) {
-    return settle("not_approved", "I didn't send the safety reply: approve it once under Settings → Sophie, and I'll send it straight away next time.");
+  if (!safetyReplyApproved(settings)) {
+    return settle("not_approved", "I didn't send the safety reply: write and approve one under Settings → Sophie → Safety reply, and I'll send it straight away next time.");
   }
   const flags = agentFlags(deps.env ?? process.env);
   if (!flags.enabled || flags.dryRun) return settle("dry_run", "Practice run: the safety reply wasn't sent.");

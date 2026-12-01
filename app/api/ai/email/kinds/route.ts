@@ -12,7 +12,7 @@ export const runtime = "nodejs";
 const bodySchema = z.object({
   name: z.string().max(80),
   description: z.string().max(400),
-  actions: z.array(z.unknown()).min(1).max(6),
+  actions: z.array(z.unknown()),
 }).strict();
 
 const json = (body: unknown, status = 200) => Response.json(body, {
