@@ -883,6 +883,31 @@ test("per-area modes: email on MCP tools while services and team stay on page to
   assert.ok(session.instructions.length <= 4000, `instructions are ${session.instructions.length} characters`);
 });
 
+test("every Sophie switch on (as on staging): no tool listed twice, instructions within the bridge limit", async (t) => {
+  // Visits, scheduled calls and the email assistant each bring confirm_owner_change/cancel_owner_change;
+  // the bridge refuses a session that lists a tool twice (tool_whitelist).
+  setEnv(t, {
+    ...ALL_FLAGS, AI_OWNER_VOICE_CUSTOMERS_ENABLED: "true", AI_OWNER_VOICE_VISITS_ENABLED: "true",
+    AI_OWNER_VOICE_SCHEDULED_CALLS_ENABLED: "true", AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED: "true",
+    AI_OWNER_VOICE_TOOL_MODE: undefined, AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE: undefined,
+  });
+  // Page tools with knowledge drafts on server tools (staging's setting: the on-page drafts wording
+  // would pass the 4,000-character limit), then server tools everywhere (as the mobile app gets).
+  for (const [mode, knowledgeMode] of [["browser", "mcp"], ["mcp", undefined]] as const) {
+    process.env.AI_OWNER_VOICE_TOOL_MODE = mode;
+    if (knowledgeMode) process.env.AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE = knowledgeMode;
+    else delete process.env.AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE;
+    const session = await startSession(t);
+    const names = session.tools.map(tool => tool.name);
+    for (const name of ["confirm_owner_change", "cancel_owner_change", "set_email_rule_level", "get_work_visits", "prepare_customer_scheduled_call"]) {
+      assert.ok(names.includes(name), `${mode}: ${name}`);
+    }
+    assert.deepEqual(names.filter((name, index) => names.indexOf(name) !== index), [], `${mode}: no tool listed twice`);
+    assert.ok(session.instructions.length <= 4000, `${mode}: instructions are ${session.instructions.length} characters`);
+    t.mock.restoreAll();
+  }
+});
+
 test("mode both: an area offers its page tools and its server tools together", async (t) => {
   const { ownerAreaModes, ownerAreaBrowser } = await import("../lib/ai/owner-call/owner-actions");
   const env = { AI_OWNER_VOICE_TOOL_MODE: "browser", AI_OWNER_VOICE_EMAIL_TOOL_MODE: "both" };

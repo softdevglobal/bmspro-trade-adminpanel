@@ -319,11 +319,12 @@ export function ownerVoiceToolList({
       }) : []),
       ...(visits ? ["get_work_visits", "get_services", "get_staff", JOB_CREATE_TOOL, INSPECTION_CREATE_TOOL, ...VISIT_PREPARE_TOOLS, CONFIRM_CHANGE_TOOL, CANCEL_CHANGE_TOOL].map(actionTool) : []),
       ...(scheduledCalls?["find_call_customers",OWNER_CALL_PREPARE_TOOL,CONFIRM_CHANGE_TOOL,CANCEL_CHANGE_TOOL].map(actionTool):[]),
-    ].filter((tool, index, tools) => tools.findIndex(other => other.name === tool.name) === index) : []), // MCP twins of the browser tools
+    ] : []), // MCP twins of the browser tools
     // Sophie's email assistant: server tools with no page twin, offered in both modes, with the yes/no pair.
     ...(emailAutomation ? [...EMAIL_AUTOMATION_TOOL_NAMES, CONFIRM_CHANGE_TOOL, CANCEL_CHANGE_TOOL].map(actionTool) : []),
     ...(email ? [actionTool(EMAIL_COUNTS_TOOL)] : []), // read only, both modes: counts need no page
-  ];
+    // Several areas bring the same yes/no pair; the voice bridge refuses a session that lists a tool twice.
+  ].filter((tool, index, tools) => tools.findIndex(other => other.name === tool.name) === index);
 }
 
 /** Added to Sophie's instructions when the knowledge tool is offered. */
