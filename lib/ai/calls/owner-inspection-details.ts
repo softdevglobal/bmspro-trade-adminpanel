@@ -1,5 +1,6 @@
 import "server-only";
 import { normalizeInvoiceCallbackNumber } from "./callback-number";
+import { aiMemberProfileAllowed, businessProfileAllowed } from "@/lib/auth/access-state";
 
 export function ownerInspectionCallAllowed(row: Record<string, unknown>, binding: {businessId:string;did:string}, number: string | null, now=Date.now()) {
   const phone=number && normalizeInvoiceCallbackNumber(number);
@@ -16,7 +17,10 @@ export async function authorizeOwnerNotificationRead(binding:{businessId:string;
   const row=(await adminDb.collection("ai_scheduled_callbacks").doc(attemptId).get()).data();
   if (!row || !ownerInspectionCallAllowed(row,binding,number)) return null;
   const business=(await adminDb.collection("businesses").doc(binding.businessId).get()).data();
-  if (!business || await validateDueOwnerNotification(row,business.ownerUid)) return null;
+  if (!business || !businessProfileAllowed(business) || typeof business.ownerUid !== "string" ||
+      await validateDueOwnerNotification(row,business.ownerUid)) return null;
+  const owner = (await adminDb.collection("users").doc(business.ownerUid).get()).data();
+  if (!aiMemberProfileAllowed({businessId:binding.businessId,role:"owner"},owner)) return null;
   return {row,business};
 }
 

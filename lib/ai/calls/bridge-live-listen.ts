@@ -1,4 +1,5 @@
 import "server-only";
+import { bridgeControlHeaders } from "../bridge-control";
 
 import { z } from "zod";
 import { lookupVoiceDidRoute } from "../data/did-mappings";
@@ -30,8 +31,9 @@ export async function joinBridgeCall(config: Config, businessId: string, id: str
   const call = calls.find(call => call.id === id);
   if (!call) return Response.json({ error: "This live call is no longer available." }, { status: 404 });
   if (!call.canJoin) return Response.json({ error: "Joining is unavailable or already requested for this bridge call." }, { status: 409 });
-  const response = await fetch(new URL("/live-listen/join?" + new URLSearchParams({ id }), config.origin), {
-    method: "POST", headers: { Authorization: "Bearer " + config.secret, "X-BMSPro-Trade-Business": businessId },
+  const url = new URL("/live-listen/join?" + new URLSearchParams({ id }), config.origin);
+  const response = await fetch(url, {
+    method: "POST", headers: bridgeControlHeaders(config.secret,businessId,url,"POST"),
     redirect: "error", cache: "no-store", signal: AbortSignal.timeout(15_000),
   });
   const result = await response.json().catch(() => null);
@@ -47,8 +49,9 @@ export async function joinBridgeCall(config: Config, businessId: string, id: str
 type Config = NonNullable<ReturnType<typeof bridgeLiveListenConfig>>;
 
 async function bridgeRequest(config: Config, businessId: string, path: string, signal: AbortSignal) {
-  return fetch(new URL(path, config.origin), {
-    headers: { Authorization: "Bearer " + config.secret, "X-BMSPro-Trade-Business": businessId },
+  const url = new URL(path, config.origin);
+  return fetch(url, {
+    headers: bridgeControlHeaders(config.secret,businessId,url),
     redirect: "error", cache: "no-store", signal,
   });
 }

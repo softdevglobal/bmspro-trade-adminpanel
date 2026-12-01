@@ -1,4 +1,5 @@
 import "server-only";
+import { bridgeControlHeaders } from "../bridge-control";
 
 export function callbackTransportCode(error:unknown):string {
   const failure=error as {code?:unknown;name?:unknown;cause?:{code?:unknown}};
@@ -11,7 +12,7 @@ async function recoverInvoiceCallback(url:URL,input:{id:string;did:string;busine
   const statusUrl=new URL(url);statusUrl.pathname="/sophie-callback/status";
   statusUrl.search=new URLSearchParams({id:input.id,did:input.did,businessId:input.businessId}).toString();
   try{
-    const response=await fetch(statusUrl,{method:"GET",redirect:"error",signal:AbortSignal.timeout(5000),headers:{Authorization:`Bearer ${secret}`}});
+    const response=await fetch(statusUrl,{method:"GET",redirect:"error",signal:AbortSignal.timeout(5000),headers:bridgeControlHeaders(secret,input.businessId,statusUrl)});
     if(!response.ok)return null;
     const result=await response.json();
     if(result?.id!==input.id||!["ANSWERED","NO_ANSWER","FAILED"].includes(result.status))return null;
@@ -33,11 +34,12 @@ export async function requestSophieCallback(input: {
   }
   url.pathname = input.quotationFollowUp ? "/sophie-quotation-call" : input.ownerNotification ? "/sophie-owner-notification" : input.ownerRequest ? "/sophie-owner-call" : input.customerName === undefined ? "/sophie-callback" : "/sophie-invoice-call";
   const isInvoice=url.pathname==="/sophie-invoice-call";
+  const body=JSON.stringify(input);
   try{
   const response=await fetch(url, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(isInvoice?45_000:55_000),
-    headers: { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" },
-    body: JSON.stringify(input),
+    headers: { ...bridgeControlHeaders(secret,input.businessId,url,"POST",body), "Content-Type": "application/json" },
+    body,
   });
   if(isInvoice&&response.status>=500)return await recoverInvoiceCallback(url,input,secret)??response;
   return response;

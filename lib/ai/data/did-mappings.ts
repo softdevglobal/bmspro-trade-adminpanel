@@ -3,6 +3,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/lib/firebase/admin";
 import { logAuditEvent } from "@/lib/audit/server";
 import { isTenantAccessAllowed } from "@/lib/onboarding/business-status";
+import { businessProfileAllowed } from "@/lib/auth/access-state";
 import { parseVoiceBusinesses, type VoiceBusiness } from "../config";
 import { assertMappingVersion, didMappingInput, didMappingDeleteInput, DidMappingError,
   type DidMappingRow, type StoredDidMapping, type DidBusinessOption } from "./did-mapping-types";
@@ -38,33 +39,21 @@ export async function lookupVoiceDidRoute(did: string): Promise<VoiceDidRoute> {
   if (!stored) return { state: "unmapped" };
   if (!stored.isActive) return { state: "disabled" };
   const business = (await adminDb.collection("businesses").doc(stored.businessId).get()).data();
-  if (!business || !isTenantAccessAllowed(business.status, business.isActive)) return { state: "disabled" };
+  if (!business || !businessProfileAllowed(business) || !isTenantAccessAllowed(business.status, business.isActive)) return { state: "disabled" };
   return { state: "active", binding: { did, businessId: stored.businessId }, business,
     forwardingExtension: stored.forwardingExtension ?? undefined, callback: stored.callback,
     autoCallbackSince: data?.autoCallbackSince?.toMillis?.(),
     recordingPeriodVersion: typeof data?.recordingPeriodVersion === "number" ? data.recordingPeriodVersion : undefined };
 }
 
-/**
- * During a call the bridge makes many back-to-back MCP requests, and each one
- * resolves the DID. A short per-process cache avoids two sequential Firestore
- * reads per request. Call-start discovery stays live (lookupVoiceDidRoute), saves
- * on this instance clear the cache at once, and elsewhere a change applies within
- * the TTL. Lookup failures are never cached.
- */
-const ROUTE_CACHE_TTL_MS = 10_000;
-const routeCache = new Map<string, { binding: VoiceBusiness | null; expiresAt: number }>();
-export function clearVoiceDidRouteCache(did?: string) {
-  if (did) routeCache.delete(did); else routeCache.clear();
+/** Authorization must see DID reassignment and tenant suspension on the next request. */
+export function clearVoiceDidRouteCache(_did?: string) {
+  // Compatibility for mapping mutation callers; authorization is no longer cached.
 }
 
 export async function resolveVoiceDidMapping(did: string): Promise<VoiceBusiness | null> {
-  const cached = routeCache.get(did);
-  if (cached && cached.expiresAt > Date.now()) return cached.binding;
   const route = await lookupVoiceDidRoute(did);
   const binding = route.state === "active" ? route.binding : null;
-  if (routeCache.size > 1000) routeCache.clear();
-  routeCache.set(did, { binding, expiresAt: Date.now() + ROUTE_CACHE_TTL_MS });
   return binding;
 }
 

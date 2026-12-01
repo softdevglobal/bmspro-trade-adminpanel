@@ -1,6 +1,7 @@
 import "server-only";
 
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
+import { assertAccountAccess } from "./access-state";
 
 /** Every tenant/customer API must use this verifier, including custom guards. */
 export async function verifyAccountIdToken(token: string) {
@@ -9,12 +10,7 @@ export async function verifyAccountIdToken(token: string) {
     adminDb.collection("users").doc(decoded.uid).get(),
     adminDb.collection("customers").doc(decoded.uid).get(),
   ]);
-  for (const profile of [user.data(), customer.data()]) {
-    if (profile?.activationRequired === true || profile?.mustChangePassword === true ||
-        profile?.emailVerificationRequired === true) {
-      throw new Error("Activate your account using the email link or reset your password to continue.");
-    }
-  }
-  if (decoded.role === "pending_owner") throw new Error("Email verification required.");
+  await assertAccountAccess({ role: decoded.role, businessId: decoded.businessId }, [user.data(), customer.data()], async businessId =>
+    (await adminDb.collection("businesses").doc(businessId).get()).data());
   return decoded;
 }
