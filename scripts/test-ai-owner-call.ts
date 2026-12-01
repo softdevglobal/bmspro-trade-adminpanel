@@ -23,8 +23,10 @@ const fixtures: Record<string, string> = {
       orderBy: (field, direction) => query([...filters, ["orderBy", field, direction]]),
       count: () => ({ get: async () => ({ data: () => ({ count: globalThis.__countQuery(filters) }) }) }),
     });
-    exports.adminDb = { collection: () => ({ ...query([]), doc: () => ({
-      get: async () => ({ data: () => ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true }) }),
+    exports.adminDb = { collection: collection => ({ ...query([]), doc: () => ({
+      get: async () => ({ data: () => collection === "users"
+        ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
+        : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true }) }),
     }) }) };
   `,
   "lib/onboarding/server": `
@@ -73,6 +75,24 @@ const BRIEFING_TOOLS = [
   "list_jobs_awaiting_scheduling", "get_staff_working_today",
 ];
 const secret = "trade-bridge-test-secret-0000000000000000";
+
+test("Sophie rejects suspended, removed, moved and demoted owners before session or tool execution",async(t)=>{
+  const state=globalThis as typeof globalThis & { __aiOwnerProfileOverride?: unknown };
+  t.after(()=>{delete state.__aiOwnerProfileOverride;});
+  const {requireSophieOwner}=await import("../lib/ai/owner-call/auth");
+  const {POST:session}=await import("../app/api/ai/owner-call/route");
+  const {POST:mcp}=await import("../app/api/ai/owner-call/mcp/route");
+  for(const patch of [null,{role:"staff",businessId:"business-a"},{role:"owner",businessId:"business-b"},
+    ...[{disabled:true},{suspended:true},{isActive:false},{status:"suspended"},{activationRequired:true}]
+      .map(value=>({role:"owner",businessId:"business-a",...value}))]) {
+    state.__aiOwnerProfileOverride=patch;
+    assert.equal((await requireSophieOwner(offer("owner"))).ok,false);
+    assert.equal((await session(offer("owner"))).status,403);
+    assert.equal((await mcp(mcpRequest("owner","get_daily_summary",{}))).status,403);
+  }
+  delete state.__aiOwnerProfileOverride;
+  assert.equal((await requireSophieOwner(offer("owner"))).ok,true);
+});
 
 /** Sets environment variables for one test and restores them afterwards. */
 function setEnv(t: TestContext, values: Record<string, string | undefined>) {

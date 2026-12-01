@@ -1,16 +1,13 @@
 import "server-only";
 import type { VoiceBusiness } from "../../config";
+import { businessProfileAllowed } from "@/lib/auth/access-state";
 
 /**
- * Every voice tool checks the business is still active before answering, and a
- * call makes many tool requests. A short per-process cache saves a Firestore read
- * (about 0.3 s) on most of them, the same way the DID lookup is cached. Only
- * active businesses are cached, so a deactivation applies within the TTL at most.
+ * Every MCP request checks current business state. Authorization must not reuse
+ * a cross-request cache after a tenant is suspended or disabled.
  */
-const BUSINESS_CACHE_TTL_MS = 10_000;
-const businessCache = new Map<string, { data: FirebaseFirestore.DocumentData; expiresAt: number }>();
-export function clearVoiceBusinessCache(businessId?: string) {
-  if (businessId) businessCache.delete(businessId); else businessCache.clear();
+export function clearVoiceBusinessCache(_businessId?: string) {
+  // Kept for existing invalidation callers; authorization is no longer cached.
 }
 
 export async function createTradeServiceTools(binding: VoiceBusiness) {
@@ -18,18 +15,12 @@ export async function createTradeServiceTools(binding: VoiceBusiness) {
     import("@/lib/firebase/admin"), import("@/lib/onboarding/business-status"),
   ]);
   // A fresh service instance is created per MCP request. Share its business
-  // read between tool registration and execution; across requests the short
-  // per-process cache above applies.
+  // read between tool registration and execution, never across requests.
   const loadBusiness = async () => {
-    const cached = businessCache.get(binding.businessId);
-    if (cached && cached.expiresAt > Date.now()) return cached.data;
     const data = (await adminDb.collection("businesses").doc(binding.businessId).get()).data();
-    if (!data || !isTenantAccessAllowed(data.status, data.isActive)) {
-      businessCache.delete(binding.businessId);
+    if (!data || !businessProfileAllowed(data) || !isTenantAccessAllowed(data.status, data.isActive)) {
       throw new Error("Business unavailable.");
     }
-    if (businessCache.size > 1000) businessCache.clear();
-    businessCache.set(binding.businessId, { data, expiresAt: Date.now() + BUSINESS_CACHE_TTL_MS });
     return data;
   };
   let snapshot: ReturnType<typeof loadBusiness> | undefined;

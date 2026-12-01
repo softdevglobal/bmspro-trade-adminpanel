@@ -2,6 +2,7 @@ import {ownerVisitsEnabled} from "@/lib/ai/owner-call/owner-visits";
 import {ownerScheduledCallsEnabled} from "@/lib/ai/owner-call/owner-scheduled-calls";
 import {OWNER_EMAIL_AUTOMATION_INSTRUCTIONS, ownerEmailAutomationEnabled} from "@/lib/ai/owner-call/owner-email-questions";
 import { createHash } from "node:crypto";
+import { bridgeControlHeaders } from "@/lib/ai/bridge-control";
 import { requireOwnerBriefing } from "@/lib/ai/owner-call/auth";
 import { OWNER_SERVICE_INSTRUCTIONS, openAddServiceSessionTools, ownerServiceEnabled } from "@/lib/ai/owner-call/owner-service";
 import { ownerTeamEnabled, ownerTeamSessionTools } from "@/lib/ai/owner-call/owner-team";
@@ -192,16 +193,18 @@ export async function POST(request: Request) {
       ],
     };
 
+    const bridgeBody = JSON.stringify({
+      businessId: auth.businessId,
+      sdp: offer, session, safetyIdentifier: createHash("sha256").update(`${auth.businessId}:${auth.uid}`).digest("hex"),
+      ...(deepgram ? { origin: pageOrigin(request) } : {}),
+    });
     const response = await fetch(bridge, {
       method: "POST",
       headers: {
-        Authorization: `Bearer ${secret}`,
+        ...bridgeControlHeaders(secret,auth.businessId,bridge,"POST",bridgeBody),
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({
-        sdp: offer, session, safetyIdentifier: createHash("sha256").update(auth.uid).digest("hex"),
-        ...(deepgram ? { origin: pageOrigin(request) } : {}),
-      }),
+      body: bridgeBody,
       redirect: "error",
       signal: AbortSignal.any([request.signal, AbortSignal.timeout(25_000)]),
     });

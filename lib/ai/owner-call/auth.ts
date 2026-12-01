@@ -3,6 +3,7 @@ import "server-only";
 import { adminDb } from "@/lib/firebase/admin";
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import { isTenantAccessAllowed } from "@/lib/onboarding/business-status";
+import { aiMemberProfileAllowed, businessProfileAllowed } from "@/lib/auth/access-state";
 
 export async function requireSophieOwner(request: Request) {
   const auth = await requireBusinessMember(request);
@@ -10,8 +11,13 @@ export async function requireSophieOwner(request: Request) {
   if (auth.role !== "owner") {
     return { ok: false as const, status: 403, error: "Business owner access required." };
   }
-  const business = (await adminDb.collection("businesses").doc(auth.businessId).get()).data();
-  if (business?.ownerUid !== auth.uid || business.isActive !== true ||
+  const [businessSnapshot, userSnapshot] = await Promise.all([
+    adminDb.collection("businesses").doc(auth.businessId).get(),
+    adminDb.collection("users").doc(auth.uid).get(),
+  ]);
+  const business = businessSnapshot.data();
+  if (!aiMemberProfileAllowed(auth, userSnapshot.data()) || !businessProfileAllowed(business) ||
+      business?.ownerUid !== auth.uid || business.isActive !== true ||
       !isTenantAccessAllowed(business.status, business.isActive)) {
     return { ok: false as const, status: 403, error: "Business owner access required." };
   }
