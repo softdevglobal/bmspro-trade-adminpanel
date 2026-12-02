@@ -488,9 +488,9 @@ export function YeastarSoftphone() {
                 aria-expanded={sophieOpen}
                 aria-controls={sophiePanel !== "closed" ? "sophie-voice-panel" : undefined}
                 title={sophiePanel === "minimized" ? `Restore ${assistantName}` : `Talk to ${assistantName}`}
-                className="relative block h-14 w-14 rounded-full border-2 border-surface shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                className="relative block h-14 w-14 rounded-full shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
-                <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full [&_svg]:!h-full [&_svg]:!w-full"><AgentVoiceAvatar voice={assistantVoice} /></span>
+                <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full [&_svg]:!h-full [&_svg]:!w-full"><AgentVoiceAvatar voice={assistantVoice} className="h-full w-full" /></span>
               </button>
               {sophiePanel !== "closed" ? (
                 <section
