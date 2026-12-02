@@ -171,7 +171,8 @@ export type MailboxCustomerContext = {
   quotes: { id: string; code: string; status: string; amountAud: number; date: number | null }[];
   invoices: { id: string; code: string; status: string; amountAud: number; date: number | null }[];
   jobs: { id: string; code: string; status: string; date: number | null }[];
-  inspections: { id: string; code: string; status: string; date: number | null }[];
+  /** `date` is when the request was made. `visitDate` (YYYY-MM-DD), `startTime` and `endTime` are the confirmed visit, when there is one. */
+  inspections: { id: string; code: string; status: string; date: number | null; visitDate?: string | null; startTime?: string | null; endTime?: string | null }[];
 };
 
 export type MailboxAction =

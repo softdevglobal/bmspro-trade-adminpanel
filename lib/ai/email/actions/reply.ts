@@ -2,7 +2,7 @@ import { Timestamp } from "firebase-admin/firestore";
 
 import { AgentHoldError } from "@/lib/ai/agent/types";
 
-import { autoReplyDailyCap, checkReplyGate, THREAD_WINDOW_MS } from "../reply-gate";
+import { autoReplyDailyCap, checkReplyGate, replyLimitsDisabled, THREAD_WINDOW_MS } from "../reply-gate";
 import { isOptedOut, localDate, readReplyThread, recordReplySent, repliesToday, threadChangedSince } from "../replies";
 import { senderKey } from "../senders";
 import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION, mapEmailSettings, safetyReplyApproved } from "../settings";
@@ -158,7 +158,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
   const variant = parseInt(String(context.triage.messageId ?? "").replace(/[^0-9a-f]/gi, "").slice(-6) || "0", 16) || 0;
   const style = mapStyle(settings.data()?.style);
   const rendered = renderReply(template, facts, style, variant);
-  if (!rendered.ok || !composable(template) || !deps.compose) return { rendered, thread, connectionId, threadId, ...extra };
+  if (!rendered.ok || !composable(template) || !deps.compose) return { rendered, template, thread, connectionId, threadId, ...extra };
 
   // AI-written (compose.ts): this business's knowledge and the conversation, from the approved message. Any
   // failure keeps the template's own words. The draft is kept on the email's row under a key of the approved
@@ -175,7 +175,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     followUp: followUpAssigned(context),
     noVisit: template === "quote_request_received",
   }).catch((error) => { console.error("[ai/email] compose failed", (error as Error)?.name); return null; });
-  return { rendered: composed ? renderReply(template, facts, style, variant, composed) : rendered, thread, connectionId, threadId, ...extra };
+  return { rendered: composed ? renderReply(template, facts, style, variant, composed) : rendered, template, thread, connectionId, threadId, ...extra };
 }
 
 /** A suburb written plainly, or null. */
@@ -365,6 +365,8 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
   }
   const prepared = await prepareReply(context, template, undefined, now);
   const { thread, connectionId, threadId, senderName, offered } = prepared;
+  // The wording actually used: a complaint can turn into "which visit do you mean?" (prepareReply).
+  const sentTemplate = prepared.template;
   // The owner's own wording, when they edited this reply on the card before tapping "Do this" (edited-reply.ts). It is
   // only ever the owner's own answer: never a rule's or Sophie's, and it still goes through every check below.
   const edited = context.authority === "owner" ? (context.decision?.editedReply as { template?: unknown; body?: unknown } | undefined) : undefined;
@@ -424,6 +426,7 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
     threadRepliesToday: (thread?.recentReplyAts ?? []).filter((at) => now - at < THREAD_WINDOW_MS).length,
     repliesToday: sentToday,
     dailyCap: autoReplyDailyCap(deps.env ?? process.env),
+    limitsDisabled: replyLimitsDisabled(deps.env ?? process.env),
     timeZone,
     text: rendered.body,
   });
@@ -461,5 +464,5 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
     await deps.db.collection(EMAIL_TRIAGE_COLLECTION).doc(context.triageId)
       .set({ offeredSlots: { slots: offered.slots, timeZone: offered.timeZone, sentAt: now, template: String(template) } }, { merge: true });
   }
-  return { status: "done", summary: `Replied with “${templateTitle(template)}” to ${address}.` };
+  return { status: "done", summary: `Replied with “${templateTitle(sentTemplate)}” to ${address}.` };
 }

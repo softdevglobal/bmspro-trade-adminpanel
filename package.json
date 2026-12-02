@@ -35,6 +35,7 @@
     "report:email-shadow": "tsx --env-file=.env.local --import ./scripts/stub-server-only.mjs scripts/report-email-shadow-accuracy.ts",
     "test:customer-form": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-customer-form.ts",
     "test:ai-owner-service": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-owner-service.ts",
+    "eval:ai-email-answers": "tsx --env-file=.env.local --import ./scripts/stub-server-only.mjs scripts/eval-ai-email-answers.ts",
     "eval:ai-knowledge": "tsx --env-file=.env.local --import ./scripts/stub-server-only.mjs scripts/eval-ai-knowledge.ts",
     "test:ai-import": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-import.ts",
     "test:ai-call-logs": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-call-logs.ts",

@@ -29,7 +29,18 @@ export const THREAD_DAILY_CAP = 5;
 export const THREAD_MIN_GAP_MS = 60_000;
 export const THREAD_WINDOW_MS = 24 * 60 * 60_000;
 
+/**
+ * `AI_EMAIL_REPLY_LIMITS_DISABLED=true`: for testing only. Turns off the volume limits (the per-conversation cap, the gap
+ * between replies, the daily cap and the email hours) so a test conversation isn't held or sent to the owner. Every
+ * safety check stays on: automatic senders, opt-outs, "send me a person", newer mail in the thread, unsafe text.
+ * Leave it unset in production.
+ */
+export const replyLimitsDisabled = (env: Readonly<Record<string, string | undefined>> = process.env): boolean =>
+  env.AI_EMAIL_REPLY_LIMITS_DISABLED?.trim() === "true";
+
 export type ReplyGateFacts = {
+  /** Skip the volume limits only (see replyLimitsDisabled). */
+  limitsDisabled?: boolean;
   now: number;
   authority: "owner" | "rule";
   /** AI_EMAIL_AUTO_REPLY_ENABLED: a rule may send replies (step 8 pilot). */
@@ -81,6 +92,7 @@ export function checkReplyGate(facts: ReplyGateFacts): ReplyGate {
   // A rule's reply, on its own.
   if (!facts.autoReplyAllowed) return { outcome: "ask", reason: "I'm not allowed to send replies by myself yet." };
   if (scan === "review") return { outcome: "ask", reason: "The reply mentions bank or payment details, so you should read it first." };
+  if (facts.limitsDisabled) return { outcome: "send" };
   if ((facts.threadRepliesToday ?? 0) >= THREAD_DAILY_CAP) {
     return { outcome: "ask", reason: `I've already replied ${THREAD_DAILY_CAP} times in this conversation today.` };
   }

@@ -9,6 +9,7 @@ import { defaultActions, parseActions } from "../lib/ai/email/action-list";
 import { canMove, caseIdFor, isClosed, listClosedCases, listOpenCases, moveCase, openComplaintCase, replyByLabel, replyByTime } from "../lib/ai/email/complaints/cases";
 import { buildFacts, durationLabel, lateness } from "../lib/ai/email/complaints/facts";
 import { findComplaintJob, type ComplaintJob } from "../lib/ai/email/complaints/find-job";
+import { buildCustomerContext } from "../lib/email-integration/mailbox/customer-context";
 import { checkComplaintVisit } from "../lib/ai/email/complaints/visit-check";
 import { offerThreshold } from "../lib/ai/email/rules";
 import { DEFAULT_STYLE } from "../lib/ai/email/style";
@@ -276,8 +277,9 @@ test("a rule never opens a case by itself", async () => {
 
 // ---- A complaint about a visit that, on record, hasn't happened yet ------------------------------------
 
-// Thursday 17 December 2026, 10 am in Melbourne: the inspection the customer is booked for.
-const INSPECTION = { id: "ins1", code: "INS-REQ 8IIYJZ1D0", status: "scheduled", date: Date.UTC(2026, 11, 16, 23) };
+// As the records really hold it: `date` is when the request was made (days ago); the visit is its scheduled slot,
+// Thursday 17 December 2026, 10 am to 11 am.
+const INSPECTION = { id: "ins1", code: "INS-REQ 8IIYJZ1D0", status: "scheduled", date: at(9, 0, 20), visitDate: "2026-12-17", startTime: "10:00", endTime: "11:00" };
 const records = (inspections = [INSPECTION]) => async () => ({ jobs: [], quotes: [], inspections });
 
 test("they say a visit was late, but the only visit on record is still to come: ask which one, open no case", async () => {
@@ -287,8 +289,10 @@ test("they say a visit was late, but the only visit on record is still to come: 
   assert.equal(s.table("ai_complaint_cases").size, 0, "no case until the visit is confirmed");
   assert.match(s.result("open_complaint_case")!.summary, /I didn't open a case yet.*INS-REQ 8IIYJZ1D0/);
   assert.equal(s.sent.length, 1);
+  // The owner's card must name what was really sent, not the template that was first suggested.
+  assert.match(s.result("reply")!.summary, /Which visit do you mean\?/);
   const body = s.sent[0].bodyText;
-  assert.ok(body.includes("INS-REQ 8IIYJZ1D0, booked for Thursday 17 December"), body);
+  assert.ok(body.includes("INS-REQ 8IIYJZ1D0, booked for Thursday 17 December, 10 am to 11 am"), body);
   assert.ok(/which|reference/i.test(body) && body.includes("the day it happened"), body);
   assert.ok(!/we were late|our fault|refund|discount|credit/i.test(body), "no fault or offers");
   assert.ok(!body.includes("we'll get back to you by"), "not the usual passed-on wording");
@@ -315,13 +319,29 @@ test("no visit on record at all, or an unverified sender: the usual case and ack
   assert.ok(!stranger.sent[0].bodyText.includes("INS-REQ"));
 });
 
+test("a real confirmed inspection record: the visit day comes from its scheduled slot, never from when it was made", () => {
+  // The shape the platform stores for "Visit confirmed": made on 2 Dec, visit on 17 Dec, 10 to 11 am.
+  const context = buildCustomerContext("sam@customer.example", undefined, {
+    quotes: [], invoices: [], jobs: [],
+    inspections: [{ id: "ins1", data: { requestCode: "INS-REQ 8IIYJZ1D0", status: "scheduled", createdAt: at(9, 0, 20), scheduledSlot: { date: "2026-12-17", timeRange: "morning" }, scheduledStartTime: "10:00", scheduledEndTime: "11:00" } }],
+  });
+  assert.deepEqual([context.inspections[0].visitDate, context.inspections[0].startTime, context.inspections[0].endTime], ["2026-12-17", "10:00", "11:00"]);
+  const check = checkComplaintVisit({ jobRef: null, jobs: [], inspections: context.inspections, now: NOW, timeZone: MEL });
+  assert.deepEqual(check, { outcome: "which_visit", upcoming: [{ code: "INS-REQ 8IIYJZ1D0", kind: "inspection", date: "2026-12-17", startTime: "10:00", endTime: "11:00" }] });
+});
+
 test("a cancelled or finished inspection is not offered as 'the visit'", () => {
   for (const status of ["cancelled", "completed", "declined"]) {
     const check = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, status }], now: NOW, timeZone: MEL });
     assert.equal(check.outcome, "proceed", status);
   }
-  const past = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, date: at(9, 0, 20) }], now: NOW, timeZone: MEL });
+  const past = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, visitDate: "2026-11-20" }], now: NOW, timeZone: MEL });
   assert.equal(past.outcome, "proceed", "an inspection that already happened is a real visit to complain about");
+  // The day the request was made says nothing about the visit: a confirmed visit with no day on record can't be called "still to come".
+  const noDay = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, visitDate: null, startTime: null, endTime: null }], now: NOW, timeZone: MEL });
+  assert.equal(noDay.outcome, "proceed");
+  const waiting = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, status: "pending", visitDate: null, startTime: null, endTime: null }], now: NOW, timeZone: MEL });
+  assert.equal(waiting.outcome, "which_visit", "a request still waiting for a time hasn't happened");
 });
 
 // ---- History and the daily summary (§10.4 step 5, §10.9 step 11) ----------------------------------

@@ -400,3 +400,16 @@ test("search activity summary: counts, timings, near misses and most used entrie
   assert.equal(odd.createdAt, 123);
   assert.deepEqual(odd.hits, [{ sourceTitle: "", keyword: false, distance: null }, { sourceTitle: "", keyword: false, distance: null }]);
 });
+
+test("a passage found by BOTH the exact words and the meaning ranks first; the rest by meaning, closest first", async () => {
+  const both = { ...passage("Rice cooker 1.8L price 38.33", 0.3), sourceId: "both" };
+  const keywordOnly = { ...passage("Rice cooker spare lid", 0), sourceId: "kw" };
+  const near = { ...passage("Kitchen appliances overview", 0.2), sourceId: "near" };
+  const far = { ...passage("Warranty terms", 0.5), sourceId: "far" };
+  const { hits } = await searchPassages({
+    embed: async () => [[1]],
+    nearest: async () => [far, both, near],
+    keywordCandidates: async () => ({ passages: [keywordOnly, { ...both, distance: 0 }], total: 2 }),
+  }, "b", "Do you sell rice cooker?");
+  assert.deepEqual(hits.map(hit => hit.sourceId), ["both", "kw", "near", "far"]);
+});

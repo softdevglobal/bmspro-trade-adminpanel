@@ -309,3 +309,30 @@ test("the next-step question may only ask: no figures, money, promises or bookin
   assert.equal(safeNextStep("Send us the model numbers."), null, "not a question");
   assert.equal(safeNextStep(""), null);
 });
+
+test("a customer who asked several things: each question gets its own search, and each one's best passage is kept", async () => {
+  const warranty: GroundedPassage = { sourceId: "s-warranty", title: "Warranty", text: "All installation work carries a 12 month workmanship warranty." };
+  const payment: GroundedPassage = { sourceId: "s-payment", title: "Payment", text: "Invoices are due within 14 days." };
+  const calls: string[] = [];
+  const { deps } = fakes();
+  deps.search = async (_businessId, question) => {
+    calls.push(question);
+    return /warranty/i.test(question) ? [warranty, PASSAGES[0], PASSAGES[1]] : [payment, PASSAGES[0], PASSAGES[1]];
+  };
+  let shown: { sourceId: string }[] = [];
+  const run = deps.runJob;
+  deps.runJob = async <T,>(job: WriterJob<T>) => {
+    if (job.name === "email_grounded_answer") shown = (job.data as { passages: { sourceId: string }[] }).passages;
+    return run(job);
+  };
+  await generateGroundedDraft(deps, { ...ask, questions: ["Do you give a warranty on installs?", "How long do I have to pay the invoice? Call 0412 345 678"] });
+  assert.equal(calls.length, 2, "one search per question");
+  assert.ok(!/0412/.test(calls.join(" ")), "contact details are removed from each question");
+  assert.ok(shown.some(passage => passage.sourceId === "s-warranty") && shown.some(passage => passage.sourceId === "s-payment"), "both questions' best passages reach the writer");
+  assert.ok(shown.length <= 6 && new Set(shown.map(passage => passage.sourceId)).size === shown.length, "no repeats, within the limit");
+
+  // One question, or none listed: a single search, as before.
+  const single = fakes();
+  await generateGroundedDraft(single.deps, { ...ask, questions: ["Do you install video intercoms?"] });
+  assert.equal(single.calls.search.length, 1);
+});

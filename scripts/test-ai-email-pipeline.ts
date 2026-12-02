@@ -417,7 +417,7 @@ function enquiry(draft: GroundedDraft | "throw", extra: Parameters<typeof pipeli
 test("T71: an enquiry gets a draft on its row, and the card suggests sending that answer", async () => {
   const p = enquiry(READY);
   assert.equal(await p.run(), "sorted:customer_enquiry");
-  assert.deepEqual(p.asked, [{ businessId: "business-a", subject: "Downlights", text: "Do you install video intercoms?" }]);
+  assert.deepEqual(p.asked, [{ businessId: "business-a", subject: "Downlights", text: "Do you install video intercoms?", questions: [] }]);
   const row = p.row();
   assert.deepEqual(row.groundedDraft, { ...READY, at: NOW });
   assert.deepEqual(row.kindActions, [{ kind: "save_customer" }, { kind: "reply", template: "grounded_answer" }, { kind: "notify_owner", urgency: "routine" }]);
