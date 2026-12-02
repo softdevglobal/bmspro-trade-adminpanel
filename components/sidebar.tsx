@@ -237,6 +237,12 @@ const NAV_ITEMS: NavItem[] = [
     superAdmin: true,
   },
   {
+    href: "/dashboard/sales",
+    label: "Sales",
+    icon: "handshake",
+    superAdmin: true,
+  },
+  {
     href: "/dashboard/did-mappings",
     label: "DID mappings",
     icon: "phone_forwarded",

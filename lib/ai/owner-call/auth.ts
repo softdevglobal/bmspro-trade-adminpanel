@@ -4,6 +4,7 @@ import { adminDb } from "@/lib/firebase/admin";
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import { isTenantAccessAllowed } from "@/lib/onboarding/business-status";
 import { aiMemberProfileAllowed, businessProfileAllowed } from "@/lib/auth/access-state";
+import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 
 export async function requireSophieOwner(request: Request) {
   const auth = await requireBusinessMember(request);
@@ -25,6 +26,8 @@ export async function requireSophieOwner(request: Request) {
     ...auth,
     timezone: typeof business.timezone === "string" ? business.timezone : null,
     sophieTalkEnabled: business.sophieTalkEnabled === true,
+    agentName: agentName(business.sophieAgentName),
+    agentVoice: agentVoice(business.sophieAgentVoice),
     sophieLiveListenEnabled: business.sophieLiveListenEnabled === true,
   };
 }

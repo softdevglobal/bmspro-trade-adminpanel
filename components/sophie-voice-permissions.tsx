@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile, useBusinessProfileActions } from "@/lib/business/use-business-profile";
 import { OwnerCallNotifications } from "@/components/owner-call-notifications";
+import { AGENT_VOICES, agentName, agentVoiceMedia } from "@/lib/ai/agent-identity";
+import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
 
 type Permission = "sophieTalkEnabled" | "sophieLiveListenEnabled" | "sophieMissedCallbacksEnabled" | "sophieInvoiceCallsEnabled";
 const options: { key: Permission; label: string; description: string }[] = [
@@ -21,12 +23,29 @@ export function SophieVoicePermissions() {
   const [error, setError] = useState("");
   const [hours, setHours] = useState({ start: "09:00", end: "17:00", weekdaysOnly: true });
   const [hoursSaved, setHoursSaved] = useState(false);
+  const [agentNameInput, setAgentNameInput] = useState("Sophie");
+  const [agentVoiceInput, setAgentVoiceInput] = useState("aura-2-asteria-en");
+  const [identitySaved, setIdentitySaved] = useState(false);
+  const [playingVoice, setPlayingVoice] = useState<string | null>(null);
+  const [sampleError, setSampleError] = useState("");
+  const sampleAudio = useRef<HTMLAudioElement | null>(null);
+  const playSequence = useRef(0);
 
   useEffect(() => {
     let active = true;
     queueMicrotask(() => { if (active && profile?.sophieCallingHours) setHours(profile.sophieCallingHours); });
     return () => { active = false; };
   }, [profile?.sophieCallingHours]);
+
+  useEffect(() => {
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setAgentNameInput(profile?.sophieAgentName ?? "Sophie");
+      setAgentVoiceInput(profile?.sophieAgentVoice ?? "aura-2-asteria-en");
+    });
+    return () => { active = false; };
+  }, [profile?.sophieAgentName, profile?.sophieAgentVoice]);
 
   async function save(patch: Record<string, unknown>) {
     if (!user || !profile || saving) return;
@@ -42,33 +61,98 @@ export function SophieVoicePermissions() {
       if (!response.ok) throw new Error(result.error ?? "Could not save Sophie permissions.");
       actions?.mergeBusinessProfile({
         ...(typeof result.sophieTalkEnabled === "boolean" && { sophieTalkEnabled: result.sophieTalkEnabled }),
+        ...(typeof result.sophieAgentName === "string" && { sophieAgentName: result.sophieAgentName }),
+        ...(typeof result.sophieAgentVoice === "string" && { sophieAgentVoice: result.sophieAgentVoice }),
         ...(typeof result.sophieLiveListenEnabled === "boolean" && { sophieLiveListenEnabled: result.sophieLiveListenEnabled }),
         ...(typeof result.sophieMissedCallbacksEnabled === "boolean" && { sophieMissedCallbacksEnabled: result.sophieMissedCallbacksEnabled }),
         ...(typeof result.sophieInvoiceCallsEnabled === "boolean" && { sophieInvoiceCallsEnabled: result.sophieInvoiceCallsEnabled }),
         ...(result.sophieCallingHours && { sophieCallingHours: result.sophieCallingHours }),
       });
       setHoursSaved("sophieCallingHours" in result);
+      setIdentitySaved("sophieAgentName" in result || "sophieAgentVoice" in result);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not save Sophie permissions.");
     } finally { setSaving(false); }
+  }
+
+  async function playSample(voice: (typeof AGENT_VOICES)[number]) {
+    const audio = sampleAudio.current;
+    if (!audio) return;
+    const sequence = ++playSequence.current;
+    if (playingVoice === voice.id) {
+      audio.pause();
+      setPlayingVoice(null);
+      return;
+    }
+    audio.pause();
+    audio.src = agentVoiceMedia(voice).sample;
+    setSampleError("");
+    setPlayingVoice(voice.id);
+    try {
+      await audio.play();
+    } catch {
+      if (sequence === playSequence.current) {
+        setPlayingVoice(null);
+        setSampleError("Could not play this voice sample. Please try again.");
+      }
+    }
   }
 
   return (
     <div className="space-y-3">
       <h4 className="font-display text-sm font-semibold text-on-surface">Voice permissions</h4>
       <OwnerCallNotifications />
+      <div className="space-y-3 rounded-xl border border-outline-variant px-3 py-3">
+        <div className="text-sm font-semibold text-on-surface">Agent name and voice</div>
+        <p className="text-xs text-on-surface-variant">The agent uses this name and voice on new calls and voice sessions. Play a sample before choosing.</p>
+        <label className="grid gap-1 text-xs text-on-surface-variant">Name
+          <input value={agentNameInput} maxLength={24} onChange={event => { setAgentNameInput(event.target.value); setIdentitySaved(false); }}
+            className="rounded-lg border border-outline-variant bg-surface px-3 py-2 text-sm text-on-surface" />
+        </label>
+        <div role="group" aria-label="Agent voice" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+          {AGENT_VOICES.map(voice => (
+            <div key={voice.id} className={`flex items-center gap-2 rounded-xl border p-2 ${agentVoiceInput === voice.id ? "border-primary bg-primary/5" : "border-outline-variant bg-surface"}`}>
+              <AgentVoiceAvatar voice={voice} />
+              <button type="button" aria-pressed={agentVoiceInput === voice.id}
+                aria-label={`Select ${voice.label}, ${voice.style} voice`}
+                onClick={() => { setAgentVoiceInput(voice.id); setIdentitySaved(false); }}
+                className="min-w-0 flex-1 text-left">
+                <span className="block truncate text-sm font-semibold text-on-surface">{voice.label}</span>
+                <span className="block text-xs text-on-surface-variant">{voice.style}</span>
+              </button>
+              <button type="button" aria-label={`${playingVoice === voice.id ? "Stop" : "Play"} ${voice.label} sample`}
+                onClick={() => void playSample(voice)}
+                className="shrink-0 rounded-lg border border-outline-variant px-2 py-1 text-xs font-semibold text-primary">
+                {playingVoice === voice.id ? "Stop" : "Play"}
+              </button>
+            </div>
+          ))}
+        </div>
+        <audio ref={sampleAudio} preload="none" onEnded={() => setPlayingVoice(null)}
+          onError={() => { setPlayingVoice(null); setSampleError("Could not play this voice sample. Please try again."); }} />
+        {sampleError && <p role="alert" className="text-xs text-error">{sampleError}</p>}
+        <p className="text-xs text-on-surface-variant">Samples are provided by Deepgram. Call quality may sound different over a phone line.</p>
+        <button type="button" disabled={!profile || saving || !/^[A-Za-z][A-Za-z -]{1,23}$/.test(agentNameInput.trim())}
+          onClick={() => void save({ sophieAgentName: agentNameInput.trim(), sophieAgentVoice: agentVoiceInput })}
+          className="rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary disabled:opacity-50">Save agent identity</button>
+        {identitySaved && <p role="status" className="text-xs text-primary">Agent name and voice saved.</p>}
+      </div>
       <div className="space-y-3">
-        {options.map(({ key, label, description }) => (
+        {options.map(({ key, label, description }) => {
+          const displayLabel = key === "sophieTalkEnabled" ? `Talk to ${agentName(profile?.sophieAgentName)}` : label;
+          const displayDescription = key === "sophieTalkEnabled" ? `Use ${agentName(profile?.sophieAgentName)}’s voice assistant from the dashboard.` : description;
+          return (
           <label key={key} className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
             <span>
-              <span className="block text-sm font-semibold text-on-surface">{label}</span>
-              <span className="block text-xs text-on-surface-variant">{description}</span>
+              <span className="block text-sm font-semibold text-on-surface">{displayLabel}</span>
+              <span className="block text-xs text-on-surface-variant">{displayDescription}</span>
             </span>
-            <input type="checkbox" role="switch" aria-label={label} checked={profile?.[key] === true}
+            <input type="checkbox" role="switch" aria-label={displayLabel} checked={profile?.[key] === true}
               disabled={!profile || saving} onChange={event => void save({ [key]: event.target.checked })}
               className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
           </label>
-        ))}
+          );
+        })}
         <div className="space-y-3 rounded-xl border border-outline-variant px-3 py-3">
           <div>
             <span className="block text-sm font-semibold text-on-surface">Outbound calling hours</span>

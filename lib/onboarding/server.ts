@@ -4,6 +4,7 @@ import { getStorageBucketName } from "@/lib/firebase/admin";
 import { trustedStorageObject } from "@/lib/security/file-types";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import "server-only";
+import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { inaccessibleInitialPassword, issueActivationLink } from "@/lib/auth/activation";
 import { parseSlotCapacityFromBusiness } from "@/lib/calendar/slot-capacity";
 import {
@@ -394,6 +395,8 @@ export type BusinessProfile = {
   /** Owner permission for Sophie to book, reschedule and cancel jobs by voice. */
   sophieJobAuthority: boolean;
   sophieTalkEnabled: boolean;
+  sophieAgentName: string;
+  sophieAgentVoice: string;
   sophieLiveListenEnabled: boolean;
   /** Owner permission for automatic missed-call callbacks. */
   sophieMissedCallbacksEnabled: boolean;
@@ -495,6 +498,8 @@ export async function getBusinessProfile(
       parseSlotCapacityFromBusiness(data).maxInspectionsPerHour,
     sophieBookingAuthority: data.sophieBookingAuthority === true,
     sophieTalkEnabled: data.sophieTalkEnabled === true,
+    sophieAgentName: agentName(data.sophieAgentName),
+    sophieAgentVoice: agentVoice(data.sophieAgentVoice),
     sophieLiveListenEnabled: data.sophieLiveListenEnabled === true,
     sophieMissedCallbacksEnabled: data.sophieMissedCallbacksEnabled === true,
     sophieInvoiceCallsEnabled: data.sophieInvoiceCallsEnabled === true,

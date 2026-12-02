@@ -20,6 +20,8 @@ export type BusinessProfileLite = {
   bookingPath: string | null;
   timezone: string;
   sophieTalkEnabled?: boolean;
+  sophieAgentName?: string;
+  sophieAgentVoice?: string;
   sophieLiveListenEnabled?: boolean;
   sophieMissedCallbacksEnabled?: boolean;
   sophieInvoiceCallsEnabled?: boolean;
@@ -102,6 +104,8 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
           bookingPath?: string | null;
           timezone?: string | null;
           sophieTalkEnabled?: boolean;
+          sophieAgentName?: string;
+          sophieAgentVoice?: string;
           sophieLiveListenEnabled?: boolean;
           sophieMissedCallbacksEnabled?: boolean;
           sophieInvoiceCallsEnabled?: boolean;
@@ -119,6 +123,8 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
         logoUrl: body.profile.logoUrl,
         bookingSlug: slug,
         sophieTalkEnabled: body.profile.sophieTalkEnabled === true,
+        sophieAgentName: body.profile.sophieAgentName ?? "Sophie",
+        sophieAgentVoice: body.profile.sophieAgentVoice ?? "aura-2-asteria-en",
         sophieLiveListenEnabled: body.profile.sophieLiveListenEnabled === true,
         sophieMissedCallbacksEnabled: body.profile.sophieMissedCallbacksEnabled === true,
         sophieInvoiceCallsEnabled: body.profile.sophieInvoiceCallsEnabled === true,
@@ -174,6 +180,8 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
           bookingPath: current?.bookingPath ?? null,
           timezone: current?.timezone ?? PLATFORM_TIME_ZONE,
           sophieTalkEnabled: current?.sophieTalkEnabled === true,
+          sophieAgentName: current?.sophieAgentName ?? "Sophie",
+          sophieAgentVoice: current?.sophieAgentVoice ?? "aura-2-asteria-en",
           sophieLiveListenEnabled: current?.sophieLiveListenEnabled === true,
           sophieMissedCallbacksEnabled: current?.sophieMissedCallbacksEnabled === true,
           sophieInvoiceCallsEnabled: current?.sophieInvoiceCallsEnabled === true,
