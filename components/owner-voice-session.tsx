@@ -347,7 +347,7 @@ export function OwnerVoiceSession() {
           requestResponse();
         }
         else send({ type: "response.create", response: { tool_choice: "none",
-          instructions: "Say only: Hey, it’s Sophie. What can I help you with today? Then wait for the owner." } });
+          instructions: `Say only: Hey, it’s ${assistantName}. What can I help you with today? Then wait for the owner.` } });
       };
       channel.onclose = () => fail("The Sophie connection ended. Start a new session to continue.");
       channel.onmessage = async ({ data }: { data: unknown }) => {

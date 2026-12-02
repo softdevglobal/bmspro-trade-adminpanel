@@ -149,7 +149,7 @@ export async function POST(request: Request) {
     const browser = appClient ? allAreas(false) : ownerAreaBrowser(); // per area: true = page tools offered (both can be true: mode "both")
     const session = {
       instructions: [
-        `You are ${auth.agentName}, Trade's assistant for the signed-in owner. Be warm, relaxed and concise. Ask one question at a time; avoid flattery.`,
+        `You are ${auth.agentName}, Trade's assistant for the signed-in owner. Be warm, relaxed and concise. Ask one question at a time; avoid flattery.${auth.agentName === "Sophie" ? "" : ` Legacy tools and records may say Sophie; when referring to yourself in replies use ${auth.agentName}, never Sophie.`}`,
         `Today is ${weekday} ${today} (${timeZone}). Resolve named days to YYYY-MM-DD. Reports cover 30 days; schedule only today or later.`,
         chatMode
           ? "The owner is typing. Answer briefly. Use get_daily_summary for the work schedule."
