@@ -548,6 +548,13 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     const swapped = base.map((action): EmailAction => action.kind === "reply" && action.template === "enquiry_received" ? { kind: "reply", template: "grounded_answer" } : action);
     if (swapped.some((action, index) => action !== base[index])) suggestedActions = swapped;
   }
+  // "What times do you have next week?" and no knowledge answer: the suggested reply lists the calendar's free
+  // times (reply.ts falls back to "tell us more" when none are free). Never when knowledge already answered.
+  if (result?.kind === "customer_enquiry" && result.asksAvailability && grounded?.status !== "ready" && !timeChoice) {
+    const base = suggestedActions ?? kindActions ?? defaultActions(result.kind, { friendlyType: result.friendlyType, customerIntent: result.customerIntent, complaintType: result.complaintType });
+    const swapped = base.map((action): EmailAction => action.kind === "reply" && action.template === "enquiry_received" ? { kind: "reply", template: "availability_answer" } : action);
+    if (swapped.some((action, index) => action !== base[index])) suggestedActions = swapped;
+  }
   // The owner let Sophie answer these herself (§8.4): the decision and its event first, like a rule's, so a
   // run that dies before the row is written redoes both safely. Never in practice mode or while paused.
   // The send is checked again when it runs, and anything the reply gate refuses goes back to a card.
