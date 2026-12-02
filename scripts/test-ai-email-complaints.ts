@@ -6,9 +6,10 @@ import { Timestamp } from "firebase-admin/firestore";
 import { runDecisionActions } from "../lib/ai/email/actions";
 import type { ActionDeps, ReplySend } from "../lib/ai/email/actions/context";
 import { defaultActions, parseActions } from "../lib/ai/email/action-list";
-import { canMove, caseIdFor, isClosed, listOpenCases, moveCase, openComplaintCase, replyByLabel, replyByTime } from "../lib/ai/email/complaints/cases";
+import { canMove, caseIdFor, isClosed, listClosedCases, listOpenCases, moveCase, openComplaintCase, replyByLabel, replyByTime } from "../lib/ai/email/complaints/cases";
 import { buildFacts, durationLabel, lateness } from "../lib/ai/email/complaints/facts";
 import { findComplaintJob, type ComplaintJob } from "../lib/ai/email/complaints/find-job";
+import { checkComplaintVisit } from "../lib/ai/email/complaints/visit-check";
 import { offerThreshold } from "../lib/ai/email/rules";
 import { DEFAULT_STYLE } from "../lib/ai/email/style";
 import { renderReply } from "../lib/ai/email/templates";
@@ -119,6 +120,20 @@ test("the same email always gives the same case; it's listed for the owner, then
   assert.equal((await listOpenCases(db, BIZ)).length, 0);
   const reopen = await moveCase(db, { businessId: BIZ, caseId: first.id, to: "waiting_owner", event: "x", by: "owner-a" }, NOW);
   assert.deepEqual(reopen.ok ? null : reopen.status, 409);
+});
+
+test("a resolved or closed case moves to the Complaints tab list, newest first, and only for its own business", async () => {
+  const { db } = fakeFirestore();
+  const a = await openComplaintCase(db, newCase({ triageId: "a".repeat(40) }), NOW);
+  const b = await openComplaintCase(db, newCase({ triageId: "b".repeat(40), type: "quality" as const }), NOW);
+  await openComplaintCase(db, newCase({ triageId: "c".repeat(40), businessId: "business-b" }), NOW);
+  assert.equal((await listClosedCases(db, BIZ)).length, 0, "nothing finished yet");
+  await moveCase(db, { businessId: BIZ, caseId: a.id, to: "resolved", event: "The owner marked it resolved.", by: "owner-a" }, NOW + 1000);
+  await moveCase(db, { businessId: BIZ, caseId: b.id, to: "closed_by_owner", event: "The owner closed it.", by: "owner-a" }, NOW + 2000);
+  const closed = await listClosedCases(db, BIZ);
+  assert.deepEqual(closed.map((item) => [item.id, item.status]), [[b.id, "closed_by_owner"], [a.id, "resolved"]]);
+  assert.equal((await listOpenCases(db, BIZ)).length, 0, "no longer on the Sophie tab");
+  assert.equal((await listClosedCases(db, "business-b")).length, 0, "another business's open case is not finished");
 });
 
 // ---- The acknowledgement (§10.4 step 3) ------------------------------------------------------
@@ -257,6 +272,56 @@ test("a rule never opens a case by itself", async () => {
   s.table("ai_email_triage").set(ID, { ...s.table("ai_email_triage").get(ID)!, status: "auto_done", decisionId: ID });
   assert.match(await s.run(), /^returned:/);
   assert.equal(s.table("ai_complaint_cases").size, 0);
+});
+
+// ---- A complaint about a visit that, on record, hasn't happened yet ------------------------------------
+
+// Thursday 17 December 2026, 10 am in Melbourne: the inspection the customer is booked for.
+const INSPECTION = { id: "ins1", code: "INS-REQ 8IIYJZ1D0", status: "scheduled", date: Date.UTC(2026, 11, 16, 23) };
+const records = (inspections = [INSPECTION]) => async () => ({ jobs: [], quotes: [], inspections });
+
+test("they say a visit was late, but the only visit on record is still to come: ask which one, open no case", async () => {
+  const s = setup({ jobs: [] });
+  s.deps.customerRecords = records();
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.table("ai_complaint_cases").size, 0, "no case until the visit is confirmed");
+  assert.match(s.result("open_complaint_case")!.summary, /I didn't open a case yet.*INS-REQ 8IIYJZ1D0/);
+  assert.equal(s.sent.length, 1);
+  const body = s.sent[0].bodyText;
+  assert.ok(body.includes("INS-REQ 8IIYJZ1D0, booked for Thursday 17 December"), body);
+  assert.ok(/which|reference/i.test(body) && body.includes("the day it happened"), body);
+  assert.ok(!/we were late|our fault|refund|discount|credit/i.test(body), "no fault or offers");
+  assert.ok(!body.includes("we'll get back to you by"), "not the usual passed-on wording");
+});
+
+test("once they name a visit that did happen, the case opens as usual", async () => {
+  const s = setup({ jobs: [job()], result: { jobRef: "BK 4K7H2M9P" } });
+  s.deps.customerRecords = records();
+  await s.run();
+  assert.deepEqual([s.table("ai_complaint_cases").size, s.theCase().jobId], [1, "j1"]);
+  assert.ok(s.sent[0].bodyText.includes("I've passed it to Dan"), s.sent[0].bodyText);
+});
+
+test("no visit on record at all, or an unverified sender: the usual case and acknowledgement", async () => {
+  const none = setup({ jobs: [] });
+  none.deps.customerRecords = records([]);
+  await none.run();
+  assert.deepEqual([none.table("ai_complaint_cases").size, none.theCase().jobNote], [1, "I couldn't find a visit in the last 30 days to link."]);
+
+  const stranger = setup({ jobs: [], triage: { identity: "none" } });
+  stranger.deps.customerRecords = records();
+  await stranger.run();
+  assert.equal(stranger.table("ai_complaint_cases").size, 1, "never reveal booking details to a sender who isn't verified");
+  assert.ok(!stranger.sent[0].bodyText.includes("INS-REQ"));
+});
+
+test("a cancelled or finished inspection is not offered as 'the visit'", () => {
+  for (const status of ["cancelled", "completed", "declined"]) {
+    const check = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, status }], now: NOW, timeZone: MEL });
+    assert.equal(check.outcome, "proceed", status);
+  }
+  const past = checkComplaintVisit({ jobRef: null, jobs: [], inspections: [{ ...INSPECTION, date: at(9, 0, 20) }], now: NOW, timeZone: MEL });
+  assert.equal(past.outcome, "proceed", "an inspection that already happened is a real visit to complain about");
 });
 
 // ---- History and the daily summary (§10.4 step 5, §10.9 step 11) ----------------------------------

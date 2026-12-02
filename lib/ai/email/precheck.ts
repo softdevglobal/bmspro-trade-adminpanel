@@ -77,6 +77,13 @@ const OUT_OF_OFFICE = /^\s*(out of (the )?office|automatic reply|auto[- ]?reply|
 const NOREPLY_LOCAL = /(^|[-_.+])(no-?reply|do-?not-?reply|donotreply)([-_.+]|$)/i;
 const BOUNCE_LOCAL = /^(mailer-daemon|postmaster)$/i;
 
+/**
+ * The email says in its own words that a machine sent it and nobody reads replies ("This is an automated system-generated
+ * email. Please do not reply"). Banks and others often send this from an ordinary address with no machine headers.
+ */
+const SELF_DECLARED_AUTOMATIC = /(\bautomated,? (system[- ]generated )?(email|message)\b|\bsystem[- ]generated (email|message)\b|\bplease do not reply (to )?(this|the) (email|message|address|mailbox)\b|\bdo not reply to this (email|message|address|mailbox)\b|\bthis (mailbox|inbox|address) is not monitored\b|\bunmonitored (mailbox|inbox|address)\b)/i;
+export const saysItIsAutomatic = (text: string): boolean => SELF_DECLARED_AUTOMATIC.test(text.replace(/[’]/g, "'").replace(/\s+/g, " "));
+
 /** Every machine signal in the email, whatever the outcome turns out to be. */
 export function machineSignals(input: { from: string; subject: string; headers: TriageHeaders | null }): PrecheckSignal[] {
   const signals = new Set<PrecheckSignal>();

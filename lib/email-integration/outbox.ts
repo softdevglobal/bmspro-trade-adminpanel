@@ -470,6 +470,8 @@ export async function enqueueMailboxMessage(input: {
   thread: SendThread | null;
   /** What the message replies to or forwards, for the history label. */
   intent: "new" | "reply" | "forward";
+  /** The sender name to show instead of the connected account's own display name (Sophie's replies: the trading name). */
+  fromName?: string | null;
   /**
    * Sophie's reply (docs/sophie-email-learning-and-auto-reply.md step 8): marked as her own mail, so
    * it is never learnt from as the owner's, and, when sent without asking, as an automatic reply.
@@ -565,7 +567,7 @@ export async function enqueueMailboxMessage(input: {
   const actor = await readActor(input.actorId);
   const snapshot: EmailPayloadSnapshot = {
     from: input.connection.address,
-    fromName: input.connection.displayName,
+    fromName: (typeof input.fromName === "string" && input.fromName.trim() ? input.fromName.trim().slice(0, 80) : null) ?? input.connection.displayName,
     to: to.value,
     cc: cc.value,
     bcc: bcc.value,

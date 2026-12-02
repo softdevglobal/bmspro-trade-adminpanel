@@ -150,6 +150,10 @@ export function emailActionDeps(db: Firestore): ActionDeps {
     },
     retireExample: (businessId, id) => memory.retire(businessId, id),
 
+    async serviceAreas(businessId) {
+      const business = (await db.collection("businesses").doc(businessId).get()).data();
+      return Array.isArray(business?.serviceAreas) ? business.serviceAreas.filter((area: unknown): area is string => typeof area === "string") : [];
+    },
     async businessProfile(businessId) {
       const business = (await db.collection("businesses").doc(businessId).get()).data() ?? {};
       const ownerUid = typeof business.ownerUid === "string" ? business.ownerUid : await resolveBusinessOwnerUid(businessId);
@@ -326,6 +330,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
             bcc: [],
             subject: input.subject,
             bodyText: input.bodyText,
+            fromName: input.fromName ?? null,
             attachments: [],
             thread: {
               providerThreadId: input.replyTo.threadId,

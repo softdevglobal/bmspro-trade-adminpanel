@@ -8,14 +8,20 @@ import { senderKey } from "../senders";
 import { emailAutoReplyEnabled, emailOfferTimesInReply, EMAIL_SETTINGS_COLLECTION, mapEmailSettings, safetyReplyApproved } from "../settings";
 import { suggestFreeSessions, type FreeSession } from "../free-sessions";
 import { mapStyle } from "../style";
+import { guardRequest, longDate } from "../request-guard";
+import { serviceAreaFrom } from "../service-area";
+import { effectiveIdentity, mapIdentity } from "../appearance";
 import { hoursAnswer, type HoursAsk } from "../hours";
 import { replyByLabel, replyByTime } from "../complaints/cases";
 import { statusFact } from "../status";
 import { theOpenBooking } from "./reschedule";
+import { complaintVisitCheck } from "./complaint";
+import { upcomingVisitSentence } from "../complaints/visit-check";
 import { loadApprovedTemplate, parseCustomTemplateRef } from "../reply-learning";
-import { composable, isCustomTemplate, renderReply, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
+import { composable, isCustomTemplate, renderReply, replySubject, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
 import { composeKey, composeReply, type ConversationTurn } from "../compose";
-import { needsSentence, type DetailNeed } from "../conversation";
+import { needsSentence, threadDetails, type DetailNeed } from "../conversation";
+import type { EmailTriageResult, ExtractedDetails } from "../types";
 import { timeChoiceOf } from "./time-choice";
 // customers.ts imports this file too: only used inside functions, so the cycle is safe.
 import { emailRequestId } from "./customers";
@@ -62,7 +68,7 @@ export function quotedSite(triage: { result?: unknown }): string | null {
 }
 
 /** The facts and the rendered reply for one email, as the card preview and the action see them. */
-export async function prepareReply(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message" | "decision"> & { triageId?: string }, template: TemplateId | CustomTemplateRef, details?: ConfirmedDetails | null, now = Date.now()) {
+export async function prepareReply(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message" | "decision"> & { triageId?: string }, requested: TemplateId | CustomTemplateRef, details?: ConfirmedDetails | null, now = Date.now()) {
   const { deps, businessId, triage, message } = context;
   const connectionId = String(message?.connectionId ?? triage.connectionId ?? "");
   const threadId = String(message?.threadId ?? triage.threadId ?? "");
@@ -72,19 +78,66 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     deps.db.collection(EMAIL_SETTINGS_COLLECTION).doc(businessId).get(),
   ]);
   const confirmed = details ?? (context.decision?.details as ConfirmedDetails | null | undefined) ?? null;
+  // How the business appears: the owner's own trading name, sender name and phone first, then the business profile.
+  // A profile phone that can't be a local number is left out, and the connected account's own name is never shown.
+  const timeZone = await deps.timeZone(businessId);
+  const look = effectiveIdentity(profile, mapIdentity(settings.data()), timeZone);
+  // A date that has already passed, or a place the business never goes to, is answered as that: no times are offered.
+  let template = requested;
+  let pastDate: string | null = null;
+  let areaPlace: string | null = null;
+  let unclear: { written: string; readings: string } | null = null;
+  if (requested === "request_received" || requested === "quote_request_received" || requested === "details_needed" || requested === "date_needed" || requested === "date_unclear" || requested === "out_of_area") {
+    const extracted = ((context.decision?.collected ?? (triage.result as { extracted?: unknown } | null | undefined)?.extracted) ?? {}) as { preferredTimes?: string[]; suburb?: string; address?: string };
+    const guard = guardRequest({
+      // A quote isn't a visit, and a missing detail is asked for first: only a request or a date reply looks at the date.
+      preferredTimes: requested === "request_received" || requested === "date_needed" || requested === "date_unclear" ? extracted.preferredTimes : undefined,
+      suburb: confirmed?.address?.suburb || extracted.suburb,
+      address: extracted.address,
+      area: serviceAreaFrom(await deps.serviceAreas?.(businessId)),
+      sentAt: toMillis(message?.sentAt) ?? now,
+      now,
+      timeZone,
+    });
+    if (!guard.ok && guard.reason === "past_date") { template = "date_needed"; pastDate = longDate(guard.asked); }
+    if (!guard.ok && guard.reason === "out_of_area") { template = "out_of_area"; areaPlace = guard.place; }
+    if (!guard.ok && guard.reason === "date_unclear") { template = "date_unclear"; unclear = { written: guard.written, readings: guard.readings }; }
+  }
+  // A complaint about a visit that, on record, hasn't happened yet: ask which visit they mean instead of "passed on".
+  let upcomingVisits: string[] | null = null;
+  const complaintResult = (triage.result ?? null) as EmailTriageResult | null;
+  if (template === "complaint_received" || (template === "grounded_answer" && complaintResult?.kind === "complaint")) {
+    const check = await complaintVisitCheck(context, now);
+    if (check.outcome === "which_visit") {
+      template = "complaint_which_visit";
+      upcomingVisits = check.upcoming.map(upcomingVisitSentence);
+    }
+  }
+  const known = await customerDetails(context, connectionId, threadId);
+  // The times this reply offers, in the order the customer will read them (kept with the sent reply, below).
+  const offeredNow = template === "request_received" || template === "times_updated"
+    ? await offeredSessions(context, template === "request_received" ? confirmed : null, now)
+    : null;
+  const extra = { senderName: look.senderName, offered: offeredNow ? { slots: offeredNow.map(({ date, timeRange }) => ({ date, timeRange })), timeZone } : null };
   const facts: ReplyFacts = {
-    businessName: profile.name,
-    businessPhone: profile.phone,
+    pastDate,
+    upcomingVisits,
+    areaPlace,
+    unclearDate: unclear?.written ?? null,
+    unclearReadings: unclear?.readings ?? null,
+    businessName: look.businessName,
+    businessPhone: look.businessPhone,
     ownerFirstName: profile.ownerFirstName,
     // A name from a record or the owner's confirmation only: never a guess from the email.
     firstName: confirmed?.fullName ?? (VERIFIED.has(String(triage.identity)) && typeof triage.customerName === "string" ? triage.customerName : null),
-    serviceName: template === "quote_request_received" ? quotedWork(triage) : null,
-    siteAddress: template === "quote_request_received" ? quotedSite(triage) : null,
+    // What this customer already told us, in this thread and no one else's: never asked for again.
+    serviceName: template === "quote_request_received" || template === "date_needed" || template === "date_unclear" ? quotedWork({ result: { extracted: known } }) : null,
+    siteAddress: template === "quote_request_received" ? quotedSite({ result: { extracted: known } }) : null,
     chosenTime: template === "time_noted" ? timeChoiceOf(triage)?.label ?? null : null,
     missingDetails: template === "details_needed" && Array.isArray(context.decision?.missingDetails)
       ? needsSentence(context.decision.missingDetails as DetailNeed[]) || null
       : null,
-    suburb: confirmed?.address?.suburb || null,
+    suburb: confirmed?.address?.suburb || (template === "enquiry_received" ? plainPlace(known.suburb) : null),
     originalSubject: String(message?.subject ?? triage.subject ?? ""),
     firstInThread: (thread?.replyCount ?? 0) === 0,
     hours: template === "hours_answer" ? await hoursFacts(context, now) : null,
@@ -98,14 +151,14 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     offerTimes: template === "complaint_return_visit_offer" ? ((context.decision?.offerTimes as string[] | undefined) ?? null) : null,
     // The checked draft saved at sorting time (grounded-draft.ts). The email body itself is never kept.
     groundedBody: template === "grounded_answer" ? groundedText(triage.groundedDraft) : null,
-    freeTimes: template === "request_received" ? await offeredTimes(context, confirmed, now) : null,
+    freeTimes: offeredNow ? offeredNow.map((slot) => slot.label) : null,
     // The owner's own safety wording, only once approved as written (settings.ts safetyReplyApproved).
     safetyBody: template === "safety_holding" ? approvedSafetyBody(settings.data()) : null,
   };
   const variant = parseInt(String(context.triage.messageId ?? "").replace(/[^0-9a-f]/gi, "").slice(-6) || "0", 16) || 0;
   const style = mapStyle(settings.data()?.style);
   const rendered = renderReply(template, facts, style, variant);
-  if (!rendered.ok || !composable(template) || !deps.compose) return { rendered, thread, connectionId, threadId };
+  if (!rendered.ok || !composable(template) || !deps.compose) return { rendered, thread, connectionId, threadId, ...extra };
 
   // AI-written (compose.ts): this business's knowledge and the conversation, from the approved message. Any
   // failure keeps the template's own words. The draft is kept on the email's row under a key of the approved
@@ -116,13 +169,37 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     approved: rendered.approved,
     subject: facts.originalSubject,
     conversation: await conversationTurns(context, connectionId, threadId),
+    // Every question they asked is answered from a source or said to need checking; a follow-up is promised only
+    // when the actions really tell the owner (compose.ts).
+    questions: ((triage.result as { questions?: unknown } | null | undefined)?.questions as string[] | undefined) ?? [],
+    followUp: followUpAssigned(context),
+    noVisit: template === "quote_request_received",
   }).catch((error) => { console.error("[ai/email] compose failed", (error as Error)?.name); return null; });
-  return { rendered: composed ? renderReply(template, facts, style, variant, composed) : rendered, thread, connectionId, threadId };
+  return { rendered: composed ? renderReply(template, facts, style, variant, composed) : rendered, thread, connectionId, threadId, ...extra };
+}
+
+/** A suburb written plainly, or null. */
+const plainPlace = (value: unknown) => (typeof value === "string" && /^[\p{L} '’.-]{2,40}$/u.test(value.trim()) ? value.trim() : null);
+
+/** What this customer (this sender, this mailbox) has said across the thread, newest winning. Never another person's words. */
+async function customerDetails(context: Pick<ActionContext, "deps" | "businessId" | "triage">, connectionId: string, threadId: string): Promise<ExtractedDetails> {
+  const result = (context.triage.result ?? null) as EmailTriageResult | null;
+  if (!result) return {};
+  const senderKey = typeof context.triage.senderKey === "string" ? context.triage.senderKey : "";
+  if (!senderKey || !connectionId || !threadId) return result.extracted ?? {};
+  return threadDetails(context.deps.db, { businessId: context.businessId, threadId, connectionId, senderKey, current: result }).catch(() => result.extracted ?? {});
+}
+
+/** Whether a person is really told about this email: the owner is notified by the decision, or by what the card suggests. */
+function followUpAssigned(context: Pick<ActionContext, "triage" | "decision">): boolean {
+  const actions = (context.decision?.actions ?? context.triage.kindActions ?? []) as { kind?: unknown }[];
+  return Array.isArray(actions) && actions.some((action) => action?.kind === "notify_owner");
 }
 
 /** The last few messages of the thread, oldest first, as snippets: never the full bodies. */
 async function conversationTurns(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message">, connectionId: string, threadId: string): Promise<ConversationTurn[]> {
   const latest = (data: { subject?: unknown; snippet?: unknown } | null | undefined): string => String(data?.snippet ?? "").trim();
+  const sender = String(context.message?.fromAddress ?? "").trim().toLowerCase();
   if (!connectionId || !threadId) {
     const only = latest(context.message);
     return only ? [{ from: "customer", text: only }] : [];
@@ -134,7 +211,9 @@ async function conversationTurns(context: Pick<ActionContext, "deps" | "business
     .get();
   return snap.docs
     .map((doc) => doc.data())
-    .filter((data) => data.connectionId === connectionId && (data.folder === "inbox" || data.folder === "sent" || data.folder === "archive"))
+    // Only this customer's own messages and ours: never another person's words in the same thread.
+    .filter((data) => data.connectionId === connectionId && (data.folder === "inbox" || data.folder === "sent" || data.folder === "archive")
+      && (data.folder === "sent" || !sender || String(data.fromAddress ?? "").trim().toLowerCase() === sender))
     .sort((a, b) => (toMillis(a.sentAt) ?? 0) - (toMillis(b.sentAt) ?? 0))
     .slice(-6)
     .map((data): ConversationTurn => ({ from: data.folder === "sent" ? "business" : "customer", text: latest(data) }))
@@ -156,16 +235,6 @@ async function composedBody(
     await ref.set({ composedReplies: { [key]: result.ok ? { ok: true, text: result.text, sources: result.sources, at: Timestamp.now() } : { ok: false, reason: result.reason, at: Timestamp.now() } } }, { merge: true });
   }
   return result.ok ? result.text : null;
-}
-
-/**
- * Free times for the "request received" reply, read from the calendar now (free-sessions.ts), only when the
- * owner switched it on. A time the owner picked on the card goes first. Never booked: the customer replies,
- * and the owner confirms.
- */
-async function offeredTimes(context: Pick<ActionContext, "deps" | "businessId">, confirmed: Pick<ConfirmedDetails, "preferredSlots"> | null, now: number): Promise<string[] | null> {
-  const sessions = await offeredSessions(context, confirmed, now);
-  return sessions ? sessions.map((slot) => slot.label) : null;
 }
 
 /**
@@ -257,6 +326,11 @@ export const reply: ActionHandler = {
     if (context.action.template === "request_received" && await bookedFromThisEmail(context)) {
       return { status: "skipped", summary: "No separate reply: the visit is booked, and the customer got the booking confirmation email." };
     }
+    // "We've noted your time" is only true once the request has it: never when noting it didn't work.
+    if (context.action.template === "time_noted") {
+      const noted = (context.decision?.results as Record<string, { status?: string }> | undefined)?.note_preferred_time;
+      if (noted?.status !== "done") return { status: "skipped", summary: "No reply: their choice wasn't noted on the request." };
+    }
     return sendTemplateReply(context, context.action.template);
   },
 };
@@ -277,6 +351,8 @@ async function bookedFromThisEmail(context: ActionContext): Promise<boolean> {
   });
 }
 
+const THANK_YOU_TEMPLATES: ReadonlySet<string> = new Set(["friendly_thanks", "compliment_thanks", "season_greeting"]);
+
 /** Renders one template from records, checks the gate, and queues it. Shared with the safety reply. */
 export async function sendTemplateReply(context: Omit<ActionContext, "action">, template: TemplateId | CustomTemplateRef): Promise<ActionOutcome> {
   const { deps, businessId, message, triage, now } = context;
@@ -284,10 +360,23 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
 
   // An AI-written answer goes out on the owner's tap, or by itself only under the owner's own switch for
   // it (decision via "grounded", §8.4). A learned rule never sends one.
-  if (template === "grounded_answer" && context.authority === "rule" && context.decision?.via !== "grounded") {
+  if (template === "grounded_answer" && context.authority === "rule" && context.decision?.via !== "grounded" && context.decision?.via !== "acknowledge") {
     return { status: "manual", summary: "I didn't reply: an answer written from your knowledge is only sent when you tap Send on its card." };
   }
-  const { rendered, thread, connectionId, threadId } = await prepareReply(context, template, undefined, now);
+  const prepared = await prepareReply(context, template, undefined, now);
+  const { thread, connectionId, threadId, senderName, offered } = prepared;
+  // The owner's own wording, when they edited this reply on the card before tapping "Do this" (edited-reply.ts). It is
+  // only ever the owner's own answer: never a rule's or Sophie's, and it still goes through every check below.
+  const edited = context.authority === "owner" ? (context.decision?.editedReply as { template?: unknown; body?: unknown } | undefined) : undefined;
+  const ownWords = edited && edited.template === String(template) && typeof edited.body === "string" && edited.body.trim() ? edited.body : null;
+  const rendered = ownWords !== null
+    ? { ok: true as const, subject: prepared.rendered.ok ? prepared.rendered.subject : replySubject(String(message.subject ?? triage.subject ?? "")), body: ownWords, templateVersion: 0, approved: ownWords }
+    : prepared.rendered;
+  // A thank-you gets one acknowledgement. Once Sophie has replied in this conversation, "thanks heaps" on its own is
+  // not answered again (a thank-you with a new question or request is a different kind of email and is answered).
+  if (THANK_YOU_TEMPLATES.has(String(template)) && (thread?.replyCount ?? 0) > 0) {
+    return { status: "skipped", summary: "No reply: they're only saying thanks, and I've already replied in this conversation." };
+  }
   if (!rendered.ok) {
     return {
       status: "needs_details",
@@ -348,6 +437,7 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
     to: address,
     subject: rendered.subject,
     bodyText: rendered.body,
+    fromName: senderName,
     replyTo: {
       providerMessageId: String(message.providerMessageId ?? ""),
       threadId,
@@ -364,6 +454,12 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
   }
   if (sent.ok) {
     await recordReplySent(deps.db, { businessId, connectionId, threadId, messageIdHeader: sent.messageIdHeader, localDate: today }, now);
+  }
+  // The exact times offered, in order, with the time zone: a later "the second one" means this list, not whatever
+  // order the request has now (conversation.ts threadPendingRequest, time-choice.ts).
+  if (offered && context.triageId) {
+    await deps.db.collection(EMAIL_TRIAGE_COLLECTION).doc(context.triageId)
+      .set({ offeredSlots: { slots: offered.slots, timeZone: offered.timeZone, sentAt: now, template: String(template) } }, { merge: true });
   }
   return { status: "done", summary: `Replied with “${templateTitle(template)}” to ${address}.` };
 }

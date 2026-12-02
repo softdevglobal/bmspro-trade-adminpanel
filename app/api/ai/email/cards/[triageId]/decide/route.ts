@@ -18,7 +18,11 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const bodySchema = z.discriminatedUnion("choice", [
-  z.object({ choice: z.literal("confirm"), actions: z.array(z.unknown()).max(6).optional(), details: z.unknown().optional() }).strict(),
+  z.object({
+    choice: z.literal("confirm"), actions: z.array(z.unknown()).max(6).optional(), details: z.unknown().optional(),
+    /** The owner's own wording for the reply they chose to send (edited-reply.ts). */
+    editedReply: z.object({ template: z.string().max(80), body: z.string().max(4_000) }).strict().optional(),
+  }).strict(),
   z.object({ choice: z.literal("change_kind"), kind: z.string().max(80), actions: z.array(z.unknown()).max(6).optional(), details: z.unknown().optional() }).strict(),
   z.object({ choice: z.literal("other_actions"), actions: z.array(z.unknown()).min(1).max(6), details: z.unknown().optional() }).strict(),
   z.object({ choice: z.literal("ignore") }).strict(),
@@ -52,6 +56,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
       defaults,
       memory: createEmailMemory(adminDb),
       details: "details" in body.data ? body.data.details : undefined,
+      editedReply: "editedReply" in body.data ? body.data.editedReply : undefined,
       timeZone: auth.timezone,
     });
     if (!result.ok) return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status);

@@ -503,7 +503,7 @@ test("when she can't register them she says why, so the owner can add them", asy
   await noDetails.run();
   assert.equal(noDetails.saved.length, 0);
   assert.equal(noDetails.outcome()?.status, "needs_details");
-  assert.match(noDetails.outcome()!.summary, /I didn't register them: the email doesn't give me a name and phone number/);
+  assert.match(noDetails.outcome()!.summary, /I didn't register them: the email doesn't give me a name I can use/);
   assert.equal(noDetails.sent.length, 1, "the answer still went out");
 
   const limit = registerSetup({ details: null, autoRegister: "limit" });
@@ -561,4 +561,138 @@ test("the work named in a quote reply is plain words only", () => {
   assert.equal(work("see www.example.com"), null);
   assert.equal(work("call me <script>"), null);
   assert.equal(work(undefined), null);
+});
+
+// ---- The owner's own "request received" reply, when the date has passed or the place is never served ----
+
+function withExtracted(s: ReturnType<typeof setup>, extracted: Record<string, unknown>) {
+  s.table("ai_email_triage").set(ID, { ...(s.table("ai_email_triage").get(ID) as Row), result: { extracted } });
+}
+
+test("a request for a date that has passed is answered by asking for a new date, never with other times", async () => {
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  withExtracted(s, { preferredTimes: ["15 January 2024"], suburb: "Ryde" });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent.length, 1);
+  assert.match(s.sent[0].bodyText, /15 January 2024 has already passed\. Could you send a future date that suits you\? Nothing has been booked\./);
+  assert.ok(!/free at the moment|be in touch to confirm a time/.test(s.sent[0].bodyText));
+  assert.equal(s.sent[0].idempotencyKey, `sophie-reply-${ID}-request_received`, "still the one reply for this decision");
+});
+
+// ---- Trading identity (docs/sophie-email-improvements/06) and the offered list kept with the reply (05) ----
+
+test("replies are sent under the business's own name, never the connected account's, with its own approved phone", async () => {
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  s.table("ai_email_settings").set(BIZ, { identity: { tradingName: "Safe Spark Electrical", senderName: "Safe Spark", replyPhone: "(02) 9000 0001", approvedAt: Timestamp.fromMillis(NOON) } });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent[0].fromName, "Safe Spark", "the owner's sender name");
+  assert.ok(s.sent[0].bodyText.endsWith("Sophie\nSafe Spark Electrical"), s.sent[0].bodyText);
+  assert.ok(s.sent[0].bodyText.includes("call us on (02) 9000 0001"));
+  assert.ok(!s.sent[0].bodyText.includes("(02) 9000 0000"), "not the profile's number once the owner chose one");
+});
+
+test("with nothing set, the sender name is the business's profile name, and a phone that can't be local is left out", async () => {
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  s.deps.businessProfile = async () => ({ name: "Northside Workshop", phone: "+94 77 123 4567", ownerFirstName: "Dan" });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent[0].fromName, "Northside Workshop");
+  assert.ok(!/\+94|77 123/.test(s.sent[0].bodyText), "a Sri Lankan number is never quoted for an Australian business");
+  assert.ok(!/call us on/.test(s.sent[0].bodyText));
+
+  const local = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  assert.equal(await local.run(), "actions:done");
+  assert.ok(local.sent[0].bodyText.includes("(02) 9000 0000"), "an Australian profile number still is");
+});
+
+test("the times a reply offers are kept with it, in the order the customer read them, with the time zone", async () => {
+  const s = setup({ env: { ...ENV, AI_EMAIL_OFFER_TIMES_IN_REPLY: "true" }, decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  s.deps.sessionDays = async (_businessId, from, to) => {
+    const days = [];
+    for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) {
+      days.push({ date: new Date(at).toISOString().slice(0, 10), sessions: [{ timeRange: "morning" as const, exists: true, full: false }, { timeRange: "afternoon" as const, exists: true, full: false }] });
+    }
+    return days;
+  };
+  assert.equal(await s.run(), "actions:done");
+  const kept = s.table("ai_email_triage").get(ID)?.offeredSlots as { slots: { date: string; timeRange: string }[]; timeZone: string; sentAt: number; template: string };
+  assert.equal(kept.slots.length, 3);
+  assert.equal(kept.timeZone, MEL);
+  assert.equal(kept.sentAt, NOON);
+  assert.equal(kept.template, "request_received");
+  // The same order as the reply's own list.
+  const listed = s.sent[0].bodyText.match(/free at the moment: ([^.]+)\./)?.[1]?.split("; ") ?? [];
+  assert.equal(listed.length, 3);
+  assert.deepEqual(kept.slots.map((slot) => slot.timeRange), listed.map((label) => (label.endsWith("afternoon") ? "afternoon" : "morning")));
+  assert.equal(kept.slots[0].timeRange, "morning");
+  assert.equal(kept.slots[1].timeRange, "afternoon", "two sessions on one day stay distinct and in order");
+  assert.equal(kept.slots[0].date, kept.slots[1].date);
+});
+
+// ---- A thank-you is acknowledged once (docs/sophie-email-improvements/08) ----
+
+test("a plain thank-you after Sophie has already replied in the conversation gets no second acknowledgement", async () => {
+  const first = setup({ decision: { actions: [{ kind: "reply", template: "friendly_thanks" }] } });
+  assert.equal(await first.run(), "actions:done");
+  assert.equal(first.sent.length, 1, "the first thank-you in a conversation is answered");
+
+  const again = setup({ decision: { actions: [{ kind: "reply", template: "friendly_thanks" }] } });
+  again.table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", replyCount: 1, sentMessageIds: ["<sophie-0@business.example>"], lastReplyAt: Timestamp.fromMillis(NOON - 3_600_000) });
+  assert.equal(await again.run(), "actions:done");
+  assert.equal(again.sent.length, 0, "no second acknowledgement");
+  assert.equal(again.result()?.status, "skipped");
+  assert.match(again.result()!.summary, /only saying thanks/);
+
+  // Thanks together with a request or question is another kind of email: it is still answered.
+  const withQuestion = setup({ decision: { actions: [{ kind: "reply", template: "request_received" }], details: { fullName: "Priya Shah", address: { suburb: "Ryde" } } } });
+  withQuestion.table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", replyCount: 1, sentMessageIds: ["<sophie-0@business.example>"], lastReplyAt: Timestamp.fromMillis(NOON - 3_600_000) });
+  assert.equal(await withQuestion.run(), "actions:done");
+  assert.equal(withQuestion.sent.length, 1);
+});
+
+// ---- What the customer already told us in the thread isn't asked for again ----------------------------------
+
+test("a quote reply acknowledges the work site given in an earlier email of the thread, from this customer only", async () => {
+  const s = setup({ decision: { actions: [{ kind: "reply", template: "quote_request_received" }] } });
+  const key = senderKey(BIZ, "priya@customer.example");
+  s.table("ai_email_triage").set(ID, { ...(s.table("ai_email_triage").get(ID) as Row), senderKey: key, result: { extracted: {} } });
+  s.table("ai_email_triage").set("b".repeat(40), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", senderKey: key, updatedAt: Timestamp.fromMillis(NOON - 60_000), result: { extracted: { address: "20 Sample Street", suburb: "Lynbrook", service: "installing 26 downlights" } } });
+  // Someone else in the same thread wrote another address: never used.
+  s.table("ai_email_triage").set("c".repeat(40), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", senderKey: senderKey(BIZ, "landlord@example.com"), updatedAt: Timestamp.fromMillis(NOON - 30_000), result: { extracted: { address: "99 Other Road", suburb: "Penrith" } } });
+  assert.equal(await s.run(), "actions:done");
+  assert.match(s.sent[0].bodyText, /We've noted the work is at 20 Sample Street, Lynbrook, and we'll prepare your quote for installing 26 downlights\./);
+  assert.ok(!/Could you confirm the installation address|99 Other Road|Penrith/.test(s.sent[0].bodyText));
+});
+
+test("an enquiry reply leaves out the suburb the customer already gave earlier in the thread", async () => {
+  const s = setup({ decision: { actions: [{ kind: "reply", template: "enquiry_received" }] } });
+  const key = senderKey(BIZ, "priya@customer.example");
+  s.table("ai_email_triage").set(ID, { ...(s.table("ai_email_triage").get(ID) as Row), senderKey: key, result: { extracted: {} } });
+  s.table("ai_email_triage").set("b".repeat(40), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", senderKey: key, updatedAt: Timestamp.fromMillis(NOON - 60_000), result: { extracted: { suburb: "Ryde" } } });
+  assert.equal(await s.run(), "actions:done");
+  assert.ok(!s.sent[0].bodyText.includes("the suburb where the work is"), s.sent[0].bodyText);
+});
+
+test("the owner's edited reply is what is sent: their words, to the customer, through the usual checks", async () => {
+  const wording = "Hi Priya,\n\nThanks for your email. Dan will call you this afternoon to sort out a time.\n\nCheers,\nDan";
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: wording }, replyEdited: true } });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].bodyText, wording, "exactly what the owner wrote");
+  assert.equal(s.sent[0].to, "priya@customer.example");
+  assert.equal(s.sent[0].subject, "Re: Intercom not working");
+  assert.equal(s.sent[0].idempotencyKey, `sophie-reply-${ID}-request_received`);
+
+  // Never for a reply that isn't the one they edited, and never when a rule (not the owner) is acting.
+  const other = setup({ decision: { actions: [{ kind: "reply", template: "enquiry_received" }], editedReply: { template: "request_received", body: wording } } });
+  await other.run();
+  assert.ok(!other.sent[0].bodyText.includes("Dan will call you this afternoon"), "another template keeps Sophie's words");
+  const rule = setup({ decision: { via: "rule", ruleId: "r".repeat(40), ruleVersion: 1, details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: wording } } });
+  await rule.run().catch(() => undefined);
+  assert.ok(rule.sent.every((send) => !send.bodyText.includes("Dan will call you this afternoon")), "a rule never uses an owner's one-off wording");
+});
+
+test("an edited reply still goes through the reply checks: a link or private data is not sent", async () => {
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: "Hi Priya, pay here: http://evil.example/pay and your card number is 4111 1111 1111 1111." } } });
+  await s.run().catch(() => undefined);
+  assert.equal(s.sent.length, 0, "the gate refuses it");
 });

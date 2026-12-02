@@ -18,12 +18,16 @@ import { classifierKinds } from "./kinds";
 import { readTriageHeaders, type TriageHeaders } from "./headers";
 import { checkSenderAuthentication, senderIdentity, type IdentityResult } from "./identity";
 import { examplesAgree, memoryText } from "./memory";
-import { precheck, type PrecheckResult } from "./precheck";
+import { acknowledgeBlockedReason, complaintGuideDraftUsable, recordAcknowledgeDecision } from "./complaint-ack";
+import { isRoutineKind, recordRoutineDecision } from "./routine-auto";
+import { precheck, saysItIsAutomatic, type PrecheckResult } from "./precheck";
 import { askedDay, asksMoreThanHours } from "./hours";
 import { defaultActions } from "./action-list";
 import type { GroundedDraft, GroundedInput } from "./grounded-draft";
 import { recordGroundedDecision } from "./grounded-auto";
-import { conversationActions, missingDetails, threadDetails, threadPendingRequest, TIME_CHOICE_ACTIONS } from "./conversation";
+import { conversationActions, missingDetails, threadDetails, threadHasOtherSenders, threadPendingRequest, TIME_CHOICE_ACTIONS } from "./conversation";
+import { splitQuoted } from "./latest-text";
+import { contentKeyOf, isDuplicateContent } from "./duplicates";
 import { chooseOffered } from "./time-choice";
 import { EMAIL_DECISIONS_COLLECTION } from "./collections";
 import { applyReplyCommand } from "./replies";
@@ -31,7 +35,7 @@ import { approvedTemplateForKind, customTemplateRef, withLearnedReply } from "./
 import { isSafetyEmail } from "./safety";
 import { matchRule, recordRuleDecision } from "./rules";
 import { lookupSender, senderKey } from "./senders";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailComplaintsEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
 import type { EmailAction, EmailTriageResult, EmailUrgency, ExampleHit } from "./types";
 
 /**
@@ -201,6 +205,8 @@ export async function triageEmail(
     sender: { name: message.fromName, address: message.fromAddress },
     subject: message.subject.slice(0, 500),
   };
+  // The second key for "the same email again" (duplicates.ts), kept on the row once the words have been read.
+  let content: { contentKey: string; contentAt: number } | null = null;
   const finish = async (row: Record<string, unknown>, code: string) => {
     const result = (row.result ?? null) as EmailTriageResult | null;
     const status = row.status as string;
@@ -212,6 +218,8 @@ export async function triageEmail(
       connectionId: connection.id,
       messageId: event.entityId,
       threadId: message.threadId,
+      // Who wrote it, as the one-way key the sender lists use: a thread's details are only ever read from the same sender.
+      senderKey: senderKey(event.businessId, message.fromAddress),
       eventId: event.id,
       shadow,
       sender: null,
@@ -245,6 +253,7 @@ export async function triageEmail(
       replyCommand: null,
       spotCheck: false,
       decisionId: null,
+      ...(content ?? {}),
       ...row,
       updatedAt: Timestamp.fromMillis(now),
     }, { merge: true });
@@ -289,7 +298,7 @@ export async function triageEmail(
   }
 
   const customers = await deps.customers(event.businessId);
-  const check = precheck({
+  let check = precheck({
     from: message.fromAddress,
     subject: message.subject,
     folder: message.folder,
@@ -322,14 +331,29 @@ export async function triageEmail(
     customers,
     platformThreadRecipients: recipients,
   });
-  const known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
+  let known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
 
   if (!mailbox) return finish({ ...known, status: "new", aiError: "mailbox_unavailable" }, "mailbox_unavailable");
   // Provider errors here throw, so the runner tries the event again later.
   const body = await mailbox.getBody(message.providerMessageId, CLASSIFIER_TEXT_CHARS);
   if (!body) return finish({ ...known, status: "ignored", aiError: "message_gone" }, "message_gone");
 
+  // An email that says it is automatic ("do not reply to this email") is sorted like any other but never answered.
+  if (!check.neverReply && saysItIsAutomatic(body.text)) {
+    check = { ...check, neverReply: true, signals: [...check.signals, "auto_generated"] };
+    known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
+  }
   const flags = codeFlags(message.subject, body.text);
+  // The customer's newest words, apart from the earlier messages their mail app quoted. The newest words decide what
+  // this email is; the quoted history is background only (latest-text.ts).
+  const { latest, history } = splitQuoted(body.text);
+  // The same email delivered again under a new message id is the same email: no second reply, customer or request.
+  const contentKey = contentKeyOf(senderKey(event.businessId, message.fromAddress), message.subject, latest);
+  const contentAt = message.sentAt ?? now;
+  if (contentKey) content = { contentKey, contentAt };
+  if (await isDuplicateContent(db, { businessId: event.businessId, connectionId: connection.id, ownRowId: ref.id, contentKey, at: contentAt }).catch(() => false)) {
+    return finish({ ...known, status: "ignored", aiError: null }, "duplicate_content");
+  }
   // "STOP" or "person" in answer to one of Sophie's replies (§8.5): recorded straight away.
   const command = await applyReplyCommand(db, {
     businessId: event.businessId, connectionId: connection.id, threadId: message.threadId,
@@ -342,7 +366,8 @@ export async function triageEmail(
   const answer = await deps.classify({
     sender: { name: message.fromName, address: message.fromAddress },
     subject: message.subject,
-    text: body.text,
+    text: latest,
+    history,
     attachments: body.attachments.filter((file) => !file.inline).map((file) => ({ name: file.name, type: file.mimeType })),
     hints: {
       knownCustomer: customers.has(message.fromAddress),
@@ -353,7 +378,7 @@ export async function triageEmail(
     examples,
     kinds: kindList.options,
   });
-  const checked = answer.ok ? applyCodeChecks(answer.value, flags, body.text) : null;
+  const checked = answer.ok ? applyCodeChecks(answer.value, flags, latest) : null;
   // Danger now: the owner hears at once (U1), and the safety reply goes out (§10.5).
   const safety = isSafetyEmail(checked);
   const result = checked && safety ? { ...checked, urgency: "now" as const } : checked;
@@ -402,17 +427,20 @@ export async function triageEmail(
     }
   }
 
+  // The thread's owner: this customer, through this mailbox, in this business. Nothing from anyone else in the thread is used.
+  const owner = { businessId: event.businessId, threadId: message.threadId, connectionId: connection.id, senderKey: senderKey(event.businessId, message.fromAddress) };
   // "Wednesday morning suits": a reply picking one of the times offered for Sophie's pending request in this
   // thread. The choice is kept on the row; the card suggests putting it first on the request, or Sophie does it
   // herself when the owner lets her book from conversations. Never for a complaint, a flagged or automated email.
-  let timeChoice: { requestId: string; date: string; timeRange: string } | null = null;
+  let timeChoice: { requestId: string; date: string; timeRange: string; offeredAt: number | null } | null = null;
   const choosing = result && status === "new" && !safety && !check.neverReply && command === null
     && result.flags.length === 0 && flags.length === 0
     && !["complaint", "suspicious", "private", "system", "promotion", "quote_request", "supplier_bill", "supplier_other"].includes(result.kind);
   if (choosing) {
-    const pending = await threadPendingRequest(db, { businessId: event.businessId, threadId: message.threadId }).catch(() => null);
-    const picked = pending ? chooseOffered(`${message.subject}\n${body.text.split(/\n\s*(?:on .+ wrote:|-----|from:)/i)[0]}`, pending.slots) : null;
-    if (pending && picked) timeChoice = { requestId: pending.id, date: picked.date, timeRange: picked.timeRange };
+    const pending = await threadPendingRequest(db, owner).catch(() => null);
+    // The list that was sent, in the order the customer read it: "the second one" means that list.
+    const picked = pending ? chooseOffered(`${message.subject}\n${latest}`, pending.offered?.slots ?? pending.slots) : null;
+    if (pending && picked) timeChoice = { requestId: pending.id, date: picked.date, timeRange: picked.timeRange, offeredAt: pending.offered?.sentAt ?? null };
   }
   if (timeChoice && result && settings.conversationBooking && !shadow && !settings.paused && emailAutoEnabled(env) && emailAutoReplyEnabled(env)
     && (identity.level !== "none" || identity.auth === "pass")) {
@@ -436,13 +464,18 @@ export async function triageEmail(
 
   // Booking from a conversation (conversation.ts): the owner let Sophie collect the details and add a pending
   // request herself. Only a trusted sender, nothing flagged, no rule already acting, and never a quote-only request.
-  if (
-    result && status === "new" && !timeChoice && (result.kind === "inspection_request" || result.kind === "job_request")
+  const conversational = !!result && status === "new" && !timeChoice && (result.kind === "inspection_request" || result.kind === "job_request")
     && !shadow && !settings.paused && settings.conversationBooking && emailAutoEnabled(env) && emailAutoReplyEnabled(env)
     && !safety && !check.neverReply && command === null && result.flags.length === 0 && flags.length === 0
-    && (identity.level !== "none" || identity.auth === "pass")
-  ) {
-    const collected = await threadDetails(db, { businessId: event.businessId, threadId: message.threadId, current: result });
+    && (identity.level !== "none" || identity.auth === "pass");
+  // Two people writing in one thread: whose job it is isn't clear, so Sophie adds nothing herself. The owner decides.
+  const shared = conversational ? await threadHasOtherSenders(db, owner).catch(() => true) : false;
+  if (conversational && shared) {
+    ruleFields = { ...ruleFields, ruleReason: "More than one person has written in this thread, so I haven't added a request. Check whose job this is." };
+    code = "conversation:other_senders";
+  }
+  if (result && conversational && !shared && (result.kind === "inspection_request" || result.kind === "job_request")) {
+    const collected = await threadDetails(db, { ...owner, current: result });
     const knownName = identity.customerName ?? message.fromName ?? null;
     const needs = missingDetails(collected, knownName);
     if (!collected.customerName && knownName) collected.customerName = knownName;
@@ -534,6 +567,52 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     ruleFields = { ...ruleFields, decisionId: ref.id };
     status = "auto_done";
     code = "auto:grounded_answer";
+  }
+  // A complaint about timing, unfinished work, quality or no update, when the owner let Sophie acknowledge them (complaint-ack.ts):
+  // the fixed "passed on" reply, a case and a notice. Never for damage, conduct, billing or safety, a flagged or automatic email,
+  // or a sender she can't trust. The reply gate and every switch are checked again when it runs.
+  const ackWhy = result && result.kind === "complaint" && status === "new" && !safety
+    ? acknowledgeBlockedReason({
+      complaintType: result.complaintType, switchedOn: settings.complaintAcknowledge, paused: settings.paused, practiceMode: shadow,
+      platformAllows: emailAutoEnabled(env) && emailAutoReplyEnabled(env) && emailComplaintsEnabled(env),
+      automaticSender: check.neverReply, stopCommand: command !== null,
+      flags: [...result.flags, ...flags], senderTrusted: identity.level !== "none" || identity.auth === "pass",
+    })
+    : "skip";
+  if (result && ackWhy === null) {
+    // The owner's own complaint guide, when it is in their published knowledge (complaint-ack.ts).
+    let useGuide = false;
+    if (deps.groundedDraft && emailGroundedDraftsEnabled(env)) {
+      const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text })
+        .catch((): GroundedDraft => ({ status: "none", reason: "ai_failed" }));
+      if (complaintGuideDraftUsable(draft)) { grounded = { ...draft, at: now }; useGuide = true; }
+    }
+    await recordAcknowledgeDecision(db, {
+      businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+      senderKey: senderKey(event.businessId, message.fromAddress), guessedKind: result.kind, useGuide,
+    }, now);
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = "auto:complaint_ack";
+  } else if (ackWhy && ackWhy !== "skip") {
+    // The card says why Sophie didn't act, so the owner never has to guess.
+    ruleFields = { ...ruleFields, ruleReason: ackWhy };
+  }
+  // Routine mail (promotions, supplier notices, automatic notices) is filed by Sophie when the owner let her (routine-auto.ts):
+  // nothing is sent to anyone, and nothing flagged is ever filed without the owner.
+  if (
+    result && status === "new" && isRoutineKind(result.kind) && !safety && !shadow && !settings.paused && settings.routineMail
+    && emailAutoEnabled(env) && command === null && result.flags.length === 0 && flags.length === 0
+  ) {
+    await recordRoutineDecision(db, {
+      businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+      senderKey: senderKey(event.businessId, message.fromAddress), kind: result.kind,
+    }, now);
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = `auto:routine:${result.kind}`;
   }
   const sorted = await finish({
     ...known,

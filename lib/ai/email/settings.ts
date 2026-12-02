@@ -5,6 +5,7 @@ import { Timestamp, type DocumentData, type Firestore } from "firebase-admin/fir
 import { agentFlags } from "@/lib/ai/agent/config";
 
 import { KINDS_ALWAYS_ON } from "./labels";
+import { mapIdentity, tidyIdentity, type EmailIdentity } from "./appearance";
 import { checkStyleLine, mapStyle, type EmailStyle } from "./style";
 
 /**
@@ -109,6 +110,12 @@ export type EmailSettings = {
   groundedAutoSend: boolean;
   /** The owner lets Sophie collect the details in a conversation and add a pending request herself (conversation.ts). Off by default. */
   conversationBooking: boolean;
+  /** The owner lets Sophie acknowledge a complaint about timing, unfinished work, quality or no update herself (complaint-ack.ts). Off by default. */
+  complaintAcknowledge: boolean;
+  /** The owner lets Sophie file promotions, supplier notices and automatic notices herself (routine-auto.ts). Off by default. */
+  routineMail: boolean;
+  /** The trading name, sender name and phone number replies use (appearance.ts). Empty: the business profile. */
+  identity: EmailIdentity;
 };
 
 export const DEFAULT_SUMMARY_HOUR = 17;
@@ -150,6 +157,9 @@ export function mapEmailSettings(data: DocumentData | undefined): EmailSettings 
     safetyReplyVersion: Number.isInteger(data?.safetyReplyVersion) ? data!.safetyReplyVersion : null,
     groundedAutoSend: data?.groundedAutoSend === true,
     conversationBooking: data?.conversationBooking === true,
+    complaintAcknowledge: data?.complaintAcknowledge === true,
+    routineMail: data?.routineMail === true,
+    identity: mapIdentity(data),
     kindsOff: Array.isArray(data?.kindsOff) ? data.kindsOff.filter((kind: unknown): kind is string => typeof kind === "string").slice(0, 50) : [],
   };
 }
@@ -196,6 +206,12 @@ export async function updateEmailSettings(
     groundedAutoSend?: boolean;
     /** Let Sophie collect the details in a conversation and add a pending request herself, or stop. */
     conversationBooking?: boolean;
+    /** Let Sophie acknowledge a complaint herself (complaint-ack.ts), or stop. */
+    complaintAcknowledge?: boolean;
+    /** Let Sophie file routine mail herself (routine-auto.ts), or stop. */
+    routineMail?: boolean;
+    /** The trading name, sender name and reply phone. Saving them is the owner's approval; checked with tidyIdentity first. */
+    identity?: { tradingName: unknown; senderName: unknown; replyPhone: unknown };
   },
   actorUid: string,
   now = Date.now(),
@@ -248,6 +264,12 @@ export async function updateEmailSettings(
     }
     if (typeof patch.groundedAutoSend === "boolean") next.groundedAutoSend = patch.groundedAutoSend;
     if (typeof patch.conversationBooking === "boolean") next.conversationBooking = patch.conversationBooking;
+    if (typeof patch.complaintAcknowledge === "boolean") next.complaintAcknowledge = patch.complaintAcknowledge;
+    if (typeof patch.routineMail === "boolean") next.routineMail = patch.routineMail;
+    if (patch.identity) {
+      const tidy = tidyIdentity(patch.identity);
+      if (tidy.ok) next.identity = { ...tidy.identity, approvedAt: tidy.identity.tradingName || tidy.identity.senderName || tidy.identity.replyPhone ? now : null };
+    }
     const stamp = (value: number | null) => (value === null ? null : Timestamp.fromMillis(value));
     tx.set(ref, {
       businessId,
@@ -259,6 +281,11 @@ export async function updateEmailSettings(
       kindsOff: next.kindsOff,
       groundedAutoSend: next.groundedAutoSend,
       conversationBooking: next.conversationBooking,
+      complaintAcknowledge: next.complaintAcknowledge,
+      routineMail: next.routineMail,
+      ...(next.identity !== current.identity
+        ? { identity: { ...next.identity, approvedAt: next.identity.approvedAt === null ? null : Timestamp.fromMillis(next.identity.approvedAt), approvedBy: actorUid } }
+        : {}),
       ...(next.style !== current.style ? { style: next.style } : {}),
       ...(next.safetyReplyBodyVersion !== current.safetyReplyBodyVersion
         ? { safetyReplyBody: next.safetyReplyBody, safetyReplyBodyVersion: next.safetyReplyBodyVersion }

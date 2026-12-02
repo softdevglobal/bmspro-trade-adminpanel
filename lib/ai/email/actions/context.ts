@@ -31,6 +31,8 @@ export type ReplySend = {
   to: string;
   subject: string;
   bodyText: string;
+  /** The name customers see as the sender (appearance.ts). Never the connected account holder's own name. */
+  fromName?: string | null;
   /** The message replied to, for threading. */
   replyTo: { providerMessageId: string; threadId: string; messageIdHeader: string; references: string };
   actorUid: string;
@@ -48,6 +50,8 @@ export type ActionDeps = {
   /** Pushes the business owner. Sender names and subjects only, never an email body. */
   pushOwner(businessId: string, push: { title: string; body: string; data: Record<string, string> }): Promise<void>;
   timeZone(businessId: string): Promise<string>;
+  /** The business's own Service areas (Settings, Service areas). Missing or empty: Sophie doesn't check the place. */
+  serviceAreas?(businessId: string): Promise<string[]>;
   /** When the business's day starts ("08:00"), for calendar entries. */
   dayStart(businessId: string): Promise<string>;
   /** An undone decision is no longer a clean example for Sophie's memory (§7.2). */

@@ -11,7 +11,7 @@ import { emailKindLabel } from "@/lib/ai/email/labels";
 import type { EmailAction, EmailKind } from "@/lib/ai/email/types";
 
 export type CardChoiceBody =
-  | { choice: "confirm"; actions: EmailAction[]; details?: ConfirmedDetails }
+  | { choice: "confirm"; actions: EmailAction[]; details?: ConfirmedDetails; editedReply?: { template: string; body: string } }
   | { choice: "change_kind"; kind: string; details?: ConfirmedDetails }
   | { choice: "other_actions"; actions: EmailAction[]; details?: ConfirmedDetails }
   | { choice: "ignore" }
@@ -77,8 +77,14 @@ export function EmailDecisionCard({
   const [other, setOther] = useState<EmailAction[]>([]);
   const [showCustomer, setShowCustomer] = useState(false);
   const [preview, setPreview] = useState<{ subject: string; body: string } | { error: string } | null>(null);
+  /** The reply being read or edited, and the owner's own wording for it once they use it (sent instead of Sophie's draft). */
+  const [previewTemplate, setPreviewTemplate] = useState("");
+  const [edited, setEdited] = useState<{ template: string; body: string } | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState("");
   async function showPreview(template: string) {
     if (!onPreviewReply) return;
+    setPreviewTemplate(template);
     try {
       // The form's name is used only when the answer will confirm it, as it is when sending.
       const confirms = !card.shadow && needsDetails(ticked.map((action) => action.kind));
@@ -107,6 +113,10 @@ export function EmailDecisionCard({
   /** Saving a customer or adding a request needs the owner's confirmed details first, unless nothing will run. */
   function submit(choice: Detailed) {
     const chosen = choice.choice === "change_kind" ? defaultActions(choice.kind as EmailKind) : choice.actions;
+    // The owner's own wording goes with "Do this", for the reply they left ticked.
+    if (choice.choice === "confirm" && edited && !card.shadow && choice.actions.some((action) => action.kind === "reply" && action.template === edited.template)) {
+      choice = { ...choice, editedReply: edited };
+    }
     if (!card.shadow && needsDetails(chosen.map((action) => action.kind))) {
       setPending(choice);
       setMode("details");
@@ -210,7 +220,36 @@ export function EmailDecisionCard({
               : (
                 <div className="rounded-lg border border-outline-variant/70 bg-surface-container-low px-3 py-2">
                   <p className="text-[12px] font-semibold text-on-surface">{preview.subject}</p>
-                  <pre className="mt-1 whitespace-pre-wrap font-body text-[12px] text-on-surface-variant">{preview.body}</pre>
+                  {editing ? (
+                    <div className="mt-1 space-y-2">
+                      <textarea className={`${INPUT} min-h-44 w-full font-body`} value={draft} disabled={busy} maxLength={3000} aria-label="Your reply"
+                        onChange={(event) => setDraft(event.target.value)} />
+                      <p className="text-[11px] text-on-surface-variant">Change any word. What you write here is exactly what is sent, after the usual checks (your email hours, no links).</p>
+                      <div className="flex flex-wrap gap-2">
+                        <button type="button" className={PRIMARY} disabled={busy || draft.trim().length < 10}
+                          onClick={() => { setEdited({ template: previewTemplate, body: draft }); setEditing(false); }}>Use my wording</button>
+                        <button type="button" className={OUTLINE} disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
+                      </div>
+                    </div>
+                  ) : (
+                    <>
+                      <pre className="mt-1 whitespace-pre-wrap font-body text-[12px] text-on-surface-variant">{edited && edited.template === previewTemplate ? edited.body : preview.body}</pre>
+                      {!card.shadow ? (
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
+                          <button type="button" className="text-[12px] font-semibold text-primary" disabled={busy}
+                            onClick={() => { setDraft(edited && edited.template === previewTemplate ? edited.body : preview.body); setEditing(true); }}>
+                            {edited && edited.template === previewTemplate ? "Edit again" : "Edit this reply"}
+                          </button>
+                          {edited && edited.template === previewTemplate ? (
+                            <>
+                              <span className="text-[12px] font-semibold text-teal-800">Your wording will be sent.</span>
+                              <button type="button" className="text-[12px] font-semibold text-on-surface-variant" disabled={busy} onClick={() => setEdited(null)}>Use Sophie&apos;s instead</button>
+                            </>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </div>
               )
           ) : null}
@@ -264,8 +303,8 @@ export function EmailDecisionCard({
               <input required value={form.fullName} maxLength={120} className={INPUT}
                 onChange={(event) => setForm((current) => ({ ...current, fullName: event.target.value }))} />
             </label>
-            <label className="grid gap-1 text-[12px] text-on-surface-variant">Phone
-              <input required type="tel" value={form.phone} maxLength={40} className={INPUT}
+            <label className="grid gap-1 text-[12px] text-on-surface-variant">Phone (optional)
+              <input type="tel" value={form.phone} maxLength={40} className={INPUT}
                 onChange={(event) => setForm((current) => ({ ...current, phone: event.target.value }))} />
             </label>
           </div>

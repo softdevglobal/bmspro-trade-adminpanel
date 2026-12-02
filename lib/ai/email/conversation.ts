@@ -59,25 +59,72 @@ export function missingDetails(details: ExtractedDetails, knownName: string | nu
   return needs;
 }
 
-/** Earlier emails in the same thread, with what was read from each, oldest first (this one last). */
-export async function threadDetails(db: Firestore, input: { businessId: string; threadId: string; current: EmailTriageResult }): Promise<ExtractedDetails> {
+/**
+ * Who a thread belongs to. A thread can have several people in it (a tenant and a landlord, a partner, a forward):
+ * Sophie only ever uses what THIS customer wrote, through the same mailbox, in the same business. A row without a
+ * stored sender (written before this check existed) is never trusted as theirs.
+ */
+export type ThreadOwner = { businessId: string; threadId: string; connectionId: string; senderKey: string };
+
+const sameCustomer = (data: Record<string, unknown>, owner: ThreadOwner) =>
+  data.businessId === owner.businessId && data.connectionId === owner.connectionId && data.senderKey === owner.senderKey;
+
+/** Earlier emails in the same thread FROM THIS CUSTOMER, with what was read from each, oldest first (this one last). */
+export async function threadDetails(db: Firestore, input: ThreadOwner & { current: EmailTriageResult }): Promise<ExtractedDetails> {
   const snap = input.threadId
     ? await db.collection(EMAIL_TRIAGE_COLLECTION).where("businessId", "==", input.businessId).where("threadId", "==", input.threadId).limit(20).get()
     : null;
   const earlier = (snap?.docs ?? [])
     .map((doc) => doc.data())
-    .filter((data) => data.businessId === input.businessId && data.result)
+    .filter((data) => sameCustomer(data, input) && data.result)
     .sort((a, b) => (a.updatedAt?.toMillis?.() ?? 0) - (b.updatedAt?.toMillis?.() ?? 0))
     .map((data) => (data.result as EmailTriageResult).extracted);
   return mergeDetails([...earlier, input.current.extracted]);
 }
 
-/** The newest pending request Sophie added from an email in this thread, with its times. Null when none. */
-export async function threadPendingRequest(db: Firestore, input: { businessId: string; threadId: string }): Promise<{ id: string; slots: { date: string; timeRange: string }[] } | null> {
+/**
+ * True when someone other than this customer has also written in the thread (or an earlier email's sender is
+ * unknown). Whose job it is then isn't clear, so Sophie doesn't add a request herself: the owner decides.
+ */
+export async function threadHasOtherSenders(db: Firestore, input: ThreadOwner): Promise<boolean> {
+  if (!input.threadId) return false;
+  const snap = await db.collection(EMAIL_TRIAGE_COLLECTION).where("businessId", "==", input.businessId).where("threadId", "==", input.threadId).limit(20).get();
+  return snap.docs.some((doc) => {
+    const data = doc.data();
+    if (data.businessId !== input.businessId || data.connectionId !== input.connectionId) return false;
+    // A placeholder row for the email being sorted right now has no result yet and is this customer's own.
+    return data.senderKey !== input.senderKey && (data.senderKey !== undefined || data.result);
+  });
+}
+
+/** The newest pending request Sophie added from THIS CUSTOMER's emails in this thread, with its times. Null when none. */
+export type PendingRequest = {
+  id: string;
+  /** The request's own times, in its own order (the owner may have changed it). */
+  slots: { date: string; timeRange: string }[];
+  /** The times Sophie's newest reply to this customer offered, in the order they read them, and when it was sent. Null when none was kept. */
+  offered: { slots: { date: string; timeRange: string }[]; sentAt: number } | null;
+};
+
+export async function threadPendingRequest(db: Firestore, input: ThreadOwner): Promise<PendingRequest | null> {
   if (!input.threadId) return null;
   const rows = await db.collection(EMAIL_TRIAGE_COLLECTION).where("businessId", "==", input.businessId).where("threadId", "==", input.threadId).limit(10).get();
-  const ids = rows.docs.map((doc) => doc.id);
+  const own = rows.docs.filter((doc) => sameCustomer(doc.data(), input));
+  const ids = own.map((doc) => doc.id);
   if (ids.length === 0) return null;
+  const offers = own
+    .map((doc) => doc.data().offeredSlots as { slots?: unknown; sentAt?: unknown } | undefined)
+    .filter((offer): offer is { slots: unknown[]; sentAt: number } => !!offer && Array.isArray(offer.slots) && typeof offer.sentAt === "number")
+    .sort((a, b) => b.sentAt - a.sentAt);
+  const newestOffer = offers[0]
+    ? {
+      slots: offers[0].slots.filter((slot): slot is { date: string; timeRange: string } => {
+        const value = slot as { date?: unknown; timeRange?: unknown };
+        return typeof value?.date === "string" && typeof value.timeRange === "string";
+      }),
+      sentAt: offers[0].sentAt,
+    }
+    : null;
   const snap = await db.collection("requests").where("businessId", "==", input.businessId).where("sophieEmailTriageId", "in", ids).limit(10).get();
   const pending = snap.docs
     .map((doc) => ({ id: doc.id, data: doc.data() }))
@@ -87,7 +134,7 @@ export async function threadPendingRequest(db: Firestore, input: { businessId: s
   if (!newest) return null;
   const slots = (newest.data.preferredSlots as { date?: unknown; timeRange?: unknown }[])
     .filter((slot): slot is { date: string; timeRange: string } => typeof slot.date === "string" && typeof slot.timeRange === "string");
-  return { id: newest.id, slots };
+  return { id: newest.id, slots, offered: newestOffer && newestOffer.slots.length > 0 ? newestOffer : null };
 }
 
 /** The actions for the customer picking an offered time. */

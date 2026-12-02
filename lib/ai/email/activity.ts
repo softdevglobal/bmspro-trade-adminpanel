@@ -51,7 +51,7 @@ export async function listRecentDecisions(db: Firestore, businessId: string, lim
       subject: typeof row.subject === "string" ? row.subject : "",
       decidedAt: toMillis(item.data.decidedAt),
       actionsStatus: String(item.data.actionsStatus ?? "pending"),
-      byRule: item.data.via === "rule" || item.data.via === "grounded" || item.data.via === "conversation",
+      byRule: item.data.via === "rule" || item.data.via === "grounded" || item.data.via === "conversation" || item.data.via === "acknowledge" || item.data.via === "routine",
       actions: ((item.data.actions ?? []) as EmailAction[]).map((action) => {
         const result = results[action.kind];
         return {

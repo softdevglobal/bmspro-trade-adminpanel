@@ -8,6 +8,7 @@ import { EmailTemplateList } from "@/components/email-reply-templates";
 import { EmailRuleList } from "@/components/email-rules";
 import { EmailSenderLists } from "@/components/email-sender-lists";
 import { EmailStyleSettings } from "@/components/email-style-settings";
+import type { PilotItem } from "@/lib/ai/email/readiness";
 import type { EmailStyle } from "@/lib/ai/email/style";
 import type { StyleSuggestion } from "@/lib/ai/email/style-learning";
 import { EMAIL_KIND_LABELS, KINDS_ALWAYS_ON } from "@/lib/ai/email/labels";
@@ -19,10 +20,22 @@ type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | nu
   /** The owner lets Sophie send checked answers from published knowledge herself (§8.4). */
   groundedAutoSend?: boolean;
   conversationBooking?: boolean;
+  complaintAcknowledge?: boolean;
+  routineMail?: boolean;
+  /** What the identity form starts from: the business profile. */
+  identityDefaults?: { tradingName: string; senderName: string; replyPhone: string; phoneNeedsSave?: boolean };
+  /** What is in place, and what is still missing, before Sophie acts on her own. */
+  pilotChecklist?: PilotItem[];
+  /** False until every pilot item is set or confirmed: Sophie's own switches wait. */
+  pilotReady?: boolean;
+  /** How the business appears in replies. Empty lines use the business profile. */
+  identity?: { tradingName: string | null; senderName: string | null; replyPhone: string | null; approvedAt: number | null };
   /** False until the platform switches allow it. */
   groundedAutoSendAvailable?: boolean;
   /** False until automatic actions and replies are allowed on the platform. */
   conversationBookingAvailable?: boolean;
+  complaintAcknowledgeAvailable?: boolean;
+  routineMailAvailable?: boolean;
   /** How many of Sophie's answers the owner has sent as written in a row, out of how many are needed (§8.4). */
   groundedTrial?: { needed: number; sent: number; eligible: boolean } | null; kindsOff?: string[]; style?: EmailStyle;
   /** The owner's own safety reply: its words, the version they last changed, and whether those words are approved. */
@@ -39,6 +52,9 @@ type Patch = {
   paused?: boolean;
   groundedAutoSend?: boolean;
   conversationBooking?: boolean;
+  complaintAcknowledge?: boolean;
+  routineMail?: boolean;
+  identity?: { tradingName: string; senderName: string; replyPhone: string };
   summaryHour?: number;
   kindOff?: { kind: string; off: boolean };
   style?: { greeting: string; greetingUnknown: string; signOff: string };
@@ -50,6 +66,82 @@ type Patch = {
 const OPTIONAL_KINDS = Object.entries(EMAIL_KIND_LABELS).filter(([kind]) => !KINDS_ALWAYS_ON.includes(kind));
 
 const hourLabel = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour < 12 ? "am" : "pm"}`;
+
+/**
+ * What must be in place before Sophie acts on her own. Nothing is ticked by hand: each item is read from the business's
+ * settings and profile, or from its published knowledge (where Sophie finds her answers). To tick one, fill it in there.
+ */
+function PilotChecklist({ items, ready }: { items: PilotItem[] | undefined; ready: boolean }) {
+  if (!items) return null;
+  const left = items.filter((item) => !item.done).length;
+  return (
+    <details className="rounded-xl border border-outline-variant px-3 py-3" open={!ready}>
+      <summary className="cursor-pointer text-sm font-semibold text-on-surface">
+        Before Sophie acts on her own {ready ? "(all set)" : `(${left} to go)`}
+      </summary>
+      <p className="mt-1 text-xs text-on-surface-variant">
+        Sophie never guesses. Until each of these is in place, she only drafts replies for you to send, and the switches below that let her act alone stay off.
+      </p>
+      <ul className="mt-2 space-y-2">
+        {items.map((item) => (
+          <li key={item.id} className="flex items-start gap-2 text-[13px] text-on-surface">
+            <span aria-hidden className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border text-center text-[10px] leading-[14px] ${item.done ? "border-primary bg-primary text-on-primary" : "border-outline-variant"}`}>{item.done ? "✓" : ""}</span>
+            <span>
+              <span className="block font-semibold">{item.label}</span>
+              <span className="block text-xs text-on-surface-variant">{item.done ? (item.how === "knowledge" ? "Found in your published knowledge, so Sophie can use it." : "Set.") : item.hint}</span>
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+/**
+ * How the business appears in Sophie's replies: the trading name, the sender name customers see in their inbox and the
+ * phone number replies may quote. The form starts from the business profile; change a line only if replies should show
+ * something different. A line left the same as the profile keeps following the profile. The connected mailbox's own
+ * account name is never shown to customers.
+ */
+function IdentityEditor({ identity, defaults, saving, onSave }: {
+  identity: Settings["identity"];
+  defaults: Settings["identityDefaults"];
+  saving: boolean;
+  onSave: (identity: { tradingName: string; senderName: string; replyPhone: string }) => void;
+}) {
+  const start = { tradingName: defaults?.tradingName ?? "", senderName: defaults?.senderName ?? "", replyPhone: defaults?.replyPhone ?? "" };
+  const [tradingName, setTradingName] = useState(identity?.tradingName ?? start.tradingName);
+  const [senderName, setSenderName] = useState(identity?.senderName ?? start.senderName);
+  const [replyPhone, setReplyPhone] = useState(identity?.replyPhone ?? start.replyPhone);
+  const input = "rounded-lg border border-outline-variant bg-surface px-3 py-2 text-[13px] text-on-surface";
+  // Unchanged from the business profile means "follow the profile" (saved as empty).
+  const keep = (value: string, original: string) => (value.trim() === original.trim() ? "" : value);
+  // A profile number that can't be a local one is only quoted in replies once it is saved here.
+  const phoneNeedsSave = defaults?.phoneNeedsSave === true && identity?.replyPhone == null;
+  return (
+    <div className="space-y-2 rounded-xl border border-outline-variant px-3 py-3">
+      <span className="block text-sm font-semibold text-on-surface">How replies show your business</span>
+      <span className="block text-xs text-on-surface-variant">
+        Filled in from your business profile. Change a line only if replies should show something different. Customers never see the name of the account your mailbox is connected with.
+      </span>
+      <div className="grid gap-2 sm:grid-cols-3">
+        <label className="grid gap-1 text-[12px] text-on-surface-variant">Trading name
+          <input className={input} maxLength={80} value={tradingName} disabled={saving} onChange={(event) => setTradingName(event.target.value)} />
+        </label>
+        <label className="grid gap-1 text-[12px] text-on-surface-variant">Sender name in their inbox
+          <input className={input} maxLength={60} value={senderName} disabled={saving} onChange={(event) => setSenderName(event.target.value)} />
+        </label>
+        <label className="grid gap-1 text-[12px] text-on-surface-variant">Phone number to quote
+          <input className={input} maxLength={30} value={replyPhone} disabled={saving} onChange={(event) => setReplyPhone(event.target.value)} />
+          {phoneNeedsSave ? <span className="text-[11px] text-on-surface-variant">This isn&apos;t a local number, so replies only quote it once you save it here.</span> : null}
+        </label>
+      </div>
+      <button type="button" disabled={saving}
+        onClick={() => onSave({ tradingName: keep(tradingName, start.tradingName), senderName: keep(senderName, start.senderName), replyPhone: phoneNeedsSave ? replyPhone : keep(replyPhone, start.replyPhone) })}
+        className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-on-primary disabled:opacity-50">Save how replies show your business</button>
+    </div>
+  );
+}
 
 /**
  * Settings → Sophie: the switch for Sophie sorting new email, and Pause
@@ -141,19 +233,19 @@ export function EmailSophieSettings() {
             <span className="block text-sm font-semibold text-on-surface">Sophie answers general questions herself</span>
             <span className="block text-xs text-on-surface-variant">
               When someone asks about your services, areas or policies and your published knowledge covers it, Sophie sends the answer without asking you.
-              She only uses what you published, checks every sentence, says she&apos;s an AI, and replies at most 5 times a day in one conversation, in your email hours.
+              She only uses what you published, checks every sentence, and replies at most 5 times a day in one conversation, in your email hours.
               If your knowledge doesn&apos;t cover it, or she isn&apos;t sure, it comes to you as a card. Pause stops it at once.
             </span>
             {settings.groundedTrial && !settings.groundedAutoSend ? (
               <span className="mt-1 block text-xs font-semibold text-on-surface">
                 {settings.groundedTrial.eligible
                   ? `You've sent her last ${settings.groundedTrial.needed} answers as written. You can let her answer herself now.`
-                  : `First, send her answers as written from the Sophie tab: ${settings.groundedTrial.sent} of ${settings.groundedTrial.needed} in a row so far.`}
+                  : `First, send her answers as written from the Sophie tab: ${settings.groundedTrial.sent} of ${settings.groundedTrial.needed} in a row so far. Only cards marked "Answer from your knowledge" count.`}
               </span>
             ) : null}
           </span>
           <input type="checkbox" role="switch" aria-label="Sophie answers general questions herself" checked={settings.groundedAutoSend === true}
-            disabled={saving || (settings.groundedAutoSend !== true && settings.groundedTrial?.eligible !== true)} onChange={event => void save({ groundedAutoSend: event.target.checked })}
+            disabled={saving || (settings.groundedAutoSend !== true && (settings.groundedTrial?.eligible !== true || settings.pilotReady === false))} onChange={event => void save({ groundedAutoSend: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
       )}
@@ -168,10 +260,41 @@ export function EmailSophieSettings() {
             </span>
           </span>
           <input type="checkbox" role="switch" aria-label="Sophie books requests from conversations" checked={settings.conversationBooking === true}
-            disabled={saving} onChange={event => void save({ conversationBooking: event.target.checked })}
+            disabled={saving || (settings.conversationBooking !== true && settings.pilotReady === false)} onChange={event => void save({ conversationBooking: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
       )}
+      {settings.enabled && settings.routineMailAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie files routine mail herself</span>
+            <span className="block text-xs text-on-surface-variant">
+              Promotions go to your Advertising folder and are marked read; supplier notices are marked read; automatic notices (bank statements, system emails)
+              are left alone. Nothing is sent to anyone and nothing is added to your records. Anything that looks risky, and everything about a customer, still comes to you.
+            </span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie files routine mail herself" checked={settings.routineMail === true}
+            disabled={saving} onChange={event => void save({ routineMail: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
+      {settings.enabled && settings.complaintAcknowledgeAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie acknowledges complaints herself</span>
+            <span className="block text-xs text-on-surface-variant">
+              For a complaint about lateness, a missed visit, unfinished or repeated work, quality, or no update, Sophie sends the short
+              &quot;sorry to hear that, I&apos;ve passed it on, we&apos;ll get back to you by...&quot; reply, opens a complaint case from your records and tells you at once.
+              She never admits fault, offers a visit, a refund or a discount. Complaints about damage, conduct, billing or safety, and anything unclear, always come to you.
+            </span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie acknowledges complaints herself" checked={settings.complaintAcknowledge === true}
+            disabled={saving || (settings.complaintAcknowledge !== true && settings.pilotReady === false)} onChange={event => void save({ complaintAcknowledge: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
+      {settings.enabled && <PilotChecklist items={settings.pilotChecklist} ready={settings.pilotReady !== false} />}
+      {settings.enabled && <IdentityEditor identity={settings.identity} defaults={settings.identityDefaults} saving={saving} onSave={(identity) => void save({ identity })} />}
       {settings.enabled && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>

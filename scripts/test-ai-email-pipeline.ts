@@ -51,7 +51,7 @@ test("the schema is strict: every field is required and the types come from the 
   };
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.properties.kind.enum, ["job_request", "custom:council_permits"]);
-  assert.equal(schema.required.length, 10);
+  assert.equal(schema.required.length, 11);
   assert.equal(schema.properties.extracted.required.length, 11);
 });
 
@@ -561,4 +561,38 @@ test("at most 20 strangers a day", async () => {
   await p.run();
   assert.equal(decisionOf(p).autoRegister, "limit");
   assert.equal(decisionOf(p).details, undefined);
+});
+
+test("the same email re-delivered under a new Message-ID is one email: one row to answer, nothing twice", async () => {
+  const p = pipeline();
+  assert.equal(await p.run(), "sorted:job_request");
+  p.table("email_messages").set("conn-a_m2", message({ providerMessageId: "m2", messageIdHeader: "<different@forwarder.example>" }));
+  assert.equal(await p.run({ ...EVENT, id: "email.received:conn-a_m2", entityId: "conn-a_m2" }), "duplicate_content");
+  const rows = [...p.table("ai_email_triage").values()];
+  assert.equal(rows.length, 2);
+  assert.deepEqual(rows.map((row) => row.status).sort(), ["ignored", "new"]);
+  assert.equal(p.calls.classify.length, 1, "the AI isn't asked twice");
+  assert.equal(p.calls.notify.length, 1, "the owner isn't told twice");
+  assert.equal(rows.filter((row) => row.contentKey).length, 2, "only a one-way key of the words is kept, never the words");
+});
+
+test("different words, a different sender, or the same words much later are different emails", async () => {
+  const words = pipeline();
+  await words.run();
+  words.table("email_messages").set("conn-a_m2", message({ providerMessageId: "m2", messageIdHeader: "<b@x>" }));
+  words.deps.openMailbox = async () => ({
+    getHeaders: async () => ({ headers: [], labels: [], inferenceClassification: null }),
+    getBody: async () => ({ text: "Also, can you do a power point in the garage?", html: null, attachments: [] }),
+  });
+  assert.equal(await words.run({ ...EVENT, id: "email.received:conn-a_m2", entityId: "conn-a_m2" }), "sorted:job_request");
+
+  const other = pipeline();
+  await other.run();
+  other.table("email_messages").set("conn-a_m2", message({ providerMessageId: "m2", messageIdHeader: "<c@x>", fromAddress: "someone.else@example.com" }));
+  assert.equal(await other.run({ ...EVENT, id: "email.received:conn-a_m2", entityId: "conn-a_m2" }), "sorted:job_request");
+
+  const later = pipeline();
+  await later.run();
+  later.table("email_messages").set("conn-a_m2", message({ providerMessageId: "m2", messageIdHeader: "<d@x>", sentAt: Timestamp.fromMillis(ENABLED_AT + 60_000 + 11 * 60_000) }));
+  assert.equal(await later.run({ ...EVENT, id: "email.received:conn-a_m2", entityId: "conn-a_m2" }), "sorted:job_request");
 });

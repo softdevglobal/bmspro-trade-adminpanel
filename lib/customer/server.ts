@@ -384,8 +384,21 @@ export async function ensureCustomerAccount(input: {
   const profileSnap = await ref.get();
   const profileData = profileSnap.data() ?? {};
   const welcomeAlreadySent = profileData.welcomeEmailSent === true;
-  const shouldSendWelcome =
+  let shouldSendWelcome =
     input.sendWelcomeEmail !== false && !welcomeAlreadySent;
+  // Several emails from the same new customer can be handled at the same moment. Each would issue a new invitation and
+  // replace the one before, so only the last email's link would work. The first run claims the invitation in a
+  // transaction; the others skip it. A claim older than two minutes (a run that died) can be taken again.
+  if (shouldSendWelcome) {
+    shouldSendWelcome = await adminDb.runTransaction(async (tx) => {
+      const fresh = (await tx.get(ref)).data() ?? {};
+      if (fresh.welcomeEmailSent === true) return false;
+      const claimed = typeof fresh.welcomeClaimedAt === "number" ? fresh.welcomeClaimedAt : 0;
+      if (claimed && Date.now() - claimed < 2 * 60_000) return false;
+      tx.set(ref, { welcomeClaimedAt: Date.now() }, { merge: true });
+      return true;
+    }).catch(() => false);
+  }
 
   let welcomeEmailSent = false;
   if (shouldSendWelcome) {
@@ -401,14 +414,15 @@ export async function ensureCustomerAccount(input: {
         activationUrl: created || profileData.activationRequired === true ? await issueActivationLink(uid, "customer") : null,
         context: input.context ?? null,
       });
-      if (welcomeEmailSent) {
-        await ref.set(
-          { welcomeEmailSent: true, updatedAt: FieldValue.serverTimestamp() },
-          { merge: true },
-        );
-      }
+      await ref.set(
+        welcomeEmailSent
+          ? { welcomeEmailSent: true, welcomeClaimedAt: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() }
+          : { welcomeClaimedAt: FieldValue.delete() },
+        { merge: true },
+      );
     } catch {
-      /* welcome email is best-effort */
+      /* welcome email is best-effort; release the claim so a later email can try again */
+      await ref.set({ welcomeClaimedAt: FieldValue.delete() }, { merge: true }).catch(() => undefined);
     }
   }
 

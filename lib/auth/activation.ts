@@ -5,6 +5,18 @@ import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
 import { resolveAppBaseUrl } from "@/lib/config/base-url";
 
+/**
+ * A customer's invitation never expires (the customer may read their email days later). It still works once: it is
+ * consumed on use, and a newer invitation replaces it. Owner and staff links keep their 24 hours. `expiresAt: null` means
+ * "never"; a missing or unreadable value counts as expired.
+ */
+export const ACTIVATION_TTL_MS = 24 * 60 * 60 * 1000;
+export function activationExpired(data: { expiresAt?: unknown } | undefined, now = Date.now()): boolean {
+  if (!data) return true;
+  if (data.expiresAt === null) return false;
+  return !(data.expiresAt instanceof Timestamp) || data.expiresAt.toMillis() <= now;
+}
+
 export function activationDigest(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -22,7 +34,7 @@ export async function issueActivationLink(uid: string, kind: "owner" | "customer
   const profile = adminDb.collection(kind === "customer" ? "customers" : "users").doc(uid);
   const batch = adminDb.batch();
   batch.set(adminDb.collection("account_activations").doc(digest), {
-    uid, kind, expiresAt: Timestamp.fromMillis(Date.now() + 24 * 60 * 60 * 1000),
+    uid, kind, expiresAt: kind === "customer" ? null : Timestamp.fromMillis(Date.now() + ACTIVATION_TTL_MS),
     consumed: false, createdAt: FieldValue.serverTimestamp(),
   });
   batch.update(profile, { activationDigest: digest });
@@ -71,7 +83,7 @@ export async function getActivationPreview(token: string): Promise<ActivationPre
   const digest = activationDigest(token);
   const snap = await adminDb.collection("account_activations").doc(digest).get();
   const data = snap.data();
-  if (!data || data.consumed || !(data.expiresAt instanceof Timestamp) || data.expiresAt.toMillis() <= Date.now()) return null;
+  if (!data || data.consumed || activationExpired(data)) return null;
   if (data.kind !== "customer") return null;
   const profile = (await adminDb.collection("customers").doc(data.uid).get()).data();
   if (!profile || profile.activationDigest !== digest) return null;
@@ -99,7 +111,7 @@ export async function activateAccountDetailed(token: string, password: string): 
   const activation = await adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const data = snap.data();
-    if (!data || data.consumed || !(data.expiresAt instanceof Timestamp) || data.expiresAt.toMillis() <= Date.now()) {
+    if (!data || data.consumed || activationExpired(data)) {
       throw new Error("This activation link has expired or has already been used. Reset your password to continue.");
     }
     const profile = await tx.get(adminDb.collection(data.kind === "customer" ? "customers" : "users").doc(data.uid));

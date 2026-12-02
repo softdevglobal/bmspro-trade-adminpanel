@@ -602,7 +602,7 @@ export function parseOptionalInspectionAddress(
 export function parseInspectionRequestInput(
   raw: unknown,
   timeZone?: string | null,
-  options?: { requireAddress?: boolean },
+  options?: { requireAddress?: boolean; optionalPhone?: boolean },
 ):
   | { ok: true; value: InspectionRequestInput }
   | { ok: false; error: string } {
@@ -628,7 +628,7 @@ export function parseInspectionRequestInput(
   if (!EMAIL_REGEX.test(email)) {
     return { ok: false, error: "Enter a valid email address." };
   }
-  if (!phone) return { ok: false, error: "Mobile number is required." };
+  if (!phone && !options?.optionalPhone) return { ok: false, error: "Mobile number is required." };
 
   const addressParsed = parseOptionalInspectionAddress(input.address);
   if (!addressParsed.ok) {

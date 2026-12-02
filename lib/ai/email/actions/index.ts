@@ -11,15 +11,17 @@ import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 import { cardPush, cardUrgency } from "../cards";
 import { EMAIL_DECISIONS_COLLECTION, EMAIL_TRIAGE_COLLECTION } from "../collections";
 import { DETAIL_ACTIONS, needsDetails } from "../details";
+import { guardRequest } from "../request-guard";
+import { serviceAreaFrom } from "../service-area";
 import { buildRuleDetails, claimRuleDetails } from "../rule-details";
 import { demoteRule, ruleStillActive } from "../rules";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailComplaintsEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
 import type { ActionResult, ActionResultStatus, EmailAction, EmailActionKind, EmailDecision } from "../types";
 import type { ActionContext, ActionDeps, ActionHandler } from "./context";
 import { markRead, moveFolder } from "./mailbox";
 import { createInspection, createJobRequest, saveCustomer } from "./customers";
 import { addBillItem, addCalendarReminder, ignore, linkThread, notifyOwner, pauseReminders } from "./records";
-import { notePreferredTime } from "./time-choice";
+import { checkChosenTime, notePreferredTime, timeChoiceOf } from "./time-choice";
 import { openComplaintCaseAction } from "./complaint";
 import { proposeReschedule } from "./reschedule";
 import { reply } from "./reply";
@@ -50,6 +52,9 @@ export const ACTION_HANDLERS: Record<EmailActionKind, ActionHandler> = {
   note_preferred_time: notePreferredTime,
   ignore,
 };
+
+/** Decisions Sophie makes alone: a learned rule, or one of the owner's own switches. */
+const SOPHIE_VIA: ReadonlySet<string> = new Set(["rule", "grounded", "conversation", "acknowledge", "routine"]);
 
 /** Never done under a rule, whatever it says: the owner decides each complaint (§10.1). */
 const NEVER_BY_RULE: ReadonlySet<EmailActionKind> = new Set(["open_complaint_case", "propose_reschedule"]);
@@ -112,7 +117,7 @@ function contextFor(deps: ActionDeps, triageId: string, loaded: { decision: Docu
     triageId,
     triage: loaded.triage,
     message: loaded.message,
-    authority: loaded.decision.via === "rule" || loaded.decision.via === "grounded" || loaded.decision.via === "conversation" ? "rule" : "owner",
+    authority: SOPHIE_VIA.has(String(loaded.decision.via)) ? "rule" : "owner",
     actorUid: String(loaded.decision.decidedBy ?? ""),
     decision: loaded.decision,
     action,
@@ -141,7 +146,7 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
   return db.runTransaction(async (tx) => {
     const [decisionSnap, triageSnap] = [await tx.get(decisionRef), await tx.get(triageRef)];
     const decision = decisionSnap.data();
-    if (!decision || (decision.via !== "rule" && decision.via !== "grounded" && decision.via !== "conversation") || decision.actionsStatus !== "pending") return false;
+    if (!decision || !SOPHIE_VIA.has(String(decision.via)) || decision.actionsStatus !== "pending") return false;
     const started = Object.values((decision.results ?? {}) as Record<string, ActionResult>).some((result) => result?.status !== "failed");
     if (started || triageSnap.data()?.decisionId !== triageId) return false;
     tx.delete(decisionRef);
@@ -185,16 +190,21 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   const settings = await getEmailSettings(deps.db, businessId);
   const env = deps.env ?? process.env;
   const flags = agentFlags(env);
-  const actions = (decision.actions ?? []) as EmailAction[];
+  let actions = (decision.actions ?? []) as EmailAction[];
   // A rule decision is checked again now: the exact rule version must still be approved and
   // automatic, and automatic actions still allowed. Otherwise the owner decides (T08).
   // "grounded": Sophie answered a general question herself because the owner switched that on (§8.4). It is
   // checked again now, like a rule: both the platform switch and the business's own switch must still be on.
-  const viaRule = decision.via === "rule" || decision.via === "grounded" || decision.via === "conversation";
+  const viaRule = SOPHIE_VIA.has(String(decision.via));
   let ruleLevel: AutomationLevel = "suggest";
   if (decision.via === "conversation") {
     // Checked again now: the owner's switch must still be on (conversation.ts).
     ruleLevel = settings.conversationBooking ? "auto" : "suggest";
+  } else if (decision.via === "routine") {
+    ruleLevel = settings.routineMail ? "auto" : "suggest";
+  } else if (decision.via === "acknowledge") {
+    // Checked again now: the owner's switch and the platform's complaint switch must still be on.
+    ruleLevel = settings.complaintAcknowledge && emailComplaintsEnabled(env) ? "auto" : "suggest";
   } else if (decision.via === "grounded") {
     ruleLevel = settings.groundedAutoSend && emailGroundedAutoSendEnabled(env) ? "auto" : "suggest";
   } else if (viaRule && typeof decision.ruleId === "string" && typeof decision.ruleVersion === "number") {
@@ -203,6 +213,35 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   const autoAllowed = emailAutoEnabled(env);
   const autoReplyAllowed = emailAutoReplyEnabled(env);
   const results: Partial<Record<EmailActionKind, ActionResult>> = { ...(decision.results ?? {}) };
+  // The actions read what the ones before them did (a "we've noted your time" reply needs the time noted).
+  decision.results = results;
+
+  // The customer picked an offered time (time-choice.ts): checked against the calendar now. A time that has been
+  // taken since, or an offer that has gone stale, is never noted; Sophie offers fresh times instead, or, with no
+  // times to offer or no calendar to read, the owner decides.
+  if (decision.via === "conversation" && ruleLevel === "auto" && autoAllowed && !settings.paused && actions.some((action) => action.kind === "note_preferred_time") && !results.note_preferred_time) {
+    const choice = timeChoiceOf(loaded.triage);
+    if (choice) {
+      const check = await checkChosenTime(deps, businessId, choice, now);
+      if (check.outcome === "gone" && check.free.length > 0) {
+        actions = [{ kind: "reply", template: "times_updated" }, { kind: "notify_owner", urgency: "today" }];
+        decision.actions = actions;
+        await decisionRef.set({ actions, actionsKey: actions.map((action) => action.kind).join("|"), guardedBy: "time_gone" }, { merge: true });
+      } else if (check.outcome !== "free") {
+        const text = check.outcome === "unavailable"
+          ? "I couldn't check your calendar, so I haven't noted the time they picked. I'm asking you."
+          : "The time they picked isn't free any more, and I have no other free times to offer, so I'm asking you.";
+        if (await returnToCard(deps, triageId, "NEEDS_OWNER", now, text)) {
+          await recordAgentAction(deps.db, {
+            businessId, eventId: `email.decided:${triageId}`, eventType: "email.decided",
+            actionKey: "return_to_owner", action: "return_to_owner", status: "suggested", reason: "NEEDS_OWNER",
+          }, now);
+          await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+          return "returned:time";
+        }
+      }
+    }
+  }
 
   // A learned rule that saves a customer or adds a request: Sophie fills in the details the owner would have
   // confirmed, from the email (rule-details.ts). Anything missing, or today's limit reached: back to a card.
@@ -213,9 +252,24 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
     // In a conversation the details come from every email the customer sent in the thread, gathered at sorting time.
     const collected = decision.via === "conversation" && decision.collected ? decision.collected : null;
     const triage = collected ? { ...loaded.triage, result: { ...(loaded.triage.result ?? {}), extracted: collected } } : loaded.triage;
-    const built = await buildRuleDetails(deps, { businessId, triage, kinds: actions.map((action) => action.kind) }, now);
-    const claimed = built.ok && await claimRuleDetails(deps, { businessId, triageId, details: built.details, requestInput: built.requestInput }, now);
-    if (!built.ok || !claimed) {
+    // A date that has already passed, or a place the business never goes to: Sophie adds nothing and offers no
+    // times. She asks for a new date, or says no politely, and tells the owner. A place on neither list is the owner's.
+    const extracted = ((triage.result ?? {}) as { extracted?: { preferredTimes?: string[]; suburb?: string; address?: string } }).extracted ?? {};
+    const sentAt = loaded.message?.sentAt instanceof Timestamp ? loaded.message.sentAt.toMillis() : now;
+    const guard = guardRequest({
+      preferredTimes: extracted.preferredTimes, suburb: extracted.suburb, address: extracted.address,
+      area: serviceAreaFrom(await deps.serviceAreas?.(businessId)), sentAt, now, timeZone: await deps.timeZone(businessId),
+    });
+    if (!guard.ok && guard.reason !== "area_unknown") {
+      actions = [{ kind: "reply", template: guard.reason === "past_date" ? "date_needed" : guard.reason === "date_unclear" ? "date_unclear" : "out_of_area" }, { kind: "notify_owner", urgency: "today" }];
+      decision.actions = actions;
+      await decisionRef.set({ actions, actionsKey: actions.map((action) => action.kind).join("|"), guardedBy: guard.reason }, { merge: true });
+    }
+    const built = !guard.ok && guard.reason === "area_unknown"
+      ? { ok: false as const, reason: "That place isn't on your list of where you work, so I'm asking you." }
+      : !guard.ok ? null : await buildRuleDetails(deps, { businessId, triage, kinds: actions.map((action) => action.kind) }, now);
+    const claimed = !!built && built.ok && await claimRuleDetails(deps, { businessId, triageId, details: built.details, requestInput: built.requestInput }, now);
+    if (built && (!built.ok || !claimed)) {
       const text = built.ok ? "I've already added the most I'm allowed to on my own today, so I'm asking you." : built.reason;
       if (await returnToCard(deps, triageId, "NEEDS_OWNER", now, text)) {
         await recordAgentAction(deps.db, {
@@ -225,7 +279,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
         await pushReturnedCard(deps, businessId, triageId, loaded.triage);
         return "returned:details";
       }
-    } else {
+    } else if (built?.ok) {
       decision.details = built.details;
       decision.requestInput = built.requestInput;
     }
@@ -261,7 +315,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
       neverAuto: (DETAIL_ACTIONS.includes(action.kind)
         && !(decision.via === "grounded" && action.kind === "save_customer")
         && !((decision.via === "rule" || decision.via === "conversation") && decision.details))
-        || NEVER_BY_RULE.has(action.kind),
+        || (NEVER_BY_RULE.has(action.kind) && !(decision.via === "acknowledge" && action.kind === "open_complaint_case")),
       dedupeKeyUsed: false,
       stillNeeded: loaded.message !== null || action.kind === "ignore",
       contact: null,

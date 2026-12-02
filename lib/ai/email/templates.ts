@@ -16,7 +16,11 @@ export const REPLY_TEMPLATE_IDS = [
   "request_received",
   "quote_request_received",
   "details_needed",
+  "date_needed",
+  "date_unclear",
+  "out_of_area",
   "time_noted",
+  "times_updated",
   "enquiry_received",
   "friendly_thanks",
   "compliment_thanks",
@@ -25,6 +29,7 @@ export const REPLY_TEMPLATE_IDS = [
   "hours_answer",
   "status_answer",
   "complaint_received",
+  "complaint_which_visit",
   "complaint_return_visit_offer",
   "complaint_follow_up",
   "reschedule_received",
@@ -62,6 +67,8 @@ export type ReplyFacts = {
   status?: StatusFact | null;
   /** For complaint_received: "9 am Thursday 4 December". */
   responseBy?: string | null;
+  /** For complaint_which_visit: the customer's visits still to come, as sentences from their own records. */
+  upcomingVisits?: string[] | null;
   /** For hours_answer, a verified customer only: one line about their visit in the next 7 days (§8.6). */
   visitLine?: string | null;
   /** For reschedule_received: the one open booking they mean, from their own records. */
@@ -80,6 +87,13 @@ export type ReplyFacts = {
   missingDetails?: string | null;
   /** For quote_request_received: the work site the customer wrote (never a signature address), when given. */
   siteAddress?: string | null;
+  /** For date_needed: the date they asked for that has already passed ("15 January 2024"). */
+  pastDate?: string | null;
+  /** For date_unclear: the date as written ("03/04") and what it could mean ("3 April or 4 March"). */
+  unclearDate?: string | null;
+  unclearReadings?: string | null;
+  /** For out_of_area: the place the business doesn't go to. */
+  areaPlace?: string | null;
   /** For request_received: free times from the calendar ("Tuesday 2 December, morning"), when the owner offers them. */
   freeTimes?: string[] | null;
 };
@@ -136,6 +150,35 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     requires: ["businessName", "missingDetails"],
     variants: [(facts) => `Happy to help with that. So we can add your request, could you send ${facts.missingDetails}? We'll then suggest some times that suit.`],
   },
+  // The date asked for has passed (request-guard.ts): ask for a new one. No times are offered and nothing is held.
+  date_needed: {
+    title: "Ask for a new date",
+    version: 1,
+    requires: ["businessName", "pastDate"],
+    variants: [(facts) => `Thanks for getting in touch${facts.serviceName ? ` about ${facts.serviceName}` : ""}. ${facts.pastDate} has already passed. Could you send a future date that suits you? Nothing has been booked.`],
+  },
+  // A day and month that could be read two ways (request-guard.ts unclearDate): ask which, offer nothing.
+  date_unclear: {
+    title: "Ask which date they mean",
+    version: 1,
+    requires: ["businessName", "unclearDate", "unclearReadings"],
+    variants: [(facts) => `Thanks for getting in touch${facts.serviceName ? ` about ${facts.serviceName}` : ""}. Could you confirm which date you mean by ${facts.unclearDate}? It could be ${facts.unclearReadings}. Nothing has been booked.`],
+  },
+  // The place is on the owner's "never go" list (service-area.ts): said once, politely, and nothing is offered.
+  out_of_area: {
+    title: "We don't work in that area",
+    version: 1,
+    requires: ["businessName", "areaPlace"],
+    variants: [(facts) => `Thanks for getting in touch. Sorry, we don't service ${facts.areaPlace}, so we can't quote or book work at that address.`],
+  },
+  // The time they picked is no longer free (or the offer is old): fresh times from the calendar, offered and never booked.
+  times_updated: {
+    title: "That time isn't free: other times",
+    version: 1,
+    requires: ["businessName", "freeTimes"],
+    variants: [() => "Thanks for getting back to us. That time is no longer available."],
+    after: (facts) => `These times are free at the moment: ${facts.freeTimes!.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked yet.`,
+  },
   // The customer picked one of the offered times (actions/time-choice.ts). Noted, never confirmed: the owner confirms.
   time_noted: {
     title: "Note the time they picked",
@@ -148,7 +191,7 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     title: "Thanks, tell us a bit more",
     version: 2,
     requires: ["businessName"],
-    variants: [(facts) => `Thanks for your email. Could you tell us a little more about what you need, and the suburb where the work is? ${team(facts) === "the team" ? "The team" : team(facts)} will then get back to you with the right answer.`],
+    variants: [(facts) => `Thanks for your email. Could you tell us a little more about what you need${facts.suburb ? "" : ", and the suburb where the work is"}? ${team(facts) === "the team" ? "The team" : team(facts)} will then get back to you with the right answer.`],
   },
   friendly_thanks: {
     title: "Thank you",
@@ -206,6 +249,17 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     version: 1,
     requires: ["businessName", "responseBy"],
     variants: [(facts) => `I'm sorry to hear about this, and thank you for letting us know. I've passed it to ${team(facts)}, and we'll get back to you by ${facts.responseBy}.`],
+  },
+  // The records show only a visit still to come, so "late" can't be that one. Ask which visit; admit nothing, open no case yet.
+  complaint_which_visit: {
+    title: "Which visit do you mean?",
+    version: 1,
+    requires: ["businessName", "upcomingVisits"],
+    variants: [(facts) => {
+      const visits = facts.upcomingVisits!;
+      const ours = visits.length === 1 ? `Our records show ${visits[0]}.` : `Our records show these visits: ${visits.join("; ")}.`;
+      return `I'm sorry to hear about this, and thank you for letting us know. Before I pass it on, I want to be sure I have the right visit. ${ours} I can't see one that has already taken place.\n\nCould you reply with the booking or request reference, and the day it happened? Once I have that, I'll pass it to ${team(facts)}.`;
+    }],
   },
   // §10.10: the owner chose these times. The wording offers a visit; it never admits fault or says a price.
   complaint_return_visit_offer: {
