@@ -26,7 +26,8 @@ const fixtures: Record<string, string> = {
     exports.adminDb = { collection: collection => ({ ...query([]), doc: () => ({
       get: async () => ({ data: () => collection === "users"
         ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
-        : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true }) }),
+        : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true,
+          sophieAgentName: globalThis.__aiOwnerBusinessAgentName }) }),
     }) }) };
   `,
   "lib/onboarding/server": `
@@ -979,4 +980,15 @@ test('default browser voice session fits the bridge with every owner feature ena
   assert.ok(session.instructions.length<=4000,`instructions are ${session.instructions.length} characters`);
   const names=session.tools.map(tool=>tool.name);
   assert.equal(new Set(names).size,names.length);
+});
+
+test('custom agent name overrides legacy Sophie wording in owner session', async t=>{
+  const state=globalThis as typeof globalThis & { __aiOwnerBusinessAgentName?: string };
+  state.__aiOwnerBusinessAgentName='Lilly';
+  t.after(()=>{delete state.__aiOwnerBusinessAgentName;});
+  setEnv(t,{AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret});
+  const session=await startSession(t);
+  assert.match(session.instructions,/You are Lilly/);
+  assert.match(session.instructions,/use Lilly, never Sophie/);
+  assert.ok(session.instructions.length<=4000);
 });
