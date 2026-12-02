@@ -1,6 +1,7 @@
 import "server-only";
 import type { VoiceBusiness } from "../../config";
 import { businessProfileAllowed } from "@/lib/auth/access-state";
+import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 
 /**
  * Every MCP request checks current business state. Authorization must not reuse
@@ -30,7 +31,8 @@ export async function createTradeServiceTools(binding: VoiceBusiness) {
     profile: async () => {
       const data = await business();
       return { brand: "trade", ...binding, businessName: data.businessName, address: data.businessAddress,
-        phone: data.businessPhone, email: data.businessEmail, timezone: data.timezone || "Australia/Melbourne" };
+        phone: data.businessPhone, email: data.businessEmail, timezone: data.timezone || "Australia/Melbourne",
+        agentName: agentName(data.sophieAgentName), agentVoice: agentVoice(data.sophieAgentVoice) };
     },
     services: async () => {
       // Both reads at once; if the business is inactive, business() throws and nothing is returned.

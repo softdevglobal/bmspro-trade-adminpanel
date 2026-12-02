@@ -1,4 +1,5 @@
 import { authenticateVoiceBridgeCredential } from "@/lib/ai/config";
+import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 
 export const runtime = "nodejs";
 const json = (value: unknown, status = 200, timing?: string) => Response.json(value, {
@@ -24,7 +25,8 @@ export async function POST(request: Request) {
     if (route.state === "unmapped") return json({ matched: false, did: auth.did });
     const { businessName, timezone } = route.business;
     const profile = typeof businessName === "string" && businessName.trim()
-      ? { businessName, timezone: timezone || "Australia/Melbourne" }
+      ? { businessName, timezone: timezone || "Australia/Melbourne",
+          agentName: agentName(route.business.sophieAgentName), agentVoice: agentVoice(route.business.sophieAgentVoice) }
       : undefined;
     return json({ matched: true, brand: "trade", ...route.binding, profile,
       forwardingExtension: route.forwardingExtension, ...(route.callback && { callback: route.callback }) }, 200, timing);

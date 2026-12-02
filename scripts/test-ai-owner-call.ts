@@ -952,3 +952,31 @@ test('owner Deepgram never silently falls back when public endpoint is missing o
   const upstream=t.mock.method(globalThis,'fetch',async()=>{throw Error('must not call provider')});
   assert.equal((await POST(offer('owner'))).status,503);assert.equal(upstream.mock.callCount(),0);
 });
+
+test('Deepgram setup reports the bridge status without exposing its response body',async t=>{
+  setEnv(t,{AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret,
+    AI_OWNER_VOICE_DEEPGRAM_ENABLED:'true',AI_OWNER_VOICE_PUBLIC_WS_URL:'wss://voice.example.test/owner-voice/audio'});
+  const {POST}=await import('../app/api/ai/owner-call/route');
+  let upstreamStatus=400;
+  t.mock.method(console,'error',()=>undefined);
+  t.mock.method(globalThis,'fetch',async()=>new Response('PRIVATE UPSTREAM TEXT',{status:upstreamStatus}));
+  for(const status of [400,401,404,429,502]){
+    upstreamStatus=status;
+    const response=await POST(offer('owner'));
+    assert.equal(response.status,status===429?429:502);
+    const data=await response.json();
+    assert.match(data.error,new RegExp(`bridge HTTP ${status}`));
+    assert.ok(!data.error.includes('PRIVATE UPSTREAM TEXT'));
+    assert.ok(!data.error.includes(secret));
+  }
+});
+
+test('default browser voice session fits the bridge with every owner feature enabled', async t=>{
+  setEnv(t,{...ALL_FLAGS,AI_OWNER_VOICE_CUSTOMERS_ENABLED:'true',AI_OWNER_VOICE_VISITS_ENABLED:'true',
+    AI_OWNER_VOICE_SCHEDULED_CALLS_ENABLED:'true',AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED:'true',
+    AI_OWNER_VOICE_DEEPGRAM_ENABLED:undefined,AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret});
+  const session=await startSession(t);
+  assert.ok(session.instructions.length<=4000,`instructions are ${session.instructions.length} characters`);
+  const names=session.tools.map(tool=>tool.name);
+  assert.equal(new Set(names).size,names.length);
+});
