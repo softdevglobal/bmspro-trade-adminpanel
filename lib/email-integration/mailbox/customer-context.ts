@@ -87,6 +87,10 @@ export function buildCustomerContext(
         code: text(data.requestCode) || "Site inspection",
         status: text(data.status) || "pending",
         date: millis(data.createdAt),
+        // The confirmed visit lives on the request's scheduled slot, not on when it was made.
+        visitDate: /^\d{4}-\d{2}-\d{2}$/.test(text(data.scheduledSlot?.date)) ? text(data.scheduledSlot.date) : null,
+        startTime: /^\d{2}:\d{2}$/.test(text(data.scheduledStartTime)) ? text(data.scheduledStartTime) : null,
+        endTime: /^\d{2}:\d{2}$/.test(text(data.scheduledEndTime)) ? text(data.scheduledEndTime) : null,
       })),
       5,
     ),

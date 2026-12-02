@@ -18,6 +18,9 @@ import { redactPersonalData, scanKnowledgeText } from "@/lib/ai/learning/redact"
  */
 
 export const GROUNDED_MAX_PASSAGES = 4;
+/** When the customer asked several things, each question searches on its own, so the answer may draw on a few more passages. */
+export const GROUNDED_MAX_PASSAGES_MULTI = 6;
+const GROUNDED_MAX_QUESTIONS = 4;
 export const GROUNDED_MAX_SENTENCES = 6;
 const SENTENCE_MAX_CHARS = 300;
 const QUESTION_MAX_CHARS = 300;
@@ -49,6 +52,8 @@ export type GroundedInput = {
   subject: string;
   /** The plain text of the email. Never stored. */
   text: string;
+  /** Each separate question the customer asked, as the sorter read them. Each gets its own search. */
+  questions?: string[];
 };
 
 type Sentence = { text: string; sourceId: string };
@@ -171,20 +176,37 @@ export function figuresBacked(sentence: string, passage: string): boolean {
 
 export async function generateGroundedDraft(deps: GroundedDeps, input: GroundedInput): Promise<GroundedDraft> {
   const none = (reason: GroundedNone): GroundedDraft => ({ status: "none", reason });
-  const question = searchQuestion(input.subject, input.text);
-  if (question.length < 3) return none("no_knowledge");
+  const whole = searchQuestion(input.subject, input.text);
+  // One search per question the customer asked (so the second question isn't lost in a blended query), plus the whole
+  // email as a fallback when the sorter listed none. Never more than four searches.
+  const asked = (input.questions ?? []).map((question) => redactPersonalData(clean(question, QUESTION_MAX_CHARS))).filter((question) => question.length >= 3);
+  const queries = asked.length >= 2 ? asked.slice(0, GROUNDED_MAX_QUESTIONS) : [whole];
+  if (queries.every((query) => query.length < 3)) return none("no_knowledge");
 
   // The business id is a parameter from the verified triage event, never from the email.
   let found: GroundedPassage[];
   try {
-    found = await deps.search(input.businessId, question);
+    const lists = await Promise.all(queries.map((query) => deps.search(input.businessId, query)));
+    // Round-robin, so every question's best passage is in before any question's second one.
+    found = [];
+    const seenText = new Set<string>();
+    for (let rank = 0; rank < Math.max(...lists.map((list) => list.length)); rank++) {
+      for (const list of lists) {
+        const passage = list[rank];
+        if (!passage || seenText.has(`${passage.sourceId}
+${passage.text}`)) continue;
+        seenText.add(`${passage.sourceId}
+${passage.text}`);
+        found.push(passage);
+      }
+    }
   } catch (error) {
     console.error("[ai/email] knowledge search failed", (error as Error)?.name, (error as Error)?.message?.slice(0, 200));
     return none("search_failed");
   }
   const passages = found
     .filter((passage) => passage.sourceId && passage.text.trim())
-    .slice(0, GROUNDED_MAX_PASSAGES)
+    .slice(0, queries.length > 1 ? GROUNDED_MAX_PASSAGES_MULTI : GROUNDED_MAX_PASSAGES)
     .map((passage) => ({ sourceId: passage.sourceId, title: clean(passage.title, 120), text: passage.text.slice(0, PASSAGE_MAX_CHARS) }));
   if (passages.length === 0) return none("no_knowledge");
   const byId = new Map(passages.map((passage) => [passage.sourceId, passage]));

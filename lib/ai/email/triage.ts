@@ -533,7 +533,7 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     && result.flags.length === 0 && flags.length === 0 && command === null
     && deps.groundedDraft && emailGroundedDraftsEnabled(env)
   ) {
-    const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text })
+    const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text, questions: result.questions })
       .catch((error): GroundedDraft => { console.error("[ai/email] grounded draft failed", (error as Error)?.name); return { status: "none", reason: "ai_failed" }; });
     grounded = { ...draft, at: now };
   }
@@ -583,7 +583,7 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     // The owner's own complaint guide, when it is in their published knowledge (complaint-ack.ts).
     let useGuide = false;
     if (deps.groundedDraft && emailGroundedDraftsEnabled(env)) {
-      const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text })
+      const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text, questions: result.questions })
         .catch((): GroundedDraft => ({ status: "none", reason: "ai_failed" }));
       if (complaintGuideDraftUsable(draft)) { grounded = { ...draft, at: now }; useGuide = true; }
     }

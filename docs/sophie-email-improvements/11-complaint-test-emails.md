@@ -162,7 +162,7 @@ Sam has a visit booked in the future (for example a confirmed inspection on Thu 
     Expected: **no case is opened.** Sophie replies "Which visit do you mean?": it names the visit on record (reference, day, window), says she can't see one that has already happened, and asks for the reference and the day. She admits no fault and promises nothing. The owner is still told.
 37. Reply in the same thread with a real visit's reference, for example `BK XXXXXXXX`, or the day it happened when only one visit matches.
 
-    Expected: the case now opens, linked to that visit, with the usual "passed on" reply.
+    Expected, **not yet verified end to end:** if the AI reads the answer as a complaint and picks up the reference, the case opens linked to that visit with the usual "passed on" reply (the reply gate allows it: up to 5 automatic replies a day per thread, 60 seconds apart). If it reads it as something else, you get an ordinary card. Round 3 says replies to a complaint thread get no automatic answer, so record which of these happens.
 38. Same email as 36 from a sender who is not a verified customer.
 
     Expected: the usual case and reply. Booking details are never shown to someone who isn't verified.

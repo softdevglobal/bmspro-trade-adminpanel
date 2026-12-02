@@ -131,6 +131,19 @@ test("the reply gate: a rule's reply passes every check", () => {
   assert.equal(gate({ text: "Card 4111 1111 1111 1111" }).outcome, "ask");
 });
 
+test("testing switch: the volume limits go off, every safety check stays on", () => {
+  const off = (overrides: Partial<ReplyGateFacts> = {}) => gate({ limitsDisabled: true, ...overrides });
+  assert.deepEqual(off({ lastSophieReplyAt: NOON - 10_000, threadRepliesToday: 9 }), { outcome: "send" }, "no per-conversation cap, no gap");
+  assert.deepEqual(off({ now: NIGHT }), { outcome: "send" }, "no email hours");
+  assert.deepEqual(off({ repliesToday: 5000, dailyCap: 1 }), { outcome: "send" }, "no daily cap");
+  assert.equal(off({ neverReply: true }).outcome, "skip");
+  assert.equal(off({ optedOut: true }).outcome, "skip");
+  assert.equal(off({ personRequested: true }).outcome, "ask");
+  assert.equal(off({ threadChanged: true }).outcome, "ask");
+  assert.equal(off({ autoReplyAllowed: false }).outcome, "ask");
+  assert.equal(off({ text: "Our BSB and account number are below" }).outcome, "ask");
+});
+
 test("outside 7 am to 8 pm a rule's reply waits; the owner's own answer goes now", () => {
   assert.deepEqual(gate({ now: NIGHT }), { outcome: "hold", reason: "OUTSIDE_HOURS", until: SEVEN_AM });
   assert.deepEqual(gate({ now: NIGHT, authority: "owner", autoReplyAllowed: false }), { outcome: "send" });

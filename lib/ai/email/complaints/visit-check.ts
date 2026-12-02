@@ -26,7 +26,8 @@ export type VisitCheck =
   /** The records show only a visit still to come: ask which visit, open no case. */
   | { outcome: "which_visit"; upcoming: UpcomingVisit[] };
 
-type InspectionRecord = { code: string; status: string; date: number | null };
+/** `visitDate` is the confirmed visit day. `date` (when the request was made) says nothing about the visit. */
+type InspectionRecord = { code: string; status: string; date: number | null; visitDate?: string | null; startTime?: string | null; endTime?: string | null };
 
 const DONE_STATUSES = new Set(["completed", "cancelled", "canceled", "declined", "rejected", "closed", "missed"]);
 const OPEN_JOB = new Set(["awaiting", "scheduled", "ongoing"]);
@@ -60,10 +61,11 @@ export function checkComplaintVisit(input: {
   }
   for (const inspection of input.inspections) {
     if (DONE_STATUSES.has(inspection.status.toLowerCase())) continue;
-    const date = inspection.date === null ? null : localDay(inspection.date, input.timeZone);
-    // Not yet happened: a day still ahead, or no day set yet.
-    if (date !== null && date <= today) continue;
-    upcoming.push({ code: inspection.code, kind: "inspection", date, startTime: null, endTime: null });
+    // Not yet happened: a confirmed day still ahead, or still waiting for a time. A visit with no day on record that
+    // isn't waiting for one is left out: we can't say it hasn't happened.
+    const date = inspection.visitDate ?? null;
+    if (date !== null ? date <= today : inspection.status.toLowerCase() !== "pending") continue;
+    upcoming.push({ code: inspection.code, kind: "inspection", date, startTime: inspection.startTime ?? null, endTime: inspection.endTime ?? null });
   }
   if (upcoming.length === 0) return { outcome: "proceed" };
 

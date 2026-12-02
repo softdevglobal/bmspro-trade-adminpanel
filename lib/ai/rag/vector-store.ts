@@ -21,15 +21,19 @@ export type ReplaceChunksInput = {
 };
 
 /**
- * Published passages per business for keyword matching, kept for a minute on this
- * server so a call's lookups don't re-read them. A newly published entry becomes
- * keyword-searchable within that minute (search by meaning sees it at once).
+ * Published passages per business for keyword matching, kept briefly on this server so a
+ * call's lookups don't re-read them. The server that publishes, edits or removes an entry
+ * clears its own cache at once; other server instances learn within the cache time
+ * (`AI_KNOWLEDGE_KEYWORD_CACHE_SECONDS`, 1 to 300, default 15). Search by meaning sees it at once.
  *
  * A business with more than KEYWORD_MAX_PASSAGES passages is too big to hold in
  * memory. For those, each question asks Firestore for the passages that contain
  * one of its words (the `terms` field), so no passage is ever skipped.
  */
-const KEYWORD_CACHE_TTL_MS = 60_000;
+const keywordCacheTtlMs = (env: Readonly<Record<string, string | undefined>> = process.env) => {
+  const seconds = Number(env.AI_KNOWLEDGE_KEYWORD_CACHE_SECONDS?.trim());
+  return (Number.isFinite(seconds) && seconds >= 1 && seconds <= 300 ? seconds : 15) * 1000;
+};
 export const KEYWORD_MAX_PASSAGES = 8000;
 const KEYWORD_QUERY_LIMIT = 1000;
 type KeywordIndex = { complete: true; passages: KnowledgePassage[]; total: number } | { complete: false; total: number };
@@ -134,7 +138,7 @@ export function createVectorStore(db: Firestore) {
           ? { complete: true, passages: toPassages(snapshot, businessId), total: snapshot.size }
           : { complete: false, total: (await published.count().get()).data().count };
         if (keywordCache.size > 200) keywordCache.clear();
-        index = { ...fresh, expiresAt: Date.now() + KEYWORD_CACHE_TTL_MS };
+        index = { ...fresh, expiresAt: Date.now() + keywordCacheTtlMs() };
         keywordCache.set(businessId, index);
       }
       if (index.complete) return { passages: index.passages, total: index.total };

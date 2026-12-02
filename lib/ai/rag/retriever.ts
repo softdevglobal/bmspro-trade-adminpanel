@@ -168,12 +168,19 @@ export async function searchPassages(deps: RetrieverDependencies, businessId: st
   })();
   const [byMeaning, byKeyword] = await Promise.all([byMeaningSearch, byKeywordSearch]);
 
-  // Exact word matches first, then matches by meaning, without repeats.
+  // Light re-ranking, no extra AI call: a passage that BOTH the exact words and the meaning point to is the strongest
+  // evidence, so it goes first. Then exact word matches, then the rest by meaning (closest first), without repeats.
   const key = (hit: KnowledgePassage) => `${hit.sourceId}\n${hit.text}`;
   const distanceOf = new Map(byMeaning.map(hit => [key(hit), hit.distance]));
   const keywordKeys = new Set(byKeyword.map(key));
+  const bothSearches = (hit: KnowledgePassage) => keywordKeys.has(key(hit)) && distanceOf.has(key(hit));
+  const ranked = [
+    ...byKeyword.filter(bothSearches).sort((a, b) => (distanceOf.get(key(a)) ?? 2) - (distanceOf.get(key(b)) ?? 2)),
+    ...byKeyword.filter(hit => !bothSearches(hit)),
+    ...[...byMeaning].sort((a, b) => a.distance - b.distance),
+  ];
   const seen = new Set<string>();
-  const hits = [...byKeyword, ...byMeaning].filter(hit => {
+  const hits = ranked.filter(hit => {
     if (seen.has(key(hit))) return false;
     seen.add(key(hit));
     return true;
