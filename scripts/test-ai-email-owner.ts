@@ -14,6 +14,7 @@ import { buildDailySummary, summaryDue, type SummaryRow } from "../lib/ai/email/
 import type { EmailTriageResult } from "../lib/ai/email/types";
 import { waitingDigestMessage } from "../lib/email-integration/mailbox/digest";
 import { fillFromSavedCustomers, savedCustomerDetails } from "../lib/ai/email/customer-prefill";
+import { parseEditedReply, tidyReplyText } from "../lib/ai/email/edited-reply";
 import { fakeFirestore, type Row } from "./fake-firestore";
 
 const NOW = Date.UTC(2026, 10, 26, 6, 0); // 5 pm in Melbourne (AEDT)
@@ -149,8 +150,8 @@ function decisionSetup(rowOverrides: Row = {}) {
   table("ai_email_triage").set(ID(1), row(rowOverrides));
   const saved: NewExample[] = [];
   const memory = { save: async (example: NewExample) => { saved.push(example); return example.decisionId; } } as unknown as EmailMemory;
-  const decide = (choice: CardChoice, triageId = ID(1), businessId = "business-a") =>
-    decideCard(db, { businessId, triageId, actorUid: "owner-a", via: "app", choice, kinds: KINDS, memory }, NOW);
+  const decide = (choice: CardChoice, triageId = ID(1), businessId = "business-a", editedReply?: unknown) =>
+    decideCard(db, { businessId, triageId, actorUid: "owner-a", via: "app", choice, kinds: KINDS, memory, editedReply }, NOW);
   return { db, table, saved, decide };
 }
 
@@ -360,4 +361,38 @@ test("the summary: waiting, new kinds, kind words, and private only as a count",
 
 test("an empty day sends no push", () => {
   assert.equal(buildDailySummary({ recent: [], waiting: [], now: NOW, timeZone: "Australia/Melbourne" }).push, null);
+});
+
+// ---- The owner's own wording for a reply ("Edit this reply") ----------------------------------------------------
+
+test("the owner's edited reply is saved with their answer, is never counted as 'the same answer', and must be a reply they chose", async () => {
+  const { table, decide } = decisionSetup();
+  const wording = { template: "request_received", body: "Hi Priya,\r\n\r\n\r\n\r\nThanks for your email. Dan will call you this afternoon to sort out a time.   \r\n\r\nCheers,\r\nDan" };
+  const ok = await decide({ choice: "confirm" }, ID(1), "business-a", wording);
+  assert.ok(ok.ok);
+  assert.equal(ok.decision.replyEdited, true);
+  assert.deepEqual(ok.decision.editedReply, { template: "request_received", body: "Hi Priya,\n\nThanks for your email. Dan will call you this afternoon to sort out a time.\n\nCheers,\nDan" }, "tidied, nothing else changed");
+  assert.deepEqual((table("ai_email_decisions").get(ID(1)) as { editedReply: unknown }).editedReply, ok.decision.editedReply);
+});
+
+test("an edited reply is refused when it isn't a reply in the answer, is empty, or is too long", async () => {
+  const none = decisionSetup();
+  const notChosen = await none.decide({ choice: "confirm", actions: [{ kind: "notify_owner", urgency: "today" }] }, ID(1), "business-a", { template: "request_received", body: "Hi, we will be in touch soon." });
+  assert.deepEqual([notChosen.ok, !notChosen.ok && notChosen.status], [false, 400]);
+  const short = decisionSetup();
+  assert.equal((await short.decide({ choice: "confirm" }, ID(1), "business-a", { template: "request_received", body: "Hi" })).ok, false);
+  const long = decisionSetup();
+  assert.equal((await long.decide({ choice: "confirm" }, ID(1), "business-a", { template: "request_received", body: "x".repeat(3_001) })).ok, false);
+  const other = decisionSetup();
+  assert.equal((await other.decide({ choice: "ignore" }, ID(1), "business-a", { template: "request_received", body: "Hi, we will be in touch soon." })).ok, true, "only 'Do this' carries an edit: for the rest it is ignored");
+  assert.equal(other.table("ai_email_decisions").get(ID(1))?.editedReply, undefined);
+});
+
+test("the edited-reply parser keeps the owner's words, only tidied", () => {
+  assert.deepEqual(parseEditedReply(undefined, []), { ok: true, value: null });
+  const actions = [{ kind: "reply", template: "request_received" }] as const;
+  assert.deepEqual(parseEditedReply({ template: "request_received", body: "  Hello there, thanks.\u200b  " }, actions), { ok: true, value: { template: "request_received", body: "Hello there, thanks." } });
+  assert.equal(parseEditedReply({ template: "enquiry_received", body: "Hello there, thanks." }, actions).ok, false);
+  assert.equal(parseEditedReply({ template: "request_received" }, actions).ok, false);
+  assert.equal(tidyReplyText("a\n\n\n\nb"), "a\n\nb");
 });

@@ -4,7 +4,8 @@ import { findComplaintJob, type ComplaintJob } from "../complaints/find-job";
 import { createStaffQuestion } from "../complaints/staff-questions";
 import { emailComplaintsEnabled, staffQuestionsEnabled } from "../settings";
 import type { ComplaintType, EmailTriageResult } from "../types";
-import type { ActionHandler } from "./context";
+import { checkComplaintVisit, type VisitCheck } from "../complaints/visit-check";
+import type { ActionContext, ActionHandler } from "./context";
 import { Timestamp } from "firebase-admin/firestore";
 
 /**
@@ -28,6 +29,19 @@ const NOTE: Record<"not_found" | "several" | "none_recent", string> = {
   none_recent: "I couldn't find a visit in the last 30 days to link.",
 };
 
+/**
+ * Does the customer's complaint match their records? Only for a verified customer; anyone else gets the usual path.
+ * "which_visit" means the only visit on record is still to come, so the complaint can't be about it.
+ */
+export async function complaintVisitCheck(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message">, now: number): Promise<VisitCheck> {
+  const { deps, businessId, triage, message } = context;
+  const email = typeof message?.fromAddress === "string" ? message.fromAddress.trim().toLowerCase() : typeof triage.sender?.address === "string" ? triage.sender.address.toLowerCase() : null;
+  if (!email || !VERIFIED.has(String(triage.identity))) return { outcome: "proceed" };
+  const result = (triage.result ?? null) as EmailTriageResult | null;
+  const [jobs, records, timeZone] = await Promise.all([deps.complaintJobs(businessId, email), deps.customerRecords(businessId, email), deps.timeZone(businessId)]);
+  return checkComplaintVisit({ jobRef: result?.jobRef ?? null, jobs, inspections: records?.inspections ?? [], now, timeZone });
+}
+
 export const openComplaintCaseAction: ActionHandler = {
   async run(context) {
     const { deps, businessId, triage, message, now } = context;
@@ -37,6 +51,11 @@ export const openComplaintCaseAction: ActionHandler = {
     const result = (triage.result ?? null) as EmailTriageResult | null;
     if (result?.complaintType === "safety") {
       return { status: "manual", summary: "This is a safety complaint, so you and the safety reply come first. I didn't open a case." };
+    }
+    // The records show only a visit still to come: ask which visit they mean first, and open the case once they say.
+    const check = await complaintVisitCheck(context, now);
+    if (check.outcome === "which_visit") {
+      return { status: "done", summary: `I didn't open a case yet: they say a visit went wrong, but their only visit on record (${check.upcoming.map((visit) => visit.code).join(", ")}) is still to come. I've asked which visit they mean.` };
     }
     const timeZone = await deps.timeZone(businessId);
     const email = typeof message?.fromAddress === "string" ? message.fromAddress.trim().toLowerCase() : typeof triage.sender?.address === "string" ? triage.sender.address.toLowerCase() : null;

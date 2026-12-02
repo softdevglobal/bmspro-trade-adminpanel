@@ -373,7 +373,9 @@ test("the owner's details: name and phone always, and a request also needs the w
     parseCardDetails(raw, { kinds, email: "priya@customer.example", timeZone: MEL });
   assert.deepEqual(check(null, ["save_customer"]), { ok: false, error: "Check the customer's details first." });
   assert.deepEqual(check({ ...CONFIRMED, fullName: " " }, ["save_customer"]), { ok: false, error: "Add the customer's name." });
-  assert.deepEqual(check({ ...CONFIRMED, phone: "12" }, ["save_customer"]), { ok: false, error: "Add the customer's phone number." });
+  assert.deepEqual(check({ ...CONFIRMED, phone: "12" }, ["save_customer"]), { ok: false, error: "That phone number looks too short. Fix it, or clear the box." });
+  const noPhone = check({ ...CONFIRMED, phone: "" }, ["save_customer", "create_inspection"]);
+  assert.ok(noPhone.ok && noPhone.details.phone === "" && noPhone.requestInput?.customer.phone === "", "no phone number is fine");
   const customerOnly = check(CONFIRMED, ["save_customer"]);
   assert.ok(customerOnly.ok && customerOnly.requestInput === null);
 
@@ -600,12 +602,11 @@ test("an approved rule saves the customer and adds a pending job request from th
   assert.equal(s.decision().detailsBy, "sophie");
 });
 
-test("a rule never guesses: missing phone, a spoofable sender or a full calendar goes back to a card", async () => {
+test("a rule never guesses: a spoofable sender or a full calendar goes back to a card, but a missing phone is fine", async () => {
   const noPhone = ruleSetup({ result: { ...JOB_RESULT, extracted: { ...JOB_RESULT.extracted, phone: undefined } } });
-  assert.equal(await noPhone.runNow(), "returned:details");
-  assert.match(String(noPhone.table("ai_email_triage").get(TRIAGE_ID)?.ruleReason), /phone/);
-  assert.deepEqual([noPhone.calls.ensured.length, noPhone.calls.requests.length], [0, 0]);
-  assert.equal(noPhone.table("ai_email_decisions").get(TRIAGE_ID), undefined, "the owner's answer replaces it");
+  assert.equal(await noPhone.runNow(), "actions:done");
+  assert.deepEqual([noPhone.calls.ensured.length, noPhone.calls.requests.length], [1, 1]);
+  assert.equal(noPhone.calls.ensured[0].phone, "", "registered without a phone number");
 
   const spoofable = ruleSetup({ authResult: "fail" });
   assert.equal(await spoofable.runNow(), "returned:details");
@@ -703,7 +704,9 @@ test("the customer's pick is read only among the offered times, and anything unc
 
 test("a day the customer already named goes first on the request Sophie adds", async () => {
   // Name the third free day from tomorrow by its weekday.
-  const third = new Date(Date.now() + 3 * 86_400_000);
+  // The calendar is open Monday to Friday: pick the first weekday at least three days ahead, whatever day it is today.
+  let third = new Date(Date.now() + 3 * 86_400_000);
+  while ([0, 6].includes(third.getUTCDay())) third = new Date(third.getTime() + 86_400_000);
   const weekday = third.toLocaleDateString("en-AU", { weekday: "long", timeZone: "UTC" });
   const s = setup({
     actions: [{ kind: "create_inspection" }],

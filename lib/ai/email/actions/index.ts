@@ -15,7 +15,7 @@ import { guardRequest } from "../request-guard";
 import { serviceAreaFrom } from "../service-area";
 import { buildRuleDetails, claimRuleDetails } from "../rule-details";
 import { demoteRule, ruleStillActive } from "../rules";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailComplaintsEnabled, emailGroundedAutoSendEnabled, getEmailSettings } from "../settings";
 import type { ActionResult, ActionResultStatus, EmailAction, EmailActionKind, EmailDecision } from "../types";
 import type { ActionContext, ActionDeps, ActionHandler } from "./context";
 import { markRead, moveFolder } from "./mailbox";
@@ -52,6 +52,9 @@ export const ACTION_HANDLERS: Record<EmailActionKind, ActionHandler> = {
   note_preferred_time: notePreferredTime,
   ignore,
 };
+
+/** Decisions Sophie makes alone: a learned rule, or one of the owner's own switches. */
+const SOPHIE_VIA: ReadonlySet<string> = new Set(["rule", "grounded", "conversation", "acknowledge", "routine"]);
 
 /** Never done under a rule, whatever it says: the owner decides each complaint (§10.1). */
 const NEVER_BY_RULE: ReadonlySet<EmailActionKind> = new Set(["open_complaint_case", "propose_reschedule"]);
@@ -114,7 +117,7 @@ function contextFor(deps: ActionDeps, triageId: string, loaded: { decision: Docu
     triageId,
     triage: loaded.triage,
     message: loaded.message,
-    authority: loaded.decision.via === "rule" || loaded.decision.via === "grounded" || loaded.decision.via === "conversation" ? "rule" : "owner",
+    authority: SOPHIE_VIA.has(String(loaded.decision.via)) ? "rule" : "owner",
     actorUid: String(loaded.decision.decidedBy ?? ""),
     decision: loaded.decision,
     action,
@@ -143,7 +146,7 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
   return db.runTransaction(async (tx) => {
     const [decisionSnap, triageSnap] = [await tx.get(decisionRef), await tx.get(triageRef)];
     const decision = decisionSnap.data();
-    if (!decision || (decision.via !== "rule" && decision.via !== "grounded" && decision.via !== "conversation") || decision.actionsStatus !== "pending") return false;
+    if (!decision || !SOPHIE_VIA.has(String(decision.via)) || decision.actionsStatus !== "pending") return false;
     const started = Object.values((decision.results ?? {}) as Record<string, ActionResult>).some((result) => result?.status !== "failed");
     if (started || triageSnap.data()?.decisionId !== triageId) return false;
     tx.delete(decisionRef);
@@ -192,11 +195,16 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
   // automatic, and automatic actions still allowed. Otherwise the owner decides (T08).
   // "grounded": Sophie answered a general question herself because the owner switched that on (§8.4). It is
   // checked again now, like a rule: both the platform switch and the business's own switch must still be on.
-  const viaRule = decision.via === "rule" || decision.via === "grounded" || decision.via === "conversation";
+  const viaRule = SOPHIE_VIA.has(String(decision.via));
   let ruleLevel: AutomationLevel = "suggest";
   if (decision.via === "conversation") {
     // Checked again now: the owner's switch must still be on (conversation.ts).
     ruleLevel = settings.conversationBooking ? "auto" : "suggest";
+  } else if (decision.via === "routine") {
+    ruleLevel = settings.routineMail ? "auto" : "suggest";
+  } else if (decision.via === "acknowledge") {
+    // Checked again now: the owner's switch and the platform's complaint switch must still be on.
+    ruleLevel = settings.complaintAcknowledge && emailComplaintsEnabled(env) ? "auto" : "suggest";
   } else if (decision.via === "grounded") {
     ruleLevel = settings.groundedAutoSend && emailGroundedAutoSendEnabled(env) ? "auto" : "suggest";
   } else if (viaRule && typeof decision.ruleId === "string" && typeof decision.ruleVersion === "number") {
@@ -307,7 +315,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
       neverAuto: (DETAIL_ACTIONS.includes(action.kind)
         && !(decision.via === "grounded" && action.kind === "save_customer")
         && !((decision.via === "rule" || decision.via === "conversation") && decision.details))
-        || NEVER_BY_RULE.has(action.kind),
+        || (NEVER_BY_RULE.has(action.kind) && !(decision.via === "acknowledge" && action.kind === "open_complaint_case")),
       dedupeKeyUsed: false,
       stillNeeded: loaded.message !== null || action.kind === "ignore",
       contact: null,

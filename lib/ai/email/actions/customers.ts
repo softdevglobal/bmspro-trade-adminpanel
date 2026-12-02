@@ -35,7 +35,7 @@ export const saveCustomer: ActionHandler = {
         status: "needs_details",
         summary: !auto ? "Confirm the customer's details on the card first."
           : context.decision.autoRegister === "limit" ? "I didn't register them: I've already registered the most new customers I'm allowed to today. Add them under Customers if you want them saved."
-          : "I didn't register them: the email doesn't give me a name and phone number I can use, or I couldn't be sure it came from them. Add them under Customers if you want them saved.",
+          : "I didn't register them: the email doesn't give me a name I can use, or I couldn't be sure it came from them. Add them under Customers if you want them saved.",
       };
     }
     try {

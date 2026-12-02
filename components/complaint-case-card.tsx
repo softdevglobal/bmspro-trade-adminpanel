@@ -152,3 +152,66 @@ export function ComplaintCases({ refreshKey }: { refreshKey: number }) {
     </section>
   );
 }
+
+type ClosedView = {
+  id: string; typeLabel: string; customerName: string | null; customerEmail: string | null; summary: string; outcome: string;
+  jobNote: string | null; facts: { label: string; value: string; source: string }[]; timeline: { at: number; event: string; by: string }[];
+  createdAt: number; closedAt: number | null;
+};
+
+/**
+ * The Complaints tab: every complaint case that is finished (resolved or closed), newest first. Read only: nothing
+ * here can be changed or sent. Open cases stay on the Sophie tab until you resolve or close them.
+ */
+export function ComplaintHistory({ refreshKey = 0 }: { refreshKey?: number }) {
+  const { user } = useAuth();
+  const profile = useBusinessProfile();
+  const [cases, setCases] = useState<ClosedView[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (!user) return;
+    let cancelled = false;
+    void api<{ cases: ClosedView[] }>(user, "/api/ai/email/complaints?closed=1")
+      .then((result) => { if (!cancelled) { setCases(result.cases); setFailed(false); } })
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [user, refreshKey]);
+
+  const when = (at: number) => formatInPlatformTimeZone(at, { dateStyle: "medium", timeStyle: "short" }, profile?.timezone);
+  if (failed) return <p role="alert" className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-error">Could not load the complaints. Try again in a moment.</p>;
+  if (!cases) return <p className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-on-surface-variant">Loading complaints…</p>;
+  if (cases.length === 0) return <p className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-on-surface-variant">No finished complaints yet. When you resolve or close a complaint on the Sophie tab, it moves here.</p>;
+  return (
+    <section className="space-y-3">
+      <h3 className="font-display text-[15px] font-semibold text-on-surface">Resolved and closed complaints ({cases.length})</h3>
+      <ul className="space-y-3">
+        {cases.map((item) => (
+          <li key={item.id} className="space-y-2 rounded-2xl border border-outline-variant bg-white p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p className="text-[13px] font-semibold text-on-surface">{item.typeLabel}{item.customerName ? ` · ${item.customerName}` : ""}</p>
+              <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-bold text-emerald-800">{item.outcome}{item.closedAt ? ` · ${when(item.closedAt)}` : ""}</span>
+            </div>
+            {item.customerEmail ? <p className="break-all text-[12px] text-on-surface-variant">{item.customerEmail}</p> : null}
+            {item.summary ? <p className="text-[13px] text-on-surface">{item.summary}</p> : null}
+            {item.jobNote ? <p className="rounded-lg bg-amber-50 px-3 py-2 text-[12px] text-amber-900">{item.jobNote}</p> : null}
+            {item.facts.length > 0 ? (
+              <dl className="grid gap-x-3 gap-y-1 text-[12px] sm:grid-cols-[auto_1fr]">
+                {item.facts.map((fact) => (
+                  <div key={fact.label} className="contents">
+                    <dt className="font-semibold text-on-surface-variant">{fact.label}</dt>
+                    <dd className="text-on-surface">{fact.value} <span className="text-on-surface-variant">({fact.source})</span></dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
+            <ul className="space-y-0.5 border-t border-outline-variant/50 pt-2 text-[12px] text-on-surface-variant">
+              <li>{when(item.createdAt)}: Complaint received.</li>
+              {item.timeline.map((event, index) => <li key={index}>{when(event.at)}: {event.event}</li>)}
+            </ul>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}

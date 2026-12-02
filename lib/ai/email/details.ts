@@ -52,7 +52,7 @@ export type ParsedDetails =
   | { ok: false; error: string };
 
 /**
- * Checks the owner's details for the chosen actions. A customer needs a name and phone. A request
+ * Checks the owner's details for the chosen actions. A customer needs a name; the phone number is optional (an email often doesn't have one). A request
  * also needs what the work is and at least one preferred date; the site address is optional, as for
  * requests the owner makes on the dashboard.
  */
@@ -77,7 +77,10 @@ export function parseCardDetails(
     description: text(value.description, 1000),
   };
   if (!details.fullName) return { ok: false, error: "Add the customer's name." };
-  if (details.phone.replace(/\D/g, "").length < 8) return { ok: false, error: "Add the customer's phone number." };
+  // Optional: empty is fine, but a number that is filled in must look like a number.
+  const phoneDigits = details.phone.replace(/\D/g, "");
+  if (details.phone && phoneDigits.length < 6) return { ok: false, error: "That phone number looks too short. Fix it, or clear the box." };
+  if (!details.phone) details.phone = "";
 
   const wantsRequest = input.kinds.includes("create_inspection") || input.kinds.includes("create_job_request");
   if (!wantsRequest) return { ok: true, details, requestInput: null };
@@ -92,7 +95,7 @@ export function parseCardDetails(
     customerNotes: null,
     budgetAud: null,
     customerImageUrls: [],
-  }, input.timeZone, { requireAddress: false });
+  }, input.timeZone, { requireAddress: false, optionalPhone: true });
   if (!parsed.ok) return { ok: false, error: parsed.error };
   return { ok: true, details, requestInput: parsed.value };
 }

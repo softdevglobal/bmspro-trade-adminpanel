@@ -15,6 +15,7 @@ import {
   canTurnKindOff,
   emailAutoEnabled,
   emailAutoReplyEnabled,
+  emailComplaintsEnabled,
   emailGroundedAutoSendEnabled,
   emailTriageAvailable,
   getEmailSettings,
@@ -36,6 +37,8 @@ const patchSchema = z.object({
   groundedAutoSend: z.boolean().optional(),
   /** Sophie collects the details in a conversation and adds a pending request herself. */
   conversationBooking: z.boolean().optional(),
+  complaintAcknowledge: z.boolean().optional(),
+  routineMail: z.boolean().optional(),
   /** The trading name, sender name and reply phone. Saving them is the owner's approval. */
   identity: z.object({
     tradingName: z.string().max(80),
@@ -120,6 +123,8 @@ const view = (settings: EmailSettings, pilot: Awaited<ReturnType<typeof pilotIte
   groundedAutoSendAvailable: emailGroundedAutoSendEnabled(),
   // Adding a request needs automatic actions, and the replies need automatic replies.
   conversationBookingAvailable: emailAutoEnabled() && emailAutoReplyEnabled(),
+  routineMailAvailable: emailAutoEnabled(),
+  complaintAcknowledgeAvailable: emailAutoEnabled() && emailAutoReplyEnabled() && emailComplaintsEnabled(),
   safetyReply: { version: settings.safetyReplyBodyVersion, approved: safetyReplyApproved(settings), body: settings.safetyReplyBody },
 });
 
@@ -207,7 +212,7 @@ export async function PATCH(request: Request) {
     }
     // Sophie acts on her own only once the business has set or confirmed every pilot item. Turning a switch off is
     // never blocked, and neither is draft mode.
-    if ((patch.data.groundedAutoSend === true || patch.data.conversationBooking === true) && pilotChecklistRequired()) {
+    if ((patch.data.groundedAutoSend === true || patch.data.conversationBooking === true || patch.data.complaintAcknowledge === true) && pilotChecklistRequired()) {
       const current = await getEmailSettings(adminDb, auth.businessId);
       const { items } = await pilotItems(auth.businessId, current);
       if (!pilotReady(items)) return json({ error: missingSentence(items), missing: items.filter((item) => !item.done).map((item) => item.id) }, 409);

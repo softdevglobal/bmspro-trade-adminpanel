@@ -2,6 +2,7 @@
 
 import { EmailConnectionSettings } from "@/components/email-connection-settings";
 import { EmailSendRow } from "@/components/email-send-row";
+import { ComplaintHistory } from "@/components/complaint-case-card";
 import { EmailSophieQueue, useSophieEmailAvailable } from "@/components/email-sophie-queue";
 import { MailboxPanel } from "@/components/mailbox-panel";
 import { emailsBoardVoice, type EmailsBoardState } from "@/lib/ai/owner-call/owner-email";
@@ -16,7 +17,7 @@ import type { EmailSendHistoryItem } from "@/lib/email-integration/types";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type EmailFilter = "all" | "attention" | "in_progress" | "accepted";
-type EmailTab = "mailbox" | "log" | "sophie";
+type EmailTab = "mailbox" | "log" | "sophie" | "complaints";
 
 const TABS: { value: EmailTab; label: string; icon: string }[] = [
   { value: "mailbox", label: "Mailbox", icon: "mail" },
@@ -24,6 +25,8 @@ const TABS: { value: EmailTab; label: string; icon: string }[] = [
 ];
 /** Shown when Sophie's email sorting is switched on for the platform. */
 const SOPHIE_TAB = { value: "sophie" as const, label: "Sophie", icon: "smart_toy" };
+/** Finished complaint cases (resolved or closed), read only. Shown with Sophie's tab. */
+const COMPLAINTS_TAB = { value: "complaints" as const, label: "Complaints", icon: "report" };
 
 const FILTERS: { value: EmailFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -55,11 +58,14 @@ export function EmailsBoard() {
   const [loadedFilter, setLoadedFilter] = useState<EmailFilter | null>(null);
   const [loadSeq, setLoadSeq] = useState(0);
   const sophieAvailable = useSophieEmailAvailable();
-  const tabs = sophieAvailable ? [...TABS, SOPHIE_TAB] : TABS;
+  const tabs = sophieAvailable ? [...TABS, SOPHIE_TAB, COMPLAINTS_TAB] : TABS;
 
   useEffect(() => {
     // Sophie's pushes link to /dashboard/emails?tab=sophie.
-    if (new URLSearchParams(window.location.search).get("tab") === "sophie") {
+    const wanted = new URLSearchParams(window.location.search).get("tab");
+    if (wanted === "complaints") {
+      queueMicrotask(() => setTab("complaints"));
+    } else if (wanted === "sophie") {
       queueMicrotask(() => setTab("sophie"));
     }
   }, []);
@@ -198,6 +204,8 @@ export function EmailsBoard() {
       </div>
 
       {tab === "mailbox" ? <MailboxPanel /> : null}
+
+      {tab === "complaints" ? <ComplaintHistory /> : null}
 
       {tab === "sophie" ? <EmailSophieQueue onEmailCustomer={() => setTab("mailbox")} /> : null}
 

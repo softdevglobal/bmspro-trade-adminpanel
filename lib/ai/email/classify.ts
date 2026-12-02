@@ -50,7 +50,7 @@ export const BUILT_IN_KIND_DESCRIPTIONS: Record<(typeof BUILT_IN_EMAIL_KINDS)[nu
   private: "personal or family email, not about the business",
   complaint: "unhappy about work, a visit, a staff member or a bill",
   suspicious: "phishing, odd links, urgent payment demands, or changed bank details",
-  system: "an automatic notice with nothing to do",
+  system: "an automatic notice with nothing to do: bank or card statements, account alerts, receipts and 'do not reply' system emails that ask for nothing and are not about the business's own work",
   unknown: "none of these fits well",
 };
 

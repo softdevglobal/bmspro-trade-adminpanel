@@ -23,7 +23,7 @@ const ACTIONS_AT = Date.UTC(2027, 0, 14, 1, 0);
 const digits = (value: string) => value.replace(/\D/g, "");
 const ENV = {
   AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_TRIAGE_DRY_RUN: "false", AI_EMAIL_AUTO_ENABLED: "true",
-  AI_EMAIL_AUTO_REPLY_ENABLED: "true", AI_EMAIL_OFFER_TIMES_IN_REPLY: "true", OPENAI_API_KEY: "key",
+  AI_EMAIL_AUTO_REPLY_ENABLED: "true", AI_EMAIL_OFFER_TIMES_IN_REPLY: "true", AI_EMAIL_COMPLAINTS_ENABLED: "true", AI_EMAIL_GROUNDED_DRAFTS_ENABLED: "true", OPENAI_API_KEY: "key",
 };
 const PASS = "mx.google.com; dkim=pass header.i=@example.com; dmarc=pass header.from=example.com";
 
@@ -31,7 +31,7 @@ type Sent = ReplySend & { businessId: string };
 type RequestMade = { businessId: string; customerName: string; phone: string; address: string; suburb: string; title: string };
 
 /** One database shared by every business, like production; one mailbox per business. */
-function world() {
+function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["groundedDraft"]) {
   const { db, table } = fakeFirestore();
   const sent: Sent[] = [];
   const requests: RequestMade[] = [];
@@ -55,12 +55,13 @@ function world() {
       getHeaders: async () => ({ headers: [{ name: "authentication-results", value: PASS }], labels: ["INBOX"], inferenceClassification: null }),
       getBody: async (providerMessageId) => ({ text: bodies.get(providerMessageId) ?? "", html: null, attachments: [] }),
     }),
-    customers: async () => new Map(),
+    customers: async () => new Map(knownCustomers.map((email) => [email, new Set([email])])),
     threadRecipients: async () => null,
     embed: async () => [0.1, 0.2, 0.3],
     embeddingModel: "test-embedding-model",
     nearestExamples: async () => [],
     classify: classifier,
+    ...(groundedDraft ? { groundedDraft } : {}),
   };
 
   const actionDeps: ActionDeps = {
@@ -105,9 +106,9 @@ function world() {
     cancelRequest: async () => ({ ok: true }),
   };
 
-  function business(businessId: string, conversationBooking = true) {
+  function business(businessId: string, conversationBooking = true, complaintAcknowledge = false, routineMail = false) {
     businesses.add(businessId);
-    table("ai_email_settings").set(businessId, { enabled: true, enabledAt: Timestamp.fromMillis(ENABLED_AT), conversationBooking });
+    table("ai_email_settings").set(businessId, { enabled: true, enabledAt: Timestamp.fromMillis(ENABLED_AT), conversationBooking, complaintAcknowledge, routineMail });
   }
 
   /** A customer's email arrives: it is sorted, and (if Sophie decided something) her actions run. Returns what happened. */
@@ -226,5 +227,137 @@ test("ISO-4: two businesses, the same emails: each gets its own customer, reques
   for (const send of w.sent) {
     const other = send.businessId === "business-a" ? /7 Other Avenue|0400 555 666|business-b/ : /22 Sample Street|0400 333 444|business-a/;
     assert.ok(!other.test(send.bodyText), `${send.businessId}'s reply carries nothing of the other business`);
+  }
+});
+
+// ---- Complaints: Sophie acknowledges the safe kinds herself, when the owner switched it on ---------------------
+
+const LATE = "Hi, the technician booked for Friday morning didn't arrive until 2pm and nobody called me. I'm really unhappy.";
+
+test("a complaint about lateness is acknowledged by Sophie herself when the owner switched it on: fixed reply, a case, no promises", async () => {
+  const w = world();
+  w.business("business-a", false, true);
+  const late = await w.receive({
+    businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-c1", subject: "Technician very late", text: LATE,
+    read: { kind: "complaint", complaintType: "late_arrival", flags: ["complaint"], extracted: {} },
+  });
+  assert.equal(late.code, "auto:complaint_ack", "the AI always flags a complaint as 'complaint': that alone is normal");
+  assert.equal(late.actions, "actions:done", String(late.triage.ruleReason));
+  assert.equal(w.sent.length, 1);
+  assert.match(w.sent[0].bodyText, /I'm sorry to hear about this/);
+  assert.match(w.sent[0].bodyText, /we'll get back to you by/);
+  assert.ok(!/refund|discount|credit|compensat|\$|our fault|we apologise for/i.test(w.sent[0].bodyText), "no fault, no money");
+  assert.equal(w.table("ai_complaint_cases").size, 1, "the case is opened");
+  assert.equal(late.decision?.via, "acknowledge");
+});
+
+test("a complaint is never acknowledged by Sophie when the switch is off, or for damage, conduct, billing or safety", async () => {
+  const off = world();
+  off.business("business-a", false, false);
+  const held = await off.receive({
+    businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-c2", subject: "Technician very late", text: LATE,
+    read: { kind: "complaint", complaintType: "late_arrival", extracted: {} },
+  });
+  assert.equal(held.triage.status, "new", "a card for the owner");
+  assert.equal(off.sent.length, 0);
+
+  for (const complaintType of ["conduct", "billing", "damage", "safety"] as const) {
+    const on = world();
+    on.business("business-a", false, true);
+    const result = await on.receive({
+      businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-c3", subject: "A problem", text: `Complaint about ${complaintType}.`,
+      read: { kind: "complaint", complaintType, extracted: {} },
+    });
+    assert.notEqual(result.code, "auto:complaint_ack", complaintType);
+    assert.equal(on.sent.length, 0, complaintType);
+  }
+});
+
+test("a complaint that also mentions something legal or a safety risk is not acknowledged by Sophie herself", async () => {
+  const w = world();
+  w.business("business-a", false, true);
+  const result = await w.receive({
+    businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-c4", subject: "Technician very late", text: "The technician was late and I'm talking to my lawyer about this.",
+    read: { kind: "complaint", complaintType: "late_arrival", flags: ["complaint", "legal"], extracted: {} },
+  });
+  assert.notEqual(result.code, "auto:complaint_ack");
+  assert.equal(w.sent.length, 0);
+});
+
+test("a saved, verified customer's complaint is acknowledged by Sophie herself (the real case on the owner's screen)", async () => {
+  const w = world(["sam@example.com"]);
+  w.business("business-a", false, true);
+  const late = await w.receive({
+    businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-c5", subject: "Wow, great service",
+    text: "Great job. Really impressed. The technician arrived four hours late and left half the lights unfinished.",
+    read: { kind: "complaint", complaintType: "late_arrival", flags: ["complaint"], friendlyType: "mixed", urgency: "now", extracted: {} },
+  });
+  assert.equal(late.triage.identity, "verified_sender");
+  assert.equal(late.code, "auto:complaint_ack", String(late.triage.ruleReason));
+  assert.equal(late.actions, "actions:done");
+  assert.equal(w.sent.length, 1);
+});
+
+// ---- Routine mail, and the owner's complaint guide --------------------------------------------------------------
+
+test("routine mail (promotions, supplier notices, automatic notices) is filed by Sophie when the owner let her, and never when flagged", async () => {
+  const on = world();
+  on.business("business-a", false, false, true);
+  const promo = await on.receive({
+    businessId: "business-a", from: "deals@shop.example", name: "Shop", thread: "t-r1", subject: "Big sale this week", text: "50% off everything this week only.",
+    read: { kind: "promotion", extracted: {}, urgency: "info" },
+  });
+  assert.equal(promo.code, "auto:routine:promotion");
+  assert.equal(promo.decision?.via, "routine");
+  assert.equal(on.sent.length, 0, "nothing is ever sent for routine mail");
+
+  const flagged = await on.receive({
+    businessId: "business-a", from: "deals2@shop.example", name: "Shop", thread: "t-r2", subject: "Invoice overdue", text: "Pay now or we take action.",
+    read: { kind: "supplier_other", flags: ["payment_claim"], extracted: {} },
+  });
+  assert.notEqual(flagged.code, "auto:routine:supplier_other", "a flagged email always comes to the owner");
+
+  const off = world();
+  off.business("business-a", false, false, false);
+  const held = await off.receive({
+    businessId: "business-a", from: "deals@shop.example", name: "Shop", thread: "t-r3", subject: "Big sale this week", text: "50% off everything this week only.",
+    read: { kind: "promotion", extracted: {}, urgency: "info" },
+  });
+  assert.equal(held.triage.status, "new", "switch off: a card");
+});
+
+const GUIDE_TEXT = "Thanks for letting us know and sorry for the trouble. Dan will look into it and phone you to sort out the next step.";
+const COMPLAINT_TEXT = "The technician arrived four hours late and nobody called me. I'm really unhappy.";
+
+test("when the owner's published knowledge has a complaint guide, the acknowledged complaint is answered from it", async () => {
+  const w = world(["sam@example.com"], async () => ({ status: "ready", text: GUIDE_TEXT, sources: [{ sourceId: "g1", title: "Complaint handling guide" }], dropped: 0 }));
+  w.business("business-a", false, true);
+  const result = await w.receive({
+    businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-g1", subject: "Technician very late", text: COMPLAINT_TEXT,
+    read: { kind: "complaint", complaintType: "late_arrival", flags: ["complaint"], extracted: {} },
+  });
+  assert.equal(result.code, "auto:complaint_ack");
+  assert.equal(result.decision?.actions && (result.decision.actions as { kind: string; template?: string }[]).some((action) => action.template === "grounded_answer"), true);
+  assert.equal(w.sent.length, 1);
+  assert.ok(w.sent[0].bodyText.includes("Dan will look into it and phone you"), w.sent[0].bodyText);
+  assert.equal(w.table("ai_complaint_cases").size, 1);
+});
+
+test("a complaint guide answer that mentions money or fault, or isn't from a complaint source, is never sent: the fixed reply goes", async () => {
+  for (const draft of [
+    { status: "ready" as const, text: "We are sorry, and we will refund you in full.", sources: [{ sourceId: "g1", title: "Complaint handling guide" }], dropped: 0 },
+    { status: "ready" as const, text: GUIDE_TEXT, sources: [{ sourceId: "f1", title: "Opening hours" }], dropped: 0 },
+    { status: "none" as const, reason: "no_knowledge" as const },
+  ]) {
+    const w = world(["sam@example.com"], async () => draft);
+    w.business("business-a", false, true);
+    const result = await w.receive({
+      businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-g2", subject: "Technician very late", text: COMPLAINT_TEXT,
+      read: { kind: "complaint", complaintType: "late_arrival", flags: ["complaint"], extracted: {} },
+    });
+    assert.equal(result.code, "auto:complaint_ack");
+    assert.equal(w.sent.length, 1);
+    assert.match(w.sent[0].bodyText, /I'm sorry to hear about this/);
+    assert.ok(!/refund/i.test(w.sent[0].bodyText));
   }
 });

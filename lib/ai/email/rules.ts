@@ -180,7 +180,7 @@ export async function offerRuleAfterDecision(
   decision: { businessId: string; confirmedKind: EmailKind; actions: EmailAction[]; actionsKey: string; via: string },
   now = Date.now(),
 ): Promise<EmailRule | null> {
-  if (decision.via === "rule" || decision.via === "grounded" || decision.via === "conversation" || NEVER_RULE_KINDS.includes(decision.confirmedKind)) return null;
+  if (decision.via === "rule" || decision.via === "grounded" || decision.via === "conversation" || decision.via === "acknowledge" || decision.via === "routine" || NEVER_RULE_KINDS.includes(decision.confirmedKind)) return null;
   const threshold = offerThreshold(decision.actions);
   if (!threshold) return null;
   // Any sender: the scope is worked out from who sent them.
@@ -195,7 +195,7 @@ export async function offerRuleAfterDecision(
     .orderBy("decidedAt", "desc")
     .limit(ACCURACY_WINDOW * 2)
     .get();
-  const owners = lastAnswers.docs.map((doc) => doc.data()).filter((data) => data.via !== "rule" && data.via !== "grounded" && data.via !== "conversation").slice(0, ACCURACY_WINDOW);
+  const owners = lastAnswers.docs.map((doc) => doc.data()).filter((data) => data.via !== "rule" && data.via !== "grounded" && data.via !== "conversation" && data.via !== "acknowledge" && data.via !== "routine").slice(0, ACCURACY_WINDOW);
   const right = owners.filter((data) => data.guessedKind === decision.confirmedKind).length;
   if (owners.length === 0 || right / owners.length < ACCURACY_NEEDED) return null;
 

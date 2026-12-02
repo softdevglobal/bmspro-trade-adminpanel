@@ -545,7 +545,7 @@ export type EmailsBoardState = {
   ready: boolean;
   enabled: boolean;
   /** "sophie" is Sophie's email questions; voice opens only mailbox or log. */
-  tab: "mailbox" | "log" | "sophie";
+  tab: "mailbox" | "log" | "sophie" | "complaints";
   log: {
     filter: SendLogFilter;
     loadedFilter: SendLogFilter | null;

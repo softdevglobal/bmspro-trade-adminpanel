@@ -306,3 +306,10 @@ test("the enquiry reply doesn't ask for a suburb the customer already gave", () 
   const knows = renderReply("enquiry_received", { ...FACTS, suburb: "Ryde" }, DEFAULT_STYLE);
   assert.ok(knows.ok && knows.body.includes("what you need? ") && !knows.body.includes("the suburb"), knows.ok ? knows.body : "");
 });
+
+test("an email that says it is automatic ('do not reply') is never answered, even from an ordinary address", async () => {
+  const { saysItIsAutomatic } = await import("../lib/ai/email/precheck");
+  assert.equal(saysItIsAutomatic("This is an automated system-generated email. Please do not reply to this email address."), true);
+  assert.equal(saysItIsAutomatic("This mailbox is not monitored."), true);
+  assert.equal(saysItIsAutomatic("Hi, can you come and look at my intercom? Please reply when you can."), false);
+});

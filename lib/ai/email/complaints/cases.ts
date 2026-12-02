@@ -230,6 +230,17 @@ export async function noteCase(db: Firestore, input: { businessId: string; caseI
   });
 }
 
+/** Cases that are finished (resolved or closed), most recently finished first: the Complaints tab. */
+export async function listClosedCases(db: Firestore, businessId: string, limit = 50): Promise<ComplaintCase[]> {
+  // Equality on the business only, so no extra index is needed; the closed ones are picked out here.
+  const snap = await db.collection(COMPLAINT_CASES_COLLECTION).where("businessId", "==", businessId).limit(300).get();
+  return snap.docs
+    .map((doc) => mapCase(doc.id, doc.data() ?? {}))
+    .filter((item) => item.businessId === businessId && isClosed(item.status))
+    .sort((a, b) => (b.closedAt ?? b.createdAt) - (a.closedAt ?? a.createdAt))
+    .slice(0, limit);
+}
+
 /** Cases that still need the owner, newest first. */
 export async function listOpenCases(db: Firestore, businessId: string, limit = 20): Promise<ComplaintCase[]> {
   const snap = await db.collection(COMPLAINT_CASES_COLLECTION).where("businessId", "==", businessId).where("closedAt", "==", null).limit(limit * 2).get();

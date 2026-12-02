@@ -29,6 +29,7 @@ export const REPLY_TEMPLATE_IDS = [
   "hours_answer",
   "status_answer",
   "complaint_received",
+  "complaint_which_visit",
   "complaint_return_visit_offer",
   "complaint_follow_up",
   "reschedule_received",
@@ -66,6 +67,8 @@ export type ReplyFacts = {
   status?: StatusFact | null;
   /** For complaint_received: "9 am Thursday 4 December". */
   responseBy?: string | null;
+  /** For complaint_which_visit: the customer's visits still to come, as sentences from their own records. */
+  upcomingVisits?: string[] | null;
   /** For hours_answer, a verified customer only: one line about their visit in the next 7 days (§8.6). */
   visitLine?: string | null;
   /** For reschedule_received: the one open booking they mean, from their own records. */
@@ -246,6 +249,17 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     version: 1,
     requires: ["businessName", "responseBy"],
     variants: [(facts) => `I'm sorry to hear about this, and thank you for letting us know. I've passed it to ${team(facts)}, and we'll get back to you by ${facts.responseBy}.`],
+  },
+  // The records show only a visit still to come, so "late" can't be that one. Ask which visit; admit nothing, open no case yet.
+  complaint_which_visit: {
+    title: "Which visit do you mean?",
+    version: 1,
+    requires: ["businessName", "upcomingVisits"],
+    variants: [(facts) => {
+      const visits = facts.upcomingVisits!;
+      const ours = visits.length === 1 ? `Our records show ${visits[0]}.` : `Our records show these visits: ${visits.join("; ")}.`;
+      return `I'm sorry to hear about this, and thank you for letting us know. Before I pass it on, I want to be sure I have the right visit. ${ours} I can't see one that has already taken place.\n\nCould you reply with the booking or request reference, and the day it happened? Once I have that, I'll pass it to ${team(facts)}.`;
+    }],
   },
   // §10.10: the owner chose these times. The wording offers a visit; it never admits fault or says a price.
   complaint_return_visit_offer: {

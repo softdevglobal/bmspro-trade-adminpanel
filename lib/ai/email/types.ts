@@ -137,6 +137,8 @@ export type EmailDecision = {
   actionsKey: string;
   /** An edited reply is saved to memory but doesn't count towards a rule. */
   replyEdited: boolean;
+  /** The owner's own wording for the reply they chose to send (edited-reply.ts). Sent instead of Sophie's draft. */
+  editedReply?: { template: string; body: string };
   /** Sophie's guess matched: same type and same actions. */
   matchedSuggestion: boolean;
   /** Hashed sender (senders.ts senderKey), for narrow rules. */
@@ -146,7 +148,7 @@ export type EmailDecision = {
    * "rule": Sophie decided alone, under an approved rule (step 7). "grounded": she answered a general
    * question herself from published knowledge, because the owner switched that on (§8.4).
    */
-  via: "app" | "voice" | "summary" | "rule" | "grounded" | "conversation";
+  via: "app" | "voice" | "summary" | "rule" | "grounded" | "conversation" | "acknowledge" | "routine";
   /** The exact rule version behind a rule decision. */
   ruleId?: string | null;
   ruleVersion?: number | null;

@@ -20,6 +20,8 @@ type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | nu
   /** The owner lets Sophie send checked answers from published knowledge herself (§8.4). */
   groundedAutoSend?: boolean;
   conversationBooking?: boolean;
+  complaintAcknowledge?: boolean;
+  routineMail?: boolean;
   /** What the identity form starts from: the business profile. */
   identityDefaults?: { tradingName: string; senderName: string; replyPhone: string; phoneNeedsSave?: boolean };
   /** What is in place, and what is still missing, before Sophie acts on her own. */
@@ -32,6 +34,8 @@ type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | nu
   groundedAutoSendAvailable?: boolean;
   /** False until automatic actions and replies are allowed on the platform. */
   conversationBookingAvailable?: boolean;
+  complaintAcknowledgeAvailable?: boolean;
+  routineMailAvailable?: boolean;
   /** How many of Sophie's answers the owner has sent as written in a row, out of how many are needed (§8.4). */
   groundedTrial?: { needed: number; sent: number; eligible: boolean } | null; kindsOff?: string[]; style?: EmailStyle;
   /** The owner's own safety reply: its words, the version they last changed, and whether those words are approved. */
@@ -48,6 +52,8 @@ type Patch = {
   paused?: boolean;
   groundedAutoSend?: boolean;
   conversationBooking?: boolean;
+  complaintAcknowledge?: boolean;
+  routineMail?: boolean;
   identity?: { tradingName: string; senderName: string; replyPhone: string };
   summaryHour?: number;
   kindOff?: { kind: string; off: boolean };
@@ -255,6 +261,35 @@ export function EmailSophieSettings() {
           </span>
           <input type="checkbox" role="switch" aria-label="Sophie books requests from conversations" checked={settings.conversationBooking === true}
             disabled={saving || (settings.conversationBooking !== true && settings.pilotReady === false)} onChange={event => void save({ conversationBooking: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
+      {settings.enabled && settings.routineMailAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie files routine mail herself</span>
+            <span className="block text-xs text-on-surface-variant">
+              Promotions go to your Advertising folder and are marked read; supplier notices are marked read; automatic notices (bank statements, system emails)
+              are left alone. Nothing is sent to anyone and nothing is added to your records. Anything that looks risky, and everything about a customer, still comes to you.
+            </span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie files routine mail herself" checked={settings.routineMail === true}
+            disabled={saving} onChange={event => void save({ routineMail: event.target.checked })}
+            className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
+        </label>
+      )}
+      {settings.enabled && settings.complaintAcknowledgeAvailable && (
+        <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
+          <span>
+            <span className="block text-sm font-semibold text-on-surface">Sophie acknowledges complaints herself</span>
+            <span className="block text-xs text-on-surface-variant">
+              For a complaint about lateness, a missed visit, unfinished or repeated work, quality, or no update, Sophie sends the short
+              &quot;sorry to hear that, I&apos;ve passed it on, we&apos;ll get back to you by...&quot; reply, opens a complaint case from your records and tells you at once.
+              She never admits fault, offers a visit, a refund or a discount. Complaints about damage, conduct, billing or safety, and anything unclear, always come to you.
+            </span>
+          </span>
+          <input type="checkbox" role="switch" aria-label="Sophie acknowledges complaints herself" checked={settings.complaintAcknowledge === true}
+            disabled={saving || (settings.complaintAcknowledge !== true && settings.pilotReady === false)} onChange={event => void save({ complaintAcknowledge: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
       )}

@@ -18,7 +18,9 @@ import { classifierKinds } from "./kinds";
 import { readTriageHeaders, type TriageHeaders } from "./headers";
 import { checkSenderAuthentication, senderIdentity, type IdentityResult } from "./identity";
 import { examplesAgree, memoryText } from "./memory";
-import { precheck, type PrecheckResult } from "./precheck";
+import { acknowledgeBlockedReason, complaintGuideDraftUsable, recordAcknowledgeDecision } from "./complaint-ack";
+import { isRoutineKind, recordRoutineDecision } from "./routine-auto";
+import { precheck, saysItIsAutomatic, type PrecheckResult } from "./precheck";
 import { askedDay, asksMoreThanHours } from "./hours";
 import { defaultActions } from "./action-list";
 import type { GroundedDraft, GroundedInput } from "./grounded-draft";
@@ -33,7 +35,7 @@ import { approvedTemplateForKind, customTemplateRef, withLearnedReply } from "./
 import { isSafetyEmail } from "./safety";
 import { matchRule, recordRuleDecision } from "./rules";
 import { lookupSender, senderKey } from "./senders";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailComplaintsEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
 import type { EmailAction, EmailTriageResult, EmailUrgency, ExampleHit } from "./types";
 
 /**
@@ -296,7 +298,7 @@ export async function triageEmail(
   }
 
   const customers = await deps.customers(event.businessId);
-  const check = precheck({
+  let check = precheck({
     from: message.fromAddress,
     subject: message.subject,
     folder: message.folder,
@@ -329,13 +331,18 @@ export async function triageEmail(
     customers,
     platformThreadRecipients: recipients,
   });
-  const known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
+  let known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
 
   if (!mailbox) return finish({ ...known, status: "new", aiError: "mailbox_unavailable" }, "mailbox_unavailable");
   // Provider errors here throw, so the runner tries the event again later.
   const body = await mailbox.getBody(message.providerMessageId, CLASSIFIER_TEXT_CHARS);
   if (!body) return finish({ ...known, status: "ignored", aiError: "message_gone" }, "message_gone");
 
+  // An email that says it is automatic ("do not reply to this email") is sorted like any other but never answered.
+  if (!check.neverReply && saysItIsAutomatic(body.text)) {
+    check = { ...check, neverReply: true, signals: [...check.signals, "auto_generated"] };
+    known = { ...shown, ...precheckFields(check), ...identityFields(identity) };
+  }
   const flags = codeFlags(message.subject, body.text);
   // The customer's newest words, apart from the earlier messages their mail app quoted. The newest words decide what
   // this email is; the quoted history is background only (latest-text.ts).
@@ -560,6 +567,52 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     ruleFields = { ...ruleFields, decisionId: ref.id };
     status = "auto_done";
     code = "auto:grounded_answer";
+  }
+  // A complaint about timing, unfinished work, quality or no update, when the owner let Sophie acknowledge them (complaint-ack.ts):
+  // the fixed "passed on" reply, a case and a notice. Never for damage, conduct, billing or safety, a flagged or automatic email,
+  // or a sender she can't trust. The reply gate and every switch are checked again when it runs.
+  const ackWhy = result && result.kind === "complaint" && status === "new" && !safety
+    ? acknowledgeBlockedReason({
+      complaintType: result.complaintType, switchedOn: settings.complaintAcknowledge, paused: settings.paused, practiceMode: shadow,
+      platformAllows: emailAutoEnabled(env) && emailAutoReplyEnabled(env) && emailComplaintsEnabled(env),
+      automaticSender: check.neverReply, stopCommand: command !== null,
+      flags: [...result.flags, ...flags], senderTrusted: identity.level !== "none" || identity.auth === "pass",
+    })
+    : "skip";
+  if (result && ackWhy === null) {
+    // The owner's own complaint guide, when it is in their published knowledge (complaint-ack.ts).
+    let useGuide = false;
+    if (deps.groundedDraft && emailGroundedDraftsEnabled(env)) {
+      const draft = await deps.groundedDraft({ businessId: event.businessId, subject: message.subject, text: body.text })
+        .catch((): GroundedDraft => ({ status: "none", reason: "ai_failed" }));
+      if (complaintGuideDraftUsable(draft)) { grounded = { ...draft, at: now }; useGuide = true; }
+    }
+    await recordAcknowledgeDecision(db, {
+      businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+      senderKey: senderKey(event.businessId, message.fromAddress), guessedKind: result.kind, useGuide,
+    }, now);
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = "auto:complaint_ack";
+  } else if (ackWhy && ackWhy !== "skip") {
+    // The card says why Sophie didn't act, so the owner never has to guess.
+    ruleFields = { ...ruleFields, ruleReason: ackWhy };
+  }
+  // Routine mail (promotions, supplier notices, automatic notices) is filed by Sophie when the owner let her (routine-auto.ts):
+  // nothing is sent to anyone, and nothing flagged is ever filed without the owner.
+  if (
+    result && status === "new" && isRoutineKind(result.kind) && !safety && !shadow && !settings.paused && settings.routineMail
+    && emailAutoEnabled(env) && command === null && result.flags.length === 0 && flags.length === 0
+  ) {
+    await recordRoutineDecision(db, {
+      businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+      senderKey: senderKey(event.businessId, message.fromAddress), kind: result.kind,
+    }, now);
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = `auto:routine:${result.kind}`;
   }
   const sorted = await finish({
     ...known,

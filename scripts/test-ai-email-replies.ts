@@ -503,7 +503,7 @@ test("when she can't register them she says why, so the owner can add them", asy
   await noDetails.run();
   assert.equal(noDetails.saved.length, 0);
   assert.equal(noDetails.outcome()?.status, "needs_details");
-  assert.match(noDetails.outcome()!.summary, /I didn't register them: the email doesn't give me a name and phone number/);
+  assert.match(noDetails.outcome()!.summary, /I didn't register them: the email doesn't give me a name I can use/);
   assert.equal(noDetails.sent.length, 1, "the answer still went out");
 
   const limit = registerSetup({ details: null, autoRegister: "limit" });
@@ -670,4 +670,29 @@ test("an enquiry reply leaves out the suburb the customer already gave earlier i
   s.table("ai_email_triage").set("b".repeat(40), { businessId: BIZ, connectionId: "conn-a", threadId: "t1", senderKey: key, updatedAt: Timestamp.fromMillis(NOON - 60_000), result: { extracted: { suburb: "Ryde" } } });
   assert.equal(await s.run(), "actions:done");
   assert.ok(!s.sent[0].bodyText.includes("the suburb where the work is"), s.sent[0].bodyText);
+});
+
+test("the owner's edited reply is what is sent: their words, to the customer, through the usual checks", async () => {
+  const wording = "Hi Priya,\n\nThanks for your email. Dan will call you this afternoon to sort out a time.\n\nCheers,\nDan";
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: wording }, replyEdited: true } });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.sent.length, 1);
+  assert.equal(s.sent[0].bodyText, wording, "exactly what the owner wrote");
+  assert.equal(s.sent[0].to, "priya@customer.example");
+  assert.equal(s.sent[0].subject, "Re: Intercom not working");
+  assert.equal(s.sent[0].idempotencyKey, `sophie-reply-${ID}-request_received`);
+
+  // Never for a reply that isn't the one they edited, and never when a rule (not the owner) is acting.
+  const other = setup({ decision: { actions: [{ kind: "reply", template: "enquiry_received" }], editedReply: { template: "request_received", body: wording } } });
+  await other.run();
+  assert.ok(!other.sent[0].bodyText.includes("Dan will call you this afternoon"), "another template keeps Sophie's words");
+  const rule = setup({ decision: { via: "rule", ruleId: "r".repeat(40), ruleVersion: 1, details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: wording } } });
+  await rule.run().catch(() => undefined);
+  assert.ok(rule.sent.every((send) => !send.bodyText.includes("Dan will call you this afternoon")), "a rule never uses an owner's one-off wording");
+});
+
+test("an edited reply still goes through the reply checks: a link or private data is not sent", async () => {
+  const s = setup({ decision: { details: { fullName: "Priya Shah", address: { suburb: "Ryde" } }, editedReply: { template: "request_received", body: "Hi Priya, pay here: http://evil.example/pay and your card number is 4111 1111 1111 1111." } } });
+  await s.run().catch(() => undefined);
+  assert.equal(s.sent.length, 0, "the gate refuses it");
 });

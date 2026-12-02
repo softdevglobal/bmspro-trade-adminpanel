@@ -7,6 +7,7 @@ import { resolvePlatformTimeZone } from "@/lib/platform/timezone";
 import { actionsKey, defaultActions, parseActions } from "./action-list";
 import { suggestionHints } from "./cards";
 import { needsDetails, parseCardDetails, type ParsedDetails } from "./details";
+import { parseEditedReply } from "./edited-reply";
 import type { EmailMemory } from "./memory";
 import { addSender, senderKey } from "./senders";
 import { EMAIL_DECISIONS_COLLECTION, EMAIL_RULES_COLLECTION, EMAIL_TRIAGE_COLLECTION } from "./collections";
@@ -56,6 +57,8 @@ export async function decideCard(
     memory?: EmailMemory;
     /** The customer details confirmed on the card, for saving a customer or adding a request. */
     details?: unknown;
+    /** The owner's own wording for a reply they chose to send ("Edit this reply"). Only with "Do this". */
+    editedReply?: unknown;
     /** The business time zone, for checking the preferred dates. */
     timeZone?: string | null;
   },
@@ -143,6 +146,9 @@ export async function decideCard(
       if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
       confirmed = parsed;
     }
+    // The owner's own wording for the reply they chose to send. Only with "Do this", and only for a reply in the answer.
+    const edited = parseEditedReply(choice.choice === "confirm" ? input.editedReply : undefined, actions);
+    if (!edited.ok) return { ok: false, status: 400, error: edited.error };
     const key = actionsKey(actions);
     const decision: EmailDecision = {
       businessId: input.businessId,
@@ -152,7 +158,8 @@ export async function decideCard(
       guessedKind,
       actions,
       actionsKey: key,
-      replyEdited: false,
+      replyEdited: edited.value !== null,
+      ...(edited.value ? { editedReply: edited.value } : {}),
       matchedSuggestion: confirmedKind === guessedKind && key === actionsKey(suggested),
       senderKey: address ? senderKey(input.businessId, address) : null,
       decidedBy: input.actorUid,
@@ -225,7 +232,7 @@ export async function sameDecisionsRun(
   const run: DecisionRunItem[] = [];
   for (const doc of snap.docs) {
     const data = doc.data();
-    if (data.businessId !== businessId || data.via === "rule" || data.via === "grounded" || data.via === "conversation") continue;
+    if (data.businessId !== businessId || data.via === "rule" || data.via === "grounded" || data.via === "conversation" || data.via === "acknowledge" || data.via === "routine") continue;
     const same = data.actionsKey === like.actionsKey && data.replyEdited !== true && data.undone !== true
       && (!like.senderKey || data.senderKey === like.senderKey);
     if (!same) break;

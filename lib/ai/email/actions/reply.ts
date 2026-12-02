@@ -15,8 +15,10 @@ import { hoursAnswer, type HoursAsk } from "../hours";
 import { replyByLabel, replyByTime } from "../complaints/cases";
 import { statusFact } from "../status";
 import { theOpenBooking } from "./reschedule";
+import { complaintVisitCheck } from "./complaint";
+import { upcomingVisitSentence } from "../complaints/visit-check";
 import { loadApprovedTemplate, parseCustomTemplateRef } from "../reply-learning";
-import { composable, isCustomTemplate, renderReply, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
+import { composable, isCustomTemplate, renderReply, replySubject, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
 import { composeKey, composeReply, type ConversationTurn } from "../compose";
 import { needsSentence, threadDetails, type DetailNeed } from "../conversation";
 import type { EmailTriageResult, ExtractedDetails } from "../types";
@@ -101,6 +103,16 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     if (!guard.ok && guard.reason === "out_of_area") { template = "out_of_area"; areaPlace = guard.place; }
     if (!guard.ok && guard.reason === "date_unclear") { template = "date_unclear"; unclear = { written: guard.written, readings: guard.readings }; }
   }
+  // A complaint about a visit that, on record, hasn't happened yet: ask which visit they mean instead of "passed on".
+  let upcomingVisits: string[] | null = null;
+  const complaintResult = (triage.result ?? null) as EmailTriageResult | null;
+  if (template === "complaint_received" || (template === "grounded_answer" && complaintResult?.kind === "complaint")) {
+    const check = await complaintVisitCheck(context, now);
+    if (check.outcome === "which_visit") {
+      template = "complaint_which_visit";
+      upcomingVisits = check.upcoming.map(upcomingVisitSentence);
+    }
+  }
   const known = await customerDetails(context, connectionId, threadId);
   // The times this reply offers, in the order the customer will read them (kept with the sent reply, below).
   const offeredNow = template === "request_received" || template === "times_updated"
@@ -109,6 +121,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
   const extra = { senderName: look.senderName, offered: offeredNow ? { slots: offeredNow.map(({ date, timeRange }) => ({ date, timeRange })), timeZone } : null };
   const facts: ReplyFacts = {
     pastDate,
+    upcomingVisits,
     areaPlace,
     unclearDate: unclear?.written ?? null,
     unclearReadings: unclear?.readings ?? null,
@@ -347,10 +360,18 @@ export async function sendTemplateReply(context: Omit<ActionContext, "action">, 
 
   // An AI-written answer goes out on the owner's tap, or by itself only under the owner's own switch for
   // it (decision via "grounded", §8.4). A learned rule never sends one.
-  if (template === "grounded_answer" && context.authority === "rule" && context.decision?.via !== "grounded") {
+  if (template === "grounded_answer" && context.authority === "rule" && context.decision?.via !== "grounded" && context.decision?.via !== "acknowledge") {
     return { status: "manual", summary: "I didn't reply: an answer written from your knowledge is only sent when you tap Send on its card." };
   }
-  const { rendered, thread, connectionId, threadId, senderName, offered } = await prepareReply(context, template, undefined, now);
+  const prepared = await prepareReply(context, template, undefined, now);
+  const { thread, connectionId, threadId, senderName, offered } = prepared;
+  // The owner's own wording, when they edited this reply on the card before tapping "Do this" (edited-reply.ts). It is
+  // only ever the owner's own answer: never a rule's or Sophie's, and it still goes through every check below.
+  const edited = context.authority === "owner" ? (context.decision?.editedReply as { template?: unknown; body?: unknown } | undefined) : undefined;
+  const ownWords = edited && edited.template === String(template) && typeof edited.body === "string" && edited.body.trim() ? edited.body : null;
+  const rendered = ownWords !== null
+    ? { ok: true as const, subject: prepared.rendered.ok ? prepared.rendered.subject : replySubject(String(message.subject ?? triage.subject ?? "")), body: ownWords, templateVersion: 0, approved: ownWords }
+    : prepared.rendered;
   // A thank-you gets one acknowledgement. Once Sophie has replied in this conversation, "thanks heaps" on its own is
   // not answered again (a thank-you with a new question or request is a different kind of email and is answered).
   if (THANK_YOU_TEMPLATES.has(String(template)) && (thread?.replyCount ?? 0) > 0) {
