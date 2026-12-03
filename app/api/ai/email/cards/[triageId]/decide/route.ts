@@ -12,6 +12,7 @@ import { offerRuleAfterDecision, ruleView } from "@/lib/ai/email/rules";
 import { emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { VOICE_APPROVALS_OFF, voiceApprovalBlocked } from "@/lib/ai/email/voice-approvals";
 import { resolveBusinessOwnerUid } from "@/lib/notifications/push";
 
 export const runtime = "nodejs";
@@ -44,6 +45,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
     if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do with this email." }, 400);
+    if ("editedReply" in body.data && body.data.editedReply && voiceApprovalBlocked(request)) return json({ error: VOICE_APPROVALS_OFF }, 403);
     const { triageId } = await params;
     const { kinds, defaults } = await kindChoices(adminDb, auth.businessId);
     const result = await decideCard(adminDb, {

@@ -10,6 +10,8 @@ import { EmailRuleOffers } from "@/components/email-rules";
 import { EmailSophieActivity } from "@/components/email-sophie-activity";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { CardView } from "@/lib/ai/email/cards";
+import { VOICE_HEADER, voiceWrittenReplies } from "@/lib/ai/email/voice-approvals";
+import { sophieQueueVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 import type { EmailAction } from "@/lib/ai/email/types";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
@@ -33,7 +35,7 @@ type Queue = {
 async function sophieApi<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Something went wrong.");
@@ -121,8 +123,8 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
     return () => { cancelled = true; };
   }, [user, version]);
 
-  async function decide(card: CardView, choice: CardChoiceBody) {
-    if (!user) return;
+  async function decide(card: CardView, choice: CardChoiceBody): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     setBusyId(card.triageId);
     setError("");
     setNotice("");
@@ -130,7 +132,10 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
       const result = await sophieApi<{ actionsStatus: string; sameInARow: number; ruleOffer: unknown }>(
         user,
         `/api/ai/email/cards/${card.triageId}/decide`,
-        { method: "POST", body: JSON.stringify(choice) },
+        {
+          method: "POST", body: JSON.stringify(choice),
+          ...(choice.choice === "confirm" && choice.editedReply && voiceWrittenReplies.has(choice.editedReply.body) ? { headers: { [VOICE_HEADER]: "1" } } : {}),
+        },
       );
       const repeat = result.ruleOffer
         ? " Sophie has a question for you about emails like this one, above."
@@ -142,24 +147,45 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
       // The runner works in the background: look again shortly.
       setDecided((value) => value + 1);
       window.setTimeout(() => setDecided((value) => value + 1), 4000);
+      return { ok: true, message: result.actionsStatus === "pending" ? "Saved. Sophie is doing it now." : "Saved. Sophie has learnt from it." };
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save your answer.");
+      const message = cause instanceof Error ? cause.message : "Could not save your answer.";
+      setError(message);
       setVersion((value) => value + 1);
+      return { ok: false, message };
     } finally {
       setBusyId(null);
     }
   }
 
-  async function setPaused(paused: boolean) {
-    if (!user) return;
+  async function setPaused(paused: boolean): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     setError("");
     try {
       const result = await sophieApi<{ paused: boolean }>(user, "/api/ai/email/settings", { method: "PATCH", body: JSON.stringify({ paused }) });
       setQueue((current) => current ? { ...current, paused: result.paused } : current);
+      return { ok: true, message: result.paused ? "Paused. Sophie keeps sorting; the owner presses Resume to start again." : "Resumed." };
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not change Pause.");
+      const message = cause instanceof Error ? cause.message : "Could not change Pause.";
+      setError(message);
+      return { ok: false, message };
     }
   }
+
+  // Talk to Sophie reads and answers the cards through sophieQueueVoice (lib/ai/owner-call/owner-sophie-email.ts).
+  const live = useRef({ queue, error, setPaused });
+  useEffect(() => { live.current = { queue, error, setPaused }; });
+  useEffect(() => sophieQueueVoice.register({
+    state() {
+      const value = live.current.queue;
+      return {
+        loading: !value && !live.current.error, enabled: value?.available === true && value.enabled === true, paused: value?.paused === true,
+        cards: value?.cards ?? [], kinds: (value?.kinds ?? []).map((item) => ({ value: item.kind, label: item.label })), actions: value?.actions ?? [],
+      };
+    },
+    pause: () => live.current.setPaused(true),
+    refresh: () => { setDecided((value) => value + 1); setVersion((value) => value + 1); },
+  }), []);
 
   if (!queue) {
     return error
@@ -202,14 +228,14 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
       ) : (
         <ul className="space-y-3">
           {cards.map((card) => (
-            <li key={card.triageId}>
+            <li key={card.triageId} data-voice-id={card.triageId} className="rounded-2xl">
               <EmailDecisionCard
                 card={card}
                 kinds={kinds}
                 actions={queue.actions ?? []}
                 sophieBooks={queue.sophieBooks === true}
                 busy={busyId === card.triageId}
-                onDecide={(choice) => void decide(card, choice)}
+                onDecide={(choice) => decide(card, choice)}
                 onPreviewReply={(template, details) => user
                   ? sophieApi<{ subject: string; body: string }>(user, `/api/ai/email/cards/${card.triageId}/reply-preview`, { method: "POST", body: JSON.stringify({ template, details }) })
                   : Promise.reject(new Error("Sign in again."))}

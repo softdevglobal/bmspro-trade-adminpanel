@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EmailGroupAnswer } from "@/components/email-kinds";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { DailySummary } from "@/lib/ai/email/summary";
+import { summaryVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 
 /** The latest daily summary (docs/sophie-email-learning-and-auto-reply.md §6.4), under Emails → Sophie. */
 export function EmailDailySummary() {
@@ -13,8 +14,8 @@ export function EmailDailySummary() {
   /** Spot checks answered on this page: triageId → what Sophie said back. */
   const [answered, setAnswered] = useState<Record<string, string>>({});
 
-  async function answerSpotCheck(triageId: string, verdict: "right" | "wrong") {
-    if (!user) return;
+  async function answerSpotCheck(triageId: string, verdict: "right" | "wrong"): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     try {
       const response = await fetch(`/api/ai/email/spot-checks/${triageId}`, {
         method: "POST",
@@ -25,8 +26,10 @@ export function EmailDailySummary() {
       const reply = !response.ok ? (result.error ?? "Could not save your answer.")
         : result.demoted ? "Thanks. I'll ask you about emails like that again. To undo what I did, use Done recently above." : "Thanks!";
       setAnswered((current) => ({ ...current, [triageId]: reply }));
+      return { ok: response.ok, message: reply };
     } catch {
       setAnswered((current) => ({ ...current, [triageId]: "Could not save your answer." }));
+      return { ok: false, message: "Could not save your answer." };
     }
   }
 
@@ -44,6 +47,19 @@ export function EmailDailySummary() {
     })();
     return () => { cancelled = true; };
   }, [user]);
+
+  const live = useRef({ summary, answerSpotCheck });
+  useEffect(() => { live.current = { summary, answerSpotCheck }; });
+  useEffect(() => summaryVoice.register({
+    summary() {
+      const value = live.current.summary;
+      return value ? {
+        dateLabel: value.dateLabel, handled: value.handled.map((item) => item.label), waiting: value.waiting.map((item) => item.line),
+        openComplaints: (value.openComplaints ?? []).map((item) => item.line), spotChecks: value.spotChecks ?? [],
+      } : null;
+    },
+    spotCheck: (triageId, verdict) => live.current.answerSpotCheck(triageId, verdict),
+  }), []);
 
   if (!summary) return null;
   const section = (title: string, items: string[]) => items.length === 0 ? null : (

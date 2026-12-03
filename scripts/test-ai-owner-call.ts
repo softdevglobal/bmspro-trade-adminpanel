@@ -907,3 +907,57 @@ test('owner Deepgram never silently falls back when public endpoint is missing o
   const upstream=t.mock.method(globalThis,'fetch',async()=>{throw Error('must not call provider')});
   assert.equal((await POST(offer('owner'))).status,503);assert.equal(upstream.mock.callCount(),0);
 });
+
+// The bridge refuses a session with a repeated tool name, instructions over 4,000 characters or a body over 96 KB.
+for (const [mode, client] of [["browser", ""], ["mcp", ""], ["both", ""], ["both", "app"]] as const) {
+  test(`every voice flag on, ${mode}${client ? " (mobile app)" : ""}: the session stays within the bridge limits`, async (t) => {
+    setEnv(t, {
+      ...ALL_FLAGS, AI_OWNER_VOICE_TOOL_MODE: mode, AI_OWNER_VOICE_CUSTOMERS_ENABLED: "true",
+      AI_OWNER_VOICE_VISITS_ENABLED: "true", AI_OWNER_VOICE_SCHEDULED_CALLS_ENABLED: "true",
+      AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED: "true", AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED: "true",
+    });
+    const sent: SessionPayload[] = [];
+    t.mock.method(globalThis, "fetch", async (_url: URL, init: RequestInit) => {
+      sent.push(JSON.parse(String(init.body)));
+      return new Response("v=0\r\nanswer", { headers: { "Content-Type": "application/sdp" } });
+    });
+    const { POST } = await import("../app/api/ai/owner-call/route");
+    const request = offer("owner");
+    if (client) request.headers.set("x-sophie-client", client);
+    assert.equal((await POST(request)).status, 200);
+    const { session } = sent[0];
+    const names = session.tools.map((tool) => tool.name);
+    assert.deepEqual(names.filter((name, index) => names.indexOf(name) !== index), [], "no repeated names");
+    // Room to spare: a longer weekday or time zone name must not push it over 4,000.
+    assert.ok(session.instructions.length <= 3_980, `instructions are ${session.instructions.length} characters`);
+    // The SDP offer a browser sends (a few KB) shares the 96 KB with the session.
+    const bytes = Buffer.byteLength(JSON.stringify(sent[0]));
+    assert.ok(bytes <= 90 * 1024, `body is ${bytes} bytes, ${names.length} tools`);
+    console.log(`SIZE ${mode} ${client}: ${session.instructions.length} characters, ${names.length} tools, ${bytes} bytes`);
+  });
+}
+
+test("Sophie's tab: page tools in browser mode, their server twins in mcp mode", async (t) => {
+  const flags = { ...ALL_FLAGS, AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED: "true" };
+  for (const [mode, onPage, onServer] of [["browser", true, false], ["mcp", false, true], ["both", true, true]] as const) {
+    await t.test(mode, async (t) => {
+      setEnv(t, { ...flags, AI_OWNER_VOICE_TOOL_MODE: mode });
+      const names = (await startSession(t)).tools.map((tool) => tool.name);
+      for (const name of ["email_sophie_step", "email_complaint_step"]) assert.equal(names.includes(name), onPage, name);
+      for (const name of ["get_email_questions", "prepare_complaint_action", "prepare_email_undo"]) assert.equal(names.includes(name), onServer, name);
+      for (const name of ["get_email_rules", "get_email_summary", "prepare_return_visit_policy"]) assert.ok(names.includes(name), `${name} has no page twin`);
+    });
+  }
+});
+
+test("a reply written by voice is refused by the decide route while approvals are off", async (t) => {
+  setEnv(t, { AI_AGENT_ENABLED: "true", AI_EMAIL_TRIAGE_ENABLED: "true", AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED: undefined });
+  const { POST } = await import("../app/api/ai/email/cards/[triageId]/decide/route");
+  const response = await POST(new Request("http://localhost", {
+    method: "POST", headers: { Authorization: "Bearer owner", "Content-Type": "application/json", "x-bms-voice": "1" },
+    body: JSON.stringify({ choice: "confirm", editedReply: { template: "enquiry_received", body: "Written by voice, not by the owner." } }),
+  }), { params: Promise.resolve({ triageId: "a".repeat(40) }) });
+  assert.equal(response.status, 403);
+  assert.match((await response.json()).error, /switched off/);
+});
+

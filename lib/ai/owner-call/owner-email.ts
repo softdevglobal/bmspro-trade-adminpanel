@@ -544,7 +544,7 @@ export function retryReadBack(item: EmailSendHistoryItem): { ok: true; summary: 
 export type EmailsBoardState = {
   ready: boolean;
   enabled: boolean;
-  /** "sophie" is Sophie's email questions; voice opens only mailbox or log. */
+  /** "sophie" and "complaints" are driven by owner-sophie-email.ts. */
   tab: "mailbox" | "log" | "sophie" | "complaints";
   log: {
     filter: SendLogFilter;
@@ -559,7 +559,7 @@ export type EmailsBoardState = {
 };
 export type EmailsBoardVoice = {
   state(): EmailsBoardState;
-  setTab(tab: "mailbox" | "log"): void;
+  setTab(tab: "mailbox" | "log" | "sophie" | "complaints"): void;
   /** Sets the filter chip; true when the log reloads. */
   showLog(filter: SendLogFilter): boolean;
   moreLog(): boolean;

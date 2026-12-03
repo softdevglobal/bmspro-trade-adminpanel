@@ -6,6 +6,7 @@ import {
 import { emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { VOICE_APPROVALS_OFF, voiceApprovalBlocked } from "@/lib/ai/email/voice-approvals";
 
 export const runtime = "nodejs";
 
@@ -19,7 +20,7 @@ const putSchema = z.object({
 }).strict().refine((body) => body.returnVisit !== undefined || body.compensation !== undefined);
 
 const patchSchema = z.discriminatedUnion("action", [
-  /** Approves the exact version the owner was shown. Only in the app, never by voice (§10.10). */
+  /** Approves the exact version the owner was shown. By voice only with AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED (§10.10). */
   z.object({ action: z.literal("approve"), version: z.number().int().min(1) }).strict(),
   z.object({ action: z.literal("withdraw") }).strict(),
   z.object({ action: z.literal("clear_compensation") }).strict(),
@@ -59,7 +60,7 @@ export async function PUT(request: Request) {
   }
 }
 
-/** PATCH approve or withdraw the rule, or clear the guide. Owner only, in the app. */
+/** PATCH approve or withdraw the rule, or clear the guide. Owner only. */
 export async function PATCH(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
@@ -68,6 +69,7 @@ export async function PATCH(request: Request) {
     const body = patchSchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do." }, 400);
     if (body.data.action === "approve") {
+      if (voiceApprovalBlocked(request)) return json({ error: VOICE_APPROVALS_OFF }, 403);
       const approved = await approveReturnVisitPolicy(adminDb, { businessId: auth.businessId, version: body.data.version, actorUid: auth.uid });
       if (!approved.ok) return json({ error: approved.error }, approved.status);
     } else if (body.data.action === "withdraw") {

@@ -37,7 +37,7 @@ const BUTTON = "inline-flex h-9 items-center justify-center rounded-lg px-3 text
 
 /**
  * "Want me to do this myself from now on?" (docs/sophie-email-learning-and-auto-reply.md §5.4). The
- * owner approves the exact version shown, in the app; never by voice.
+ * owner approves the exact version shown (by voice only with AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED).
  */
 export function EmailRuleOffers({ refreshKey }: { refreshKey: number }) {
   const { user, rules, reload } = useRules(refreshKey);

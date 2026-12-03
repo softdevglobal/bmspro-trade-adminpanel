@@ -7,7 +7,6 @@ import { openComplaintCase } from "../lib/ai/email/complaints/cases";
 import { ruleIdFor } from "../lib/ai/email/rules";
 import {
   EMAIL_AUTOMATION_DEFINITIONS, EMAIL_AUTOMATION_PREPARE_TOOLS, EMAIL_AUTOMATION_TOOL_NAMES, ownerEmailAutomationEnabled,
-  OWNER_EMAIL_AUTOMATION_INSTRUCTIONS,
 } from "../lib/ai/owner-call/owner-email-questions";
 import { confirmEmailAnswer, prepareEmailAnswer, runOwnerEmailAutomation } from "../lib/ai/mcp/tools/owner-email-questions.tools";
 import { fakeFirestore, type Row } from "./fake-firestore";
@@ -40,18 +39,16 @@ const triageRow = (n: number, overrides: Row = {}): Row => ({
 
 // ---- The tool list ---------------------------------------------------------------------------
 
-test("eight tools, each with a definition, and the switch is off unless set", () => {
-  assert.equal(EMAIL_AUTOMATION_TOOL_NAMES.length, 8);
+test("thirteen tools, each with a definition, and the switch is off unless set", () => {
+  assert.equal(EMAIL_AUTOMATION_TOOL_NAMES.length, 13);
   for (const name of EMAIL_AUTOMATION_TOOL_NAMES) {
     const definition = EMAIL_AUTOMATION_DEFINITIONS[name];
     assert.equal(definition.name, name);
     assert.ok(definition.description.length > 40 && (definition.parameters as { additionalProperties?: boolean }).additionalProperties === false, name);
   }
-  assert.deepEqual([...EMAIL_AUTOMATION_PREPARE_TOOLS], ["answer_email_question"], "only this one needs the owner's yes");
+  assert.deepEqual([...EMAIL_AUTOMATION_PREPARE_TOOLS], ["answer_email_question", "prepare_complaint_action", "prepare_email_undo"], "these need the owner's yes");
   assert.equal(ownerEmailAutomationEnabled({}), false);
   assert.equal(ownerEmailAutomationEnabled({ AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED: "true" }), true);
-  assert.ok(OWNER_EMAIL_AUTOMATION_INSTRUCTIONS.length < 400, "the session instructions have a 4,000 character cap");
-  assert.match(OWNER_EMAIL_AUTOMATION_INSTRUCTIONS, /never by voice/);
 });
 
 test("no tool takes a business or owner argument", () => {
@@ -110,7 +107,7 @@ test("rules and open complaints are read for this business only", async () => {
       type: "late_arrival", summary: "Came late.", status: "waiting_owner", replyBy: NOW + 86_400_000, facts: [{ label: "Job", value: "BK 1042 · Intercom repair", source: "jobs" }],
     }, NOW);
     const complaints = await runOwnerEmailAutomation(OWNER, "get_open_complaints", {}, w.db);
-    assert.deepEqual((complaints.cases as Row[])[0], { customer: "Priya Shah", job: "BK 1042 · Intercom repair", kind: "Late arrival", stage: "waiting for the owner", replyBy: "12 pm Friday 27 November" });
+    assert.deepEqual((complaints.cases as Row[])[0], { id: (complaints.cases as Row[])[0].id, received: (complaints.cases as Row[])[0].received, customer: "Priya Shah", job: "BK 1042 · Intercom repair", kind: "Late arrival", stage: "waiting for the owner", replyBy: "12 pm Friday 27 November" });
     assert.ok(!JSON.stringify(complaints).includes("priya@customer"), "no address");
   } finally { w.restore(); }
 });
