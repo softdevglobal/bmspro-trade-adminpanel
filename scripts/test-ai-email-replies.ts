@@ -28,6 +28,8 @@ import { fakeFirestore, type Row } from "./fake-firestore";
 const NOON = Date.UTC(2026, 10, 26, 1, 0); // 12 pm in Melbourne
 const NIGHT = Date.UTC(2026, 10, 26, 12, 0); // 11 pm in Melbourne
 const SEVEN_AM = Date.UTC(2026, 10, 26, 20, 0); // 7 am the next day
+/** Midnight in the business's zone: when a used-up daily limit starts again. */
+const MIDNIGHT = SEVEN_AM - 7 * 3_600_000;
 const MEL = "Australia/Melbourne";
 const BIZ = "business-a";
 const ID = "a".repeat(40);
@@ -144,11 +146,11 @@ test("testing switch: the volume limits go off, every safety check stays on", ()
   assert.equal(off({ text: "Our BSB and account number are below" }).outcome, "ask");
 });
 
-test("outside 7 am to 8 pm a rule's reply waits; the owner's own answer goes now", () => {
-  assert.deepEqual(gate({ now: NIGHT }), { outcome: "hold", reason: "OUTSIDE_HOURS", until: SEVEN_AM });
+test("a rule's reply goes at any hour; a used-up daily limit waits until midnight", () => {
+  assert.deepEqual(gate({ now: NIGHT }), { outcome: "send" }, "email hours are all day (EMAIL_HOURS)");
   assert.deepEqual(gate({ now: NIGHT, authority: "owner", autoReplyAllowed: false }), { outcome: "send" });
   const capped = gate({ repliesToday: 50 });
-  assert.deepEqual(capped, { outcome: "hold", reason: "DAILY_CAP", until: SEVEN_AM });
+  assert.deepEqual(capped, { outcome: "hold", reason: "DAILY_CAP", until: MIDNIGHT });
   assert.equal(gate({ authority: "owner", threadChanged: true }).outcome, "ask", "the owner is told about newer email too");
 });
 
@@ -270,13 +272,10 @@ test("newer email in the conversation, or a STOP, means no reply", async () => {
   assert.equal(automated.sent.length, 0);
 });
 
-test("a rule's reply at 11 pm waits for 7 am, then goes", async () => {
+test("a rule's reply at 11 pm goes straight away", async () => {
   const s = setup({ decision: { via: "rule", decidedBy: "sophie", ruleId: "r".repeat(40), ruleVersion: 1 } });
   s.table("ai_email_rules").set("r".repeat(40), { businessId: BIZ, status: "approved", level: "auto", version: 1 });
-  await assert.rejects(s.run(NIGHT), (error: unknown) => error instanceof AgentHoldError && error.until === SEVEN_AM);
-  assert.equal(s.result()?.status, "held");
-  assert.equal(s.sent.length, 0);
-  assert.equal(await s.run(SEVEN_AM), "actions:done");
+  assert.equal(await s.run(NIGHT), "actions:done");
   assert.equal(s.sent.length, 1);
 });
 
@@ -348,11 +347,9 @@ test("pause stops it, and practice mode sends nothing", async () => {
   assert.equal(practice.sent.length, 0);
 });
 
-test("the reply gate still applies: at 11 pm it waits for 7 am, and newer email or a STOP means no automatic answer", async () => {
+test("the reply gate still applies: it sends at 11 pm, but newer email or a STOP means no automatic answer", async () => {
   const night = groundedSetup();
-  await assert.rejects(night.run(NIGHT), (error: unknown) => error instanceof AgentHoldError && error.until === SEVEN_AM);
-  assert.equal(night.sent.length, 0);
-  assert.equal(await night.run(SEVEN_AM), "actions:done");
+  assert.equal(await night.run(NIGHT), "actions:done");
   assert.equal(night.sent.length, 1);
 
   const newer = groundedSetup();
@@ -409,9 +406,9 @@ function cappedRule(cap: string) {
   return s;
 }
 
-test("a rule's reply waits for 7 am tomorrow once the limit from .env is used up, and goes if the limit is higher", async () => {
+test("a rule's reply waits for midnight once the limit from .env is used up, and goes if the limit is higher", async () => {
   const used = cappedRule("1");
-  await assert.rejects(used.run(), (error: unknown) => error instanceof AgentHoldError && error.until === SEVEN_AM);
+  await assert.rejects(used.run(), (error: unknown) => error instanceof AgentHoldError && error.until === MIDNIGHT);
   assert.equal(used.sent.length, 0);
 
   const room = cappedRule("5");

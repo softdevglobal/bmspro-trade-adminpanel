@@ -233,7 +233,7 @@ export function EmailSophieSettings() {
             <span className="block text-sm font-semibold text-on-surface">Sophie answers general questions herself</span>
             <span className="block text-xs text-on-surface-variant">
               When someone asks about your services, areas or policies and your published knowledge covers it, Sophie sends the answer without asking you.
-              She only uses what you published, checks every sentence, and replies at most 5 times a day in one conversation, in your email hours.
+              She only uses what you published, checks every sentence, and replies at most 5 times a day in one conversation, at any time of day.
               If your knowledge doesn&apos;t cover it, or she isn&apos;t sure, it comes to you as a card. Pause stops it at once.
             </span>
             {settings.groundedTrial && !settings.groundedAutoSend ? (

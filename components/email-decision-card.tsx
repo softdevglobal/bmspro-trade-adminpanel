@@ -274,7 +274,7 @@ export function EmailDecisionCard({
                     <div className="mt-1 space-y-2">
                       <textarea className={`${INPUT} min-h-44 w-full font-body`} value={draft} disabled={busy} maxLength={3000} aria-label="Your reply"
                         onChange={(event) => setDraft(event.target.value)} />
-                      <p className="text-[11px] text-on-surface-variant">Change any word. What you write here is exactly what is sent, after the usual checks (your email hours, no links).</p>
+                      <p className="text-[11px] text-on-surface-variant">Change any word. What you write here is exactly what is sent, after the usual safety checks (for example, no links).</p>
                       <div className="flex flex-wrap gap-2">
                         <button type="button" className={PRIMARY} disabled={busy || draft.trim().length < 10}
                           onClick={() => { setEdited({ template: previewTemplate, body: draft }); setEditing(false); }}>Use my wording</button>
