@@ -74,8 +74,9 @@ async function playBridgeAudio(body: ReadableStream<Uint8Array>, audio: AudioCon
   }
 }
 
-export function SophieLiveCalls({ user, children }: {
+export function SophieLiveCalls({ user, assistantName, children }: {
   user: User;
+  assistantName: string;
   children: (activeCount: number, panel: ReactNode) => ReactNode;
 }) {
   const [calls, setCalls] = useState<LiveCall[] | null>(null);
@@ -171,7 +172,7 @@ export function SophieLiveCalls({ user, children }: {
         signal: controller.signal,
       });
       setJoinCalls(current => current.filter(call => call.id !== id));
-      setNotice("Join requested. Answer the call on your Yeastar extension to speak with both parties. Sophie remains on the call. Hang up your extension to leave.");
+      setNotice(`Join requested. Answer the call on your Yeastar extension to speak with both parties. ${assistantName} remains on the call. Hang up your extension to leave.`);
     } catch (error) {
       if (!controller.signal.aborted) setListenError(error instanceof Error ? error.message : "Could not request joining. Check your extension before retrying.");
     } finally {
@@ -182,7 +183,7 @@ export function SophieLiveCalls({ user, children }: {
 
   const panel = calls || pollError || listenError || notice ? (
     <section className="space-y-3 rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
-      <h3 className="font-display text-base font-semibold text-on-surface">Live Sophie calls</h3>
+      <h3 className="font-display text-base font-semibold text-on-surface">Live {assistantName} calls</h3>
       {pollError && <p role="status" className="text-sm text-error">{pollError}</p>}
       {listenError && <p role="alert" className="text-sm text-error">{listenError}</p>}
       {notice && <p role="status" className="text-sm text-on-surface-variant">{notice}</p>}
@@ -190,7 +191,7 @@ export function SophieLiveCalls({ user, children }: {
       {calls?.map(call => (
         <div key={call.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-outline-variant/60 pt-3 text-sm">
           <div>
-            <p className="font-semibold text-on-surface">{call.callerNumber ?? "Sophie is on a call"}</p>
+            <p className="font-semibold text-on-surface">{call.callerNumber ?? `${assistantName} is on a call`}</p>
             <p className="text-xs text-on-surface-variant">Business number {call.did}</p>
             {bridgeAudio && !call.canJoin && <p className="mt-1 text-xs text-on-surface-variant">
               {joinUnavailable[call.joinStatus ?? ""] ?? "Join status unavailable. Check that the updated voice bridge is running."}
@@ -205,9 +206,9 @@ export function SophieLiveCalls({ user, children }: {
       ))}
       {joinCalls.length > 0 && <div className="space-y-3 border-t border-outline-variant/60 pt-3">
         <p className="text-sm font-semibold text-on-surface">Join through your Yeastar extension</p>
-        <p className="text-xs text-on-surface-variant">Both parties will hear you. Sophie stays on the call. Stop browser listening before joining to avoid echo.</p>
+        <p className="text-xs text-on-surface-variant">Both parties will hear you. {assistantName} stays on the call. Stop browser listening before joining to avoid echo.</p>
         {joinCalls.map(call => <div key={call.id} className="flex flex-wrap items-center justify-between gap-3 text-sm">
-          <p>{call.callerNumber ?? "Live Sophie call"} · {call.did}</p>
+          <p>{call.callerNumber ?? `Live ${assistantName} call`} · {call.did}</p>
           {confirmJoin === call.id ? <div className="flex flex-wrap items-center gap-2">
             <span>Join this conversation?</span>
             <button type="button" disabled={pending || listening !== null} onClick={() => void join(call.id)}

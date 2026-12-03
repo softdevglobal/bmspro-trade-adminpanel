@@ -213,6 +213,7 @@ test("only the business owner can opt in to Sophie voice features", async () => 
   const { POST } = await import("../app/api/business/live-calls/route");
   const { requireOwnerBriefing } = await import("../lib/ai/owner-call/auth");
   state.docs.set("businesses:sophie-permissions-business", { ownerUid: "owner-a", isActive: true });
+  state.docs.set("users:owner-a", { role: "owner", businessId: "sophie-permissions-business", isActive: true });
   const ownerRequest = new Request("http://localhost", { headers: { Authorization: "Bearer owner-a" } });
   const grant = (uid: string, enabled: boolean) => PATCH(new Request("http://localhost", {
     method: "PATCH", headers: { Authorization: "Bearer " + uid }, body: JSON.stringify({ sophieTalkEnabled: enabled }),
@@ -226,6 +227,31 @@ test("only the business owner can opt in to Sophie voice features", async () => 
   assert.equal((await POST(ownerRequest)).status, 403, "talk consent must not enable live listening");
   assert.equal((await grant("owner-a", false)).status, 200);
   assert.equal((await requireOwnerBriefing(ownerRequest)).ok, false);
+});
+
+test("AI authorization sees suspension, disablement and DID reassignment on the next request",async(t)=>{
+  const did="0399999911",businessId="security-business-a",other="security-business-b";
+  t.after(()=>{for(const key of [`ai_did_mappings:${did}`,`businesses:${businessId}`,`businesses:${other}`])state.docs.delete(key);});
+  state.docs.set(`businesses:${businessId}`,{businessName:"Security A",isActive:true,status:"active"});
+  state.docs.set(`businesses:${other}`,{businessName:"Security B",isActive:true,status:"active"});
+  state.docs.set(`ai_did_mappings:${did}`,{did,businessId,isActive:true,version:1});
+  const {resolveVoiceDidMapping}=await import("../lib/ai/data/did-mappings");
+  const {createTradeServiceTools}=await import("../lib/ai/mcp/tools/service.tools");
+  assert.equal((await resolveVoiceDidMapping(did))?.businessId,businessId);
+  assert.equal((await (await createTradeServiceTools({did,businessId})).profile()).brand,"trade");
+  for(const statePatch of [{status:"suspended"},{isActive:false},{disabled:true},{suspended:true}]) {
+    state.docs.set(`businesses:${businessId}`,{businessName:"Security A",isActive:true,status:"active",...statePatch});
+    assert.equal(await resolveVoiceDidMapping(did),null);
+    await assert.rejects((await createTradeServiceTools({did,businessId})).profile());
+  }
+  state.docs.set(`businesses:${businessId}`,{businessName:"Security A",isActive:true,status:"active"});
+  assert.equal((await resolveVoiceDidMapping(did))?.businessId,businessId);
+  state.docs.set(`ai_did_mappings:${did}`,{did,businessId:other,isActive:true,version:2});
+  assert.equal((await resolveVoiceDidMapping(did))?.businessId,other);
+  const auth=await authenticateVoiceBridge(new Request("http://localhost/api/ai/mcp",{headers:{
+    Authorization:"Bearer offline-reassignment-secret-1234567890","X-BMSPro-DID":did,"X-BMSPro-Trade-Business":businessId,
+  }}),{AI_VOICE_DIRECT_ENABLED:"true",AI_VOICE_BRIDGE_SECRET:"offline-reassignment-secret-1234567890"},resolveVoiceDidMapping);
+  assert.equal(auth.ok,false);
 });
 
 test("live listening uses only a verified business call and its mapped extension", async t => {

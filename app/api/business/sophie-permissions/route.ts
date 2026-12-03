@@ -3,6 +3,7 @@ import { z } from "zod";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
 import { isTenantAccessAllowed } from "@/lib/onboarding/business-status";
+import { AGENT_VOICES } from "@/lib/ai/agent-identity";
 
 export const runtime = "nodejs";
 
@@ -11,6 +12,8 @@ const permissions = z.object({
   sophieLiveListenEnabled: z.boolean().optional(),
   sophieMissedCallbacksEnabled: z.boolean().optional(),
   sophieInvoiceCallsEnabled: z.boolean().optional(),
+  sophieAgentName: z.string().trim().regex(/^[A-Za-z][A-Za-z -]{1,23}$/).optional(),
+  sophieAgentVoice: z.enum(AGENT_VOICES.map(voice => voice.id) as [string, ...string[]]).optional(),
   sophieCallingHours: z.object({
     start: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),
     end: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/),

@@ -1,6 +1,9 @@
 "use client";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { useBusinessProfile } from "@/lib/business/use-business-profile";
+import { AGENT_VOICES, agentName, agentVoice } from "@/lib/ai/agent-identity";
+import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
 import {
   checkVoiceSave, isVoiceDraftTool, voiceDraftInput, VOICE_DRAFT_BODY_MAX, VOICE_DRAFTS_PER_SESSION,
   type VoiceDraftToolName,
@@ -25,7 +28,6 @@ import { isOwnerSophieEmailTool, runOwnerSophieEmailTool } from "@/lib/ai/owner-
 import { CONTROL_PAGE_TOOL, runControlPageTool } from "@/lib/ai/owner-call/owner-page";
 import { notifyStaffChanged } from "@/lib/team/staff-summary-cache";
 import { createOwnerDeepgramAudio, type OwnerAudioChannel } from "@/lib/ai/owner-call/deepgram-browser";
-import Image from "next/image";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -54,6 +56,9 @@ const todayCallsQuestion = "Summarize today's calls. Tell me what callers wanted
 type TranscriptLine = { id: string; speaker: "owner" | "sophie"; text: string; final: boolean };
 
 export function OwnerVoiceSession() {
+  const profile = useBusinessProfile();
+  const assistantName = agentName(profile?.sophieAgentName);
+  const assistantVoice = AGENT_VOICES.find(voice => voice.id === agentVoice(profile?.sophieAgentVoice))!;
   const { user, businessId } = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -345,7 +350,7 @@ export function OwnerVoiceSession() {
           requestResponse();
         }
         else send({ type: "response.create", response: { tool_choice: "none",
-          instructions: "Say only: Hey, it’s Sophie. What can I help you with today? Then wait for the owner." } });
+          instructions: `Say only: Hey, it’s ${assistantName}. What can I help you with today? Then wait for the owner.` } });
       };
       channel.onclose = () => fail("The Sophie connection ended. Start a new session to continue.");
       channel.onmessage = async ({ data }: { data: unknown }) => {
@@ -893,7 +898,7 @@ export function OwnerVoiceSession() {
   const latest = lines.length - 1;
   return (
     <div className="space-y-3 p-4 text-sm">
-      <div className="flex gap-2" role="group" aria-label="How to ask Sophie">
+      <div className="flex gap-2" role="group" aria-label={`How to ask ${assistantName}`}>
         <button type="button" disabled={callbackBusy} aria-pressed={mode === "voice"} onClick={() => changeMode("voice")}
           className={`rounded-lg border px-3 py-1.5 font-semibold ${mode === "voice" ? "border-primary text-primary" : "border-outline-variant"}`}>Voice</button>
         <button type="button" disabled={callbackBusy} aria-pressed={mode === "chat"} onClick={() => changeMode("chat")}
@@ -910,13 +915,13 @@ export function OwnerVoiceSession() {
       <button type="button" disabled={!user || callbackBusy}
         onClick={() => state === "idle" ? void start() : current.current?.close()}
         className="rounded-lg bg-primary px-4 py-2 font-semibold text-on-primary disabled:opacity-50">
-        {state === "idle" ? "Talk to Sophie" : state === "connecting" ? "Cancel connection" : "End voice session"}
+        {state === "idle" ? `Talk to ${assistantName}` : state === "connecting" ? "Cancel connection" : "End voice session"}
       </button>
-      {state === "connecting" ? <p role="status">Connecting to Sophie…</p> : null}
+      {state === "connecting" ? <p role="status">Connecting to {assistantName}…</p> : null}
       {state === "connected" && (
         <div className="flex items-center gap-3 rounded-xl border border-outline-variant bg-surface-container-low px-3 py-2">
-          <Image src="/sophie-avatar.webp" alt="" width={40} height={40} className="size-10 rounded-full object-cover" />
-          <p role="status" className="flex-1">{audioBlocked ? "Audio paused" : speaking ? "Sophie is speaking" : "Listening · Microphone on"}</p>
+          <span className="flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-full [&_svg]:!h-full [&_svg]:!w-full"><AgentVoiceAvatar voice={assistantVoice} /></span>
+          <p role="status" className="flex-1">{audioBlocked ? "Audio paused" : speaking ? `${assistantName} is speaking` : "Listening · Microphone on"}</p>
           <div aria-hidden="true" className="flex h-6 items-center gap-1 text-primary">
             {[0, 1, 2, 3, 4].map(index => (
               <span key={index} className={`h-5 w-1 rounded-full bg-current ${speaking && !audioBlocked ? "sophie-speaking-bar" : "scale-y-25 opacity-50"}`}
@@ -928,22 +933,22 @@ export function OwnerVoiceSession() {
       {audioBlocked ? (
         <button type="button" className="font-semibold text-primary" onClick={() => {
           void audioRef.current?.play().then(() => setAudioBlocked(false)).catch(() => {});
-        }}>Play Sophie’s audio</button>
+        }}>Play {assistantName}’s audio</button>
       ) : null}
       </> : <>
-        <div role="log" aria-label="Sophie chat" className="max-h-[min(22rem,45dvh)] space-y-2 overflow-y-auto">
+        <div role="log" aria-label={`${assistantName} chat`} className="max-h-[min(22rem,45dvh)] space-y-2 overflow-y-auto">
           {chat.length === 0 && <p>Ask about your business, for example “Who did we miss today?”</p>}
           {chat.map(({ role, text }, index) => (
             <p key={index} className={`whitespace-pre-wrap break-words rounded-lg px-3 py-2 ${role === "owner" ? "bg-primary/10" : "bg-surface-container-low"}`}>
-              <span className="block text-xs font-semibold">{role === "owner" ? "You" : "Sophie"}</span>
+              <span className="block text-xs font-semibold">{role === "owner" ? "You" : assistantName}</span>
               {text}
             </p>
           ))}
         </div>
-        {waiting && <p role="status">{state === "connecting" ? "Connecting to Sophie…" : "Sophie is checking…"}</p>}
+        {waiting && <p role="status">{state === "connecting" ? `Connecting to ${assistantName}…` : `${assistantName} is checking…`}</p>}
         <form onSubmit={sendQuestion} className="flex gap-2">
-          <input aria-label="Ask Sophie" value={question} onChange={event => setQuestion(event.target.value)}
-            maxLength={1000} placeholder="Ask Sophie a question" className="min-w-0 flex-1 rounded-lg border border-outline-variant px-2 py-2" />
+          <input aria-label={`Ask ${assistantName}`} value={question} onChange={event => setQuestion(event.target.value)}
+            maxLength={1000} placeholder={`Ask ${assistantName} a question`} className="min-w-0 flex-1 rounded-lg border border-outline-variant px-2 py-2" />
           <button type="submit" disabled={!user || !question.trim() || waiting || callbackBusy}
             className="rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary disabled:opacity-50">Send</button>
         </form>
@@ -975,7 +980,7 @@ export function OwnerVoiceSession() {
               <li key={line.id}
                 className={`rounded-lg px-2 py-1.5 ${index === latest ? "bg-primary/10" : ""} ${line.speaker === "owner" ? "text-right" : ""}`}>
                 <span className="block text-[10px] font-bold uppercase tracking-wider text-on-surface-variant">
-                  {line.speaker === "owner" ? "You" : "Sophie"}
+                  {line.speaker === "owner" ? "You" : assistantName}
                 </span>
                 <span className={`whitespace-pre-wrap ${line.final ? "" : "text-on-surface-variant"}`}>
                   {line.text || "…"}

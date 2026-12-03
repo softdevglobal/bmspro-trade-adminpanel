@@ -41,7 +41,7 @@ export function contentSecurityPolicy(nonce: string) { return [
   "style-src-attr 'unsafe-inline'",
   "font-src 'self' data: https://fonts.gstatic.com",
   "img-src 'self' data: blob: https:",
-  "media-src 'self' data: blob:",
+  "media-src 'self' data: blob: https://static.deepgram.com",
   [
     "connect-src 'self' blob: data:",
     // Owner review reads/approvals use this authenticated Command Centre API.

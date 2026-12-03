@@ -4,6 +4,8 @@ import { requireBusinessMember } from "@/lib/onboarding/server";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
+import { adminDb } from "@/lib/firebase/admin";
+import { aiMemberProfileAllowed, businessProfileAllowed } from "@/lib/auth/access-state";
 
 export const runtime = "nodejs";
 
@@ -12,6 +14,14 @@ export async function POST(request: Request) {
   if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
   if (auth.role !== "owner" && auth.role !== "admin") {
     return Response.json({ error: "Invoice tools require business owner or admin access." }, { status: 403 });
+  }
+  const [user, business] = await Promise.all([
+    adminDb.collection("users").doc(auth.uid).get(),
+    adminDb.collection("businesses").doc(auth.businessId).get(),
+  ]);
+  if (!aiMemberProfileAllowed(auth, user.data()) || !businessProfileAllowed(business.data()) ||
+      (auth.role === "owner" && business.data()?.ownerUid !== auth.uid)) {
+    return Response.json({ error: "Current business membership required." }, { status: 403 });
   }
 
   const server = new McpServer({ name: "bmspro-trade-internal", version: "1.0.0" });

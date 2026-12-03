@@ -1,7 +1,8 @@
 "use client";
 
 import { Phone, PhoneIncoming, Delete, Minus, Power, X } from "lucide-react";
-import Image from "next/image";
+import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
+import { AGENT_VOICES, agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { OwnerVoiceSession } from "@/components/owner-voice-session";
 import { SophieLiveCalls } from "@/components/sophie-live-calls";
 import { useRightDrawerInset } from "@/lib/ui/right-drawer-slot";
@@ -43,6 +44,8 @@ function callInfo(status: CallStatus): CallInfo {
 export function YeastarSoftphone() {
   const { user, businessId, role, status: authStatus } = useAuth();
   const profile = useBusinessProfile();
+  const assistantName = agentName(profile?.sophieAgentName);
+  const assistantVoice = AGENT_VOICES.find(voice => voice.id === agentVoice(profile?.sophieAgentVoice))!;
   const drawerInset = useRightDrawerInset();
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerMatch | null>(null);
   const closeCustomer = useCallback(() => setSelectedCustomer(null), []);
@@ -407,7 +410,7 @@ export function YeastarSoftphone() {
     <div className={`fixed ${drawerInset ? (calls.length === 0 ? "z-[30]" : "z-[90]") : "z-[60]"} w-[min(360px,calc(100vw-2rem))] ${role === "business_owner" ? "bottom-[84px] right-4 sm:bottom-[92px] sm:right-6" : "bottom-4 right-4 sm:bottom-6 sm:right-6"}`}>
       {selectedCustomer ? <CallerCustomerDrawer key={selectedCustomer.uid} customer={selectedCustomer} onClose={closeCustomer} /> : null}
       <span className="sr-only" role="status">
-        {activeCount > 0 ? `Sophie has ${activeCount} live ${activeCount === 1 ? "call" : "calls"}` : ""}
+        {activeCount > 0 ? `${assistantName} has ${activeCount} live ${activeCount === 1 ? "call" : "calls"}` : ""}
       </span>
       {open ? (
         <section className="max-h-[calc(100dvh-8rem)] overflow-y-auto rounded-3xl border border-outline-variant bg-surface shadow-[0_20px_60px_rgba(15,23,42,.24)]" aria-label="Yeastar softphone">
@@ -481,13 +484,13 @@ export function YeastarSoftphone() {
                 ref={sophieButton}
                 type="button"
                 onClick={() => setSophiePanel(current => current === "open" ? "minimized" : "open")}
-                aria-label={sophiePanel === "minimized" ? "Restore Sophie" : "Talk to Sophie"}
+                aria-label={sophiePanel === "minimized" ? `Restore ${assistantName}` : `Talk to ${assistantName}`}
                 aria-expanded={sophieOpen}
                 aria-controls={sophiePanel !== "closed" ? "sophie-voice-panel" : undefined}
-                title={sophiePanel === "minimized" ? "Restore Sophie" : "Talk to Sophie"}
-                className="relative block h-14 w-14 rounded-full border-2 border-surface shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+                title={sophiePanel === "minimized" ? `Restore ${assistantName}` : `Talk to ${assistantName}`}
+                className="relative block h-14 w-14 rounded-full shadow-lg transition-transform hover:scale-105 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
               >
-                <Image src="/sophie-avatar.webp" alt="" width={56} height={56} className="h-full w-full rounded-full object-cover" />
+                <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full [&_svg]:!h-full [&_svg]:!w-full"><AgentVoiceAvatar voice={assistantVoice} className="h-full w-full" /></span>
               </button>
               {sophiePanel !== "closed" ? (
                 <section
@@ -497,12 +500,12 @@ export function YeastarSoftphone() {
                   className="absolute bottom-full right-0 mb-3 max-h-[calc(100dvh-14rem)] w-[min(30rem,calc(100vw-2rem))] overflow-y-auto rounded-2xl border border-outline-variant bg-surface shadow-xl sm:bottom-0 sm:right-full sm:mb-0 sm:mr-3 sm:max-h-[calc(100dvh-8rem)] sm:w-[min(30rem,calc(100vw-7rem))]"
                 >
                   <header className="flex items-center justify-between bg-primary px-4 py-3 text-white">
-                    <h2 id="sophie-voice-title" className="text-sm font-semibold">Talk to Sophie</h2>
+                    <h2 id="sophie-voice-title" className="text-sm font-semibold">Talk to {assistantName}</h2>
                     <div className="flex gap-1">
-                      <button type="button" onClick={minimizeSophie} aria-label="Minimize Sophie" title="Minimize" className="rounded-lg p-1 hover:bg-white/15">
+                      <button type="button" onClick={minimizeSophie} aria-label={`Minimize ${assistantName}`} title="Minimize" className="rounded-lg p-1 hover:bg-white/15">
                         <Minus className="h-5 w-5" />
                       </button>
-                      <button type="button" onClick={closeSophie} aria-label="Close Sophie" title="Close" className="rounded-lg p-1 hover:bg-white/15">
+                      <button type="button" onClick={closeSophie} aria-label={`Close ${assistantName}`} title="Close" className="rounded-lg p-1 hover:bg-white/15">
                         <X className="h-5 w-5" />
                       </button>
                     </div>
@@ -514,7 +517,7 @@ export function YeastarSoftphone() {
           ) : null}
           <div className="flex items-center justify-end gap-3">
             {ringing ? <button type="button" onClick={openPhone} role="status" aria-live="polite" className="max-w-[240px] rounded-2xl border border-emerald-200 bg-surface px-4 py-3 text-left shadow-lg"><span className="block text-[10px] font-bold uppercase tracking-wider text-emerald-600">Incoming call</span><span className="block truncate text-sm font-semibold">{ringingCall?.number || "Unknown number"}</span>{ringingCall?.name ? <span className="block truncate text-xs text-on-surface-variant">{ringingCall.name}</span> : null}</button> : null}
-            <button type="button" onClick={openPhone} aria-label={ringing ? `Answer incoming call from ${ringingCall?.number || "unknown number"}` : activeCount ? `Open phone, ${activeCount} live Sophie ${activeCount === 1 ? "call" : "calls"}` : "Open phone dial pad"} aria-expanded={open} className={`relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-colors ${ringing ? "bg-emerald-600 yeastar-phone-ringing" : "bg-primary hover:bg-primary/90"}`}>
+            <button type="button" onClick={openPhone} aria-label={ringing ? `Answer incoming call from ${ringingCall?.number || "unknown number"}` : activeCount ? `Open phone, ${activeCount} live ${assistantName} ${activeCount === 1 ? "call" : "calls"}` : "Open phone dial pad"} aria-expanded={open} className={`relative flex h-14 w-14 shrink-0 items-center justify-center rounded-full text-white shadow-lg transition-colors ${ringing ? "bg-emerald-600 yeastar-phone-ringing" : "bg-primary hover:bg-primary/90"}`}>
               {ringing ? <span aria-hidden className="absolute inset-0 rounded-full bg-emerald-400/40 motion-safe:animate-ping" /> : null}
               {ringing ? <PhoneIncoming className="relative h-6 w-6" /> : <Phone className="h-6 w-6" />}
               <span className={`absolute right-0 top-0 h-3.5 w-3.5 rounded-full border-2 border-surface ${phoneState === "registered" ? "bg-emerald-400" : phoneState === "error" ? "bg-rose-400" : "bg-slate-400"}`} />
@@ -529,7 +532,7 @@ export function YeastarSoftphone() {
   );
 
   return role === "business_owner" && user && businessId && profile?.sophieLiveListenEnabled === true
-    ? <SophieLiveCalls key={user.uid + ":" + businessId} user={user}>{renderPhone}</SophieLiveCalls>
+    ? <SophieLiveCalls key={user.uid + ":" + businessId} user={user} assistantName={assistantName}>{renderPhone}</SophieLiveCalls>
     : renderPhone();
 }
 

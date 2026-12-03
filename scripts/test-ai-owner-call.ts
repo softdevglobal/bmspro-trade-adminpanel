@@ -23,8 +23,11 @@ const fixtures: Record<string, string> = {
       orderBy: (field, direction) => query([...filters, ["orderBy", field, direction]]),
       count: () => ({ get: async () => ({ data: () => ({ count: globalThis.__countQuery(filters) }) }) }),
     });
-    exports.adminDb = { collection: () => ({ ...query([]), doc: () => ({
-      get: async () => ({ data: () => ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true }) }),
+    exports.adminDb = { collection: collection => ({ ...query([]), doc: () => ({
+      get: async () => ({ data: () => collection === "users"
+        ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
+        : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true,
+          sophieAgentName: globalThis.__aiOwnerBusinessAgentName }) }),
     }) }) };
   `,
   "lib/onboarding/server": `
@@ -73,6 +76,24 @@ const BRIEFING_TOOLS = [
   "list_jobs_awaiting_scheduling", "get_staff_working_today",
 ];
 const secret = "trade-bridge-test-secret-0000000000000000";
+
+test("Sophie rejects suspended, removed, moved and demoted owners before session or tool execution",async(t)=>{
+  const state=globalThis as typeof globalThis & { __aiOwnerProfileOverride?: unknown };
+  t.after(()=>{delete state.__aiOwnerProfileOverride;});
+  const {requireSophieOwner}=await import("../lib/ai/owner-call/auth");
+  const {POST:session}=await import("../app/api/ai/owner-call/route");
+  const {POST:mcp}=await import("../app/api/ai/owner-call/mcp/route");
+  for(const patch of [null,{role:"staff",businessId:"business-a"},{role:"owner",businessId:"business-b"},
+    ...[{disabled:true},{suspended:true},{isActive:false},{status:"suspended"},{activationRequired:true}]
+      .map(value=>({role:"owner",businessId:"business-a",...value}))]) {
+    state.__aiOwnerProfileOverride=patch;
+    assert.equal((await requireSophieOwner(offer("owner"))).ok,false);
+    assert.equal((await session(offer("owner"))).status,403);
+    assert.equal((await mcp(mcpRequest("owner","get_daily_summary",{}))).status,403);
+  }
+  delete state.__aiOwnerProfileOverride;
+  assert.equal((await requireSophieOwner(offer("owner"))).ok,true);
+});
 
 /** Sets environment variables for one test and restores them afterwards. */
 function setEnv(t: TestContext, values: Record<string, string | undefined>) {
@@ -863,6 +884,31 @@ test("per-area modes: email on MCP tools while services and team stay on page to
   assert.ok(session.instructions.length <= 4000, `instructions are ${session.instructions.length} characters`);
 });
 
+test("every Sophie switch on (as on staging): no tool listed twice, instructions within the bridge limit", async (t) => {
+  // Visits, scheduled calls and the email assistant each bring confirm_owner_change/cancel_owner_change;
+  // the bridge refuses a session that lists a tool twice (tool_whitelist).
+  setEnv(t, {
+    ...ALL_FLAGS, AI_OWNER_VOICE_CUSTOMERS_ENABLED: "true", AI_OWNER_VOICE_VISITS_ENABLED: "true",
+    AI_OWNER_VOICE_SCHEDULED_CALLS_ENABLED: "true", AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED: "true",
+    AI_OWNER_VOICE_TOOL_MODE: undefined, AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE: undefined,
+  });
+  // Page tools with knowledge drafts on server tools (staging's setting: the on-page drafts wording
+  // would pass the 4,000-character limit), then server tools everywhere (as the mobile app gets).
+  for (const [mode, knowledgeMode] of [["browser", "mcp"], ["mcp", undefined]] as const) {
+    process.env.AI_OWNER_VOICE_TOOL_MODE = mode;
+    if (knowledgeMode) process.env.AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE = knowledgeMode;
+    else delete process.env.AI_OWNER_VOICE_KNOWLEDGE_TOOL_MODE;
+    const session = await startSession(t);
+    const names = session.tools.map(tool => tool.name);
+    for (const name of ["confirm_owner_change", "cancel_owner_change", "set_email_rule_level", "get_work_visits", "prepare_customer_scheduled_call"]) {
+      assert.ok(names.includes(name), `${mode}: ${name}`);
+    }
+    assert.deepEqual(names.filter((name, index) => names.indexOf(name) !== index), [], `${mode}: no tool listed twice`);
+    assert.ok(session.instructions.length <= 4000, `${mode}: instructions are ${session.instructions.length} characters`);
+    t.mock.restoreAll();
+  }
+});
+
 test("mode both: an area offers its page tools and its server tools together", async (t) => {
   const { ownerAreaModes, ownerAreaBrowser } = await import("../lib/ai/owner-call/owner-actions");
   const env = { AI_OWNER_VOICE_TOOL_MODE: "browser", AI_OWNER_VOICE_EMAIL_TOOL_MODE: "both" };
@@ -961,3 +1007,41 @@ test("a reply written by voice is refused by the decide route while approvals ar
   assert.match((await response.json()).error, /switched off/);
 });
 
+test('Deepgram setup reports the bridge status without exposing its response body',async t=>{
+  setEnv(t,{AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret,
+    AI_OWNER_VOICE_DEEPGRAM_ENABLED:'true',AI_OWNER_VOICE_PUBLIC_WS_URL:'wss://voice.example.test/owner-voice/audio'});
+  const {POST}=await import('../app/api/ai/owner-call/route');
+  let upstreamStatus=400;
+  t.mock.method(console,'error',()=>undefined);
+  t.mock.method(globalThis,'fetch',async()=>new Response('PRIVATE UPSTREAM TEXT',{status:upstreamStatus}));
+  for(const status of [400,401,404,429,502]){
+    upstreamStatus=status;
+    const response=await POST(offer('owner'));
+    assert.equal(response.status,status===429?429:502);
+    const data=await response.json();
+    assert.match(data.error,new RegExp(`bridge HTTP ${status}`));
+    assert.ok(!data.error.includes('PRIVATE UPSTREAM TEXT'));
+    assert.ok(!data.error.includes(secret));
+  }
+});
+
+test('default browser voice session fits the bridge with every owner feature enabled', async t=>{
+  setEnv(t,{...ALL_FLAGS,AI_OWNER_VOICE_CUSTOMERS_ENABLED:'true',AI_OWNER_VOICE_VISITS_ENABLED:'true',
+    AI_OWNER_VOICE_SCHEDULED_CALLS_ENABLED:'true',AI_OWNER_VOICE_EMAIL_AUTOMATION_ENABLED:'true',
+    AI_OWNER_VOICE_DEEPGRAM_ENABLED:undefined,AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret});
+  const session=await startSession(t);
+  assert.ok(session.instructions.length<=4000,`instructions are ${session.instructions.length} characters`);
+  const names=session.tools.map(tool=>tool.name);
+  assert.equal(new Set(names).size,names.length);
+});
+
+test('custom agent name overrides legacy Sophie wording in owner session', async t=>{
+  const state=globalThis as typeof globalThis & { __aiOwnerBusinessAgentName?: string };
+  state.__aiOwnerBusinessAgentName='Lilly';
+  t.after(()=>{delete state.__aiOwnerBusinessAgentName;});
+  setEnv(t,{AI_OWNER_VOICE_BRIDGE_URL:'http://127.0.0.1:18787',AI_VOICE_BRIDGE_SECRET:secret});
+  const session=await startSession(t);
+  assert.match(session.instructions,/You are Lilly/);
+  assert.match(session.instructions,/use Lilly, never Sophie/);
+  assert.ok(session.instructions.length<=4000);
+});
