@@ -255,7 +255,7 @@ export function EmailSophieSettings() {
             <span className="block text-sm font-semibold text-on-surface">Sophie books requests from conversations</span>
             <span className="block text-xs text-on-surface-variant">
               When a customer asks for a visit or a job, Sophie replies asking for anything missing (name, phone, the work, the address),
-              then saves the customer, adds a pending site inspection or job request and offers free times. You still confirm every visit, unless you allow Sophie to assign staff and confirm bookings under Booking authority: then she books a free, qualified technician.
+              then saves the customer, adds a pending site inspection or job request and offers free times. She also answers &ldquo;when are you free?&rdquo; with your free times. You still confirm every visit, unless you allow Sophie to assign staff and confirm bookings under Booking authority: then she books a free, qualified technician.
               Only for known customers or email that passed your mail provider&apos;s checks, at most 20 a day. Quote-only requests and complaints always come to you.
             </span>
           </span>

@@ -31,7 +31,7 @@ type Sent = ReplySend & { businessId: string };
 type RequestMade = { businessId: string; customerName: string; phone: string; address: string; suburb: string; title: string };
 
 /** One database shared by every business, like production; one mailbox per business. */
-function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["groundedDraft"]) {
+function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["groundedDraft"], full = false) {
   const { db, table } = fakeFirestore();
   const sent: Sent[] = [];
   const requests: RequestMade[] = [];
@@ -82,7 +82,7 @@ function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["ground
     sessionDays: async (_businessId, from, to) => {
       const days = [];
       for (let at = Date.parse(`${from}T00:00:00Z`); at <= Date.parse(`${to}T00:00:00Z`); at += 86_400_000) {
-        days.push({ date: new Date(at).toISOString().slice(0, 10), sessions: [{ timeRange: "morning" as const, exists: true, full: false }] });
+        days.push({ date: new Date(at).toISOString().slice(0, 10), sessions: [{ timeRange: "morning" as const, exists: true, full }] });
       }
       return days;
     },
@@ -360,4 +360,97 @@ test("a complaint guide answer that mentions money or fault, or isn't from a com
     assert.match(w.sent[0].bodyText, /I'm sorry to hear about this/);
     assert.ok(!/refund/i.test(w.sent[0].bodyText));
   }
+});
+
+// ---- The next turn of a conversation, and "when are you free?" ---------------------------------------------------
+
+const BOOK = { businessId: "business-a", from: "sam@example.com", name: "Sam Carter", thread: "t-next" };
+const ASKED = { ...BOOK, subject: "Site inspection", text: "Can I book a site inspection?", read: { extracted: { service: "site inspection" } } };
+
+test("a reply that only gives the details she asked for continues the booking, though it is sorted as a question", async () => {
+  const w = world(["sam@example.com"]);
+  w.business("business-a");
+  const first = await w.receive(ASKED);
+  assert.equal(first.code, "conversation:ask:phone,site");
+  const second = await w.receive({
+    ...BOOK, subject: "Re: Site inspection", text: "I am in Ryde and my phone number is 0400 333 444.",
+    read: { kind: "customer_question", extracted: { suburb: "Ryde", phone: "0400 333 444" } },
+  });
+  assert.equal(second.code, "conversation:request:inspection_request");
+  assert.equal(second.actions, "actions:done", String(second.triage.ruleReason));
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.sent.length, 2);
+});
+
+test("a reply that gives nothing she asked for, or asks something, stays with the owner", async () => {
+  for (const read of [
+    { kind: "customer_question" as const, extracted: {} },
+    { kind: "customer_question" as const, questions: ["How much is it?"], extracted: { phone: "0400 333 444" } },
+  ]) {
+    const w = world(["sam@example.com"]);
+    w.business("business-a");
+    await w.receive(ASKED);
+    const next = await w.receive({ ...BOOK, subject: "Re: Site inspection", text: "Another message.", read });
+    assert.equal(next.triage.status, "new");
+    assert.equal(w.sent.length, 1);
+    assert.equal(w.requests.length, 0);
+  }
+});
+
+const FREE = { ...BOOK, subject: "Times", text: "Do you have any appointments next week?" };
+const FREE_READ = { kind: "customer_enquiry" as const, asksAvailability: true, questions: ["Do you have any appointments next week?"], extracted: {} };
+
+test("\"when are you free?\" is answered with the calendar's free times, and nothing is added", async () => {
+  const w = world(["sam@example.com"]);
+  w.business("business-a");
+  const asked = await w.receive({ ...FREE, read: FREE_READ });
+  assert.equal(asked.code, "conversation:availability");
+  assert.equal(asked.actions, "actions:done", String(asked.triage.ruleReason));
+  assert.match(w.sent[0].bodyText, /These times are free/);
+  assert.equal(w.requests.length, 0);
+});
+
+test("\"when are you free?\" stays with the owner with the switch off, or when they asked something else too", async () => {
+  for (const [switchedOn, questions] of [[false, FREE_READ.questions], [true, [...FREE_READ.questions, "What does it cost?"]]] as const) {
+    const w = world(["sam@example.com"]);
+    w.business("business-a", switchedOn);
+    const asked = await w.receive({ ...FREE, read: { ...FREE_READ, questions: [...questions] } });
+    assert.equal(asked.triage.status, "new");
+    assert.equal(w.sent.length, 0);
+  }
+});
+
+test("\"when are you free?\" with a full calendar goes back to the owner, and nothing is sent", async () => {
+  const w = world(["sam@example.com"], undefined, true);
+  w.business("business-a");
+  const asked = await w.receive({ ...FREE, read: FREE_READ });
+  assert.equal(asked.actions, "returned:no_times");
+  assert.equal(w.table("ai_email_triage").size, 1);
+  assert.equal(asked.triage.status, "new");
+  assert.equal(w.sent.length, 0);
+});
+
+test("times, then \"book an inspection\", then Ryde and a phone: she asks only for the work, then adds the request", async () => {
+  const w = world(["sam@example.com"]);
+  w.business("business-a");
+  await w.receive({ ...FREE, read: FREE_READ });
+  const book = await w.receive({
+    ...BOOK, subject: "Re: Times", text: "Can I book a site inspection Friday morning?",
+    read: { kind: "inspection_request", extracted: { preferredTimes: ["Friday morning"] } },
+  });
+  assert.equal(book.code, "conversation:ask:phone,work,site");
+  const details = await w.receive({
+    ...BOOK, subject: "Re: Times", text: "I am in Ryde and phone number 1234567678",
+    read: { kind: "customer_question", extracted: { suburb: "Ryde", phone: "1234567678" } },
+  });
+  assert.equal(details.code, "conversation:ask:work");
+  assert.equal(details.actions, "actions:done", String(details.triage.ruleReason));
+  assert.match(w.sent[2].bodyText, /could you send what work you need done\?/);
+  const work = await w.receive({
+    ...BOOK, subject: "Re: Times", text: "It's a switchboard check.",
+    read: { kind: "customer_question", extracted: { service: "switchboard check" } },
+  });
+  assert.equal(work.code, "conversation:request:inspection_request");
+  assert.equal(work.actions, "actions:done", String(work.triage.ruleReason));
+  assert.equal(w.requests.length, 1);
 });

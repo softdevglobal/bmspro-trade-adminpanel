@@ -24,7 +24,7 @@ import { addBillItem, addCalendarReminder, ignore, linkThread, notifyOwner, paus
 import { checkChosenTime, notePreferredTime, timeChoiceOf } from "./time-choice";
 import { openComplaintCaseAction } from "./complaint";
 import { proposeReschedule } from "./reschedule";
-import { reply } from "./reply";
+import { offeredSessions, reply } from "./reply";
 import { resendDocument } from "./resend-document";
 
 /**
@@ -240,6 +240,22 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
           return "returned:time";
         }
       }
+    }
+  }
+
+  // "When are you free?" answered by Sophie herself: with no free times to list (a full calendar, or the look-up
+  // switched off) the reply would be a plain "tell us more", so the owner decides instead.
+  if (decision.via === "conversation" && ruleLevel === "auto" && autoAllowed && !settings.paused && !results.reply
+    && actions.some((action) => action.kind === "reply" && action.template === "availability_answer")
+    && !await offeredSessions({ deps, businessId }, null, now)) {
+    const text = "I had no free times to send them, so I'm asking you.";
+    if (await returnToCard(deps, triageId, "NEEDS_OWNER", now, text)) {
+      await recordAgentAction(deps.db, {
+        businessId, eventId: `email.decided:${triageId}`, eventType: "email.decided",
+        actionKey: "return_to_owner", action: "return_to_owner", status: "suggested", reason: "NEEDS_OWNER",
+      }, now);
+      await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+      return "returned:no_times";
     }
   }
 
