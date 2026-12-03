@@ -115,13 +115,17 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
   }
   const known = await customerDetails(context, connectionId, threadId);
   // The times this reply offers, in the order the customer will read them (kept with the sent reply, below).
-  const offeredNow = template === "request_received" || template === "times_updated"
+  const offeredNow = template === "request_received" || template === "times_updated" || template === "availability_answer"
     ? await offeredSessions(context, template === "request_received" ? confirmed : null, now)
     : null;
+  // "What times do you have?" with nothing free to show (or the calendar look-up is off): the ordinary "tell us more" reply.
+  if (template === "availability_answer" && !offeredNow) template = "enquiry_received";
   const extra = { senderName: look.senderName, offered: offeredNow ? { slots: offeredNow.map(({ date, timeRange }) => ({ date, timeRange })), timeZone } : null };
   const facts: ReplyFacts = {
     pastDate,
     upcomingVisits,
+    questionPassedOn: template === "quote_request_received" && followUpAssigned(context)
+      && (((triage.result as { questions?: unknown } | null | undefined)?.questions as string[] | undefined) ?? []).length > 0,
     areaPlace,
     unclearDate: unclear?.written ?? null,
     unclearReadings: unclear?.readings ?? null,

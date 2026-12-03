@@ -11,6 +11,7 @@ import { bookReturnVisit, linkReturnVisit, offerReturnVisit, previewReturnVisit 
 import { renderReply } from "../lib/ai/email/templates";
 import { DEFAULT_STYLE } from "../lib/ai/email/style";
 import { fakeFirestore } from "./fake-firestore";
+import { returnVisitBodySchema } from "../lib/ai/email/complaints/return-visit-body";
 
 /**
  * Step 9c (docs/sophie-email-learning-and-auto-reply.md §10.10): saving and approving the rule, the
@@ -273,4 +274,10 @@ test("booking is refused for a time that wasn't offered, one that's gone, anothe
   failing.deps.createReturnJob = async () => ({ ok: false, error: "The business is closed that day." });
   assert.equal(await refused(failing), "The business is closed that day.");
   assert.equal(failing.theCase().status, "waiting_customer", "nothing changes when the booking fails");
+});
+
+test("the return-visit route accepts a real date and time to book or offer", () => {
+  assert.ok(returnVisitBodySchema.safeParse({ action: "book", date: "2026-12-10", startTime: "09:00" }).success);
+  assert.ok(returnVisitBodySchema.safeParse({ action: "offer", ownerConfirmsOurWork: true, chosen: [{ date: "2026-12-10", startTime: "09:00" }] }).success);
+  assert.ok(!returnVisitBodySchema.safeParse({ action: "book", date: "dddd-dd-dd", startTime: "dd:dd" }).success);
 });

@@ -4,7 +4,9 @@ import {prepareOwnerInspectionCreate, confirmOwnerInspectionCreate, type Prepare
 import {ownerVisitsEnabled, type VisitKind, type VisitOperation} from "@/lib/ai/owner-call/owner-visits";
 import {findOwnerCallCustomers,prepareOwnerScheduledCall,confirmOwnerScheduledCall,type PreparedOwnerCall} from "./owner-scheduled-calls.tools";
 import {ownerScheduledCallsEnabled} from "@/lib/ai/owner-call/owner-scheduled-calls";
-import {ownerEmailAutomationEnabled} from "@/lib/ai/owner-call/owner-email-questions";
+import {EMAIL_APPROVAL_TOOL, EMAIL_AUTOMATION_PREPARE_TOOLS, ownerEmailAutomationEnabled} from "@/lib/ai/owner-call/owner-email-questions";
+import {confirmEmailApproval, prepareEmailApproval, type PreparedEmailApproval} from "./owner-email-approvals.tools";
+import {confirmComplaintAction, confirmEmailUndo, prepareComplaintAction, prepareEmailUndo, sophieDeps, type PreparedComplaintAction, type PreparedEmailUndo} from "./owner-sophie-email.tools";
 import {emailTriageAvailable} from "@/lib/ai/email/settings";
 import {confirmEmailAnswer, prepareEmailAnswer, runOwnerEmailAutomation, type PreparedEmailAnswer} from "./owner-email-questions.tools";
 import "server-only"; // build error if this file is ever imported into browser code
@@ -275,9 +277,21 @@ export function ownerActionTools(owner: ActionOwner) {
     /** Sophie's email assistant (lib/ai/owner-call/owner-email-questions.ts): reads and immediate changes, or a prepared answer. */
     async emailAutomation(name: string, args: unknown) {
       if (!ownerEmailAutomationEnabled()) return {status:"UNAVAILABLE"};
-      if (name !== "answer_email_question") return runOwnerEmailAutomation(owner, name, args);
+      if (!(EMAIL_AUTOMATION_PREPARE_TOOLS as readonly string[]).includes(name) && name !== EMAIL_APPROVAL_TOOL) return runOwnerEmailAutomation(owner, name, args);
       if (!emailTriageAvailable()) return {status:"UNAVAILABLE"};
       await pendingRef.delete();
+      if (name === EMAIL_APPROVAL_TOOL) {
+        const approval = await prepareEmailApproval(owner, args, adminDb);
+        return approval.ok ? prepare("email_approval", {...approval.payload}, approval.summary) : approval.result;
+      }
+      if (name === "prepare_complaint_action") {
+        const step = await prepareComplaintAction(owner, args, await sophieDeps(adminDb));
+        return step.ok ? prepare("complaint_action", {...step.payload}, step.summary) : step.result;
+      }
+      if (name === "prepare_email_undo") {
+        const undo = await prepareEmailUndo(owner, args, await sophieDeps(adminDb));
+        return undo.ok ? prepare("email_undo", {...undo.payload}, undo.summary) : undo.result;
+      }
       const result = await prepareEmailAnswer(owner, args);
       return result.ok ? prepare("email_automation", {...result.payload}, result.summary) : result.result;
     },
@@ -948,6 +962,17 @@ export function ownerActionTools(owner: ActionOwner) {
         return { status: "LIMIT_REACHED", message: "Too many changes by voice this hour. Ask the owner to use the Trade pages." };
       }
       const { kind, payload, summary } = claimed as { kind: PendingKind; payload: Record<string, unknown>; summary: string };
+      if (kind === "email_approval") {
+        if (!ownerEmailAutomationEnabled() || !emailTriageAvailable()) return {status:"UNAVAILABLE",message:"Sophie's email assistant is switched off. Nothing was applied."};
+        return confirmEmailApproval(owner, payload as unknown as PreparedEmailApproval, adminDb);
+      }
+      if (kind === "complaint_action" || kind === "email_undo") {
+        if (!ownerEmailAutomationEnabled() || !emailTriageAvailable()) return {status:"UNAVAILABLE",message:"Sophie's email assistant is switched off. Nothing was applied."};
+        const deps = await sophieDeps(adminDb);
+        return kind === "complaint_action"
+          ? confirmComplaintAction(owner, payload as unknown as PreparedComplaintAction, deps)
+          : confirmEmailUndo(owner, payload as unknown as PreparedEmailUndo, deps);
+      }
       if (kind === "email_automation") {
         return ownerEmailAutomationEnabled() && emailTriageAvailable()
           ? confirmEmailAnswer(owner, payload as unknown as PreparedEmailAnswer)

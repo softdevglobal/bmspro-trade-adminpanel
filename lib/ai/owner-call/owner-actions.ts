@@ -1,5 +1,5 @@
 import { INSPECTION_CREATE_TOOL, JOB_CREATE_TOOL, VISIT_PREPARE_TOOLS } from "./owner-visits";
-import { EMAIL_AUTOMATION_DEFINITIONS, EMAIL_AUTOMATION_PREPARE_TOOLS } from "./owner-email-questions";
+import { EMAIL_APPROVAL_TOOL, EMAIL_AUTOMATION_DEFINITIONS, EMAIL_AUTOMATION_PREPARE_TOOLS } from "./owner-email-questions";
 import { OWNER_CALL_PREPARE_TOOL } from "./owner-scheduled-calls";
 /**
  * Owner voice actions as MCP (server) tools: the server-side twin of the browser tools for
@@ -62,7 +62,7 @@ export const PENDING_CHANGE_LIMITS = {
 } as const;
 
 export type PendingKind =
-  | "service_update" | "service_delete"
+  | "complaint_action" | "email_undo" | "email_approval" | "service_update" | "service_delete"
   | "staff_create" | "staff_update" | "staff_status" | "staff_delete"
   | "customer_create" | "customer_update"
   | "leave_decision" | "knowledge_entry" | "knowledge_update" | "knowledge_status" | "knowledge_delete"
@@ -117,7 +117,7 @@ export const EMAIL_COUNTS_TOOL = "get_email_counts";
 /** Prepare tools: a READY_TO_CONFIRM result starts the browser's yes check in Talk to Sophie. */
 export const OWNER_PREPARE_TOOL_NAMES: readonly string[] = [
   ...OWNER_ACTION_PREPARE_TOOLS.services, ...OWNER_ACTION_PREPARE_TOOLS.team, ...OWNER_ACTION_PREPARE_TOOLS.drafts,
-  ...OWNER_ACTION_PREPARE_TOOLS.customers, ...OWNER_ACTION_PREPARE_TOOLS.items, ...OWNER_ACTION_PREPARE_TOOLS.sms, ...OWNER_ACTION_PREPARE_TOOLS.email, ...VISIT_PREPARE_TOOLS, JOB_CREATE_TOOL, INSPECTION_CREATE_TOOL, OWNER_CALL_PREPARE_TOOL, ...EMAIL_AUTOMATION_PREPARE_TOOLS,
+  ...OWNER_ACTION_PREPARE_TOOLS.customers, ...OWNER_ACTION_PREPARE_TOOLS.items, ...OWNER_ACTION_PREPARE_TOOLS.sms, ...OWNER_ACTION_PREPARE_TOOLS.email, ...VISIT_PREPARE_TOOLS, JOB_CREATE_TOOL, INSPECTION_CREATE_TOOL, OWNER_CALL_PREPARE_TOOL, ...EMAIL_AUTOMATION_PREPARE_TOOLS, EMAIL_APPROVAL_TOOL,
 ];
 
 // ---- Attendance date ranges (same periods as the Attendance page) -----------------------------

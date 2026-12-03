@@ -89,6 +89,8 @@ export type EmailTriageResult = {
   flags: EmailRiskFlag[];
   /** Each separate question the sender asked in their newest message, as written (at most 6). Empty when none. */
   questions?: string[];
+  /** The sender asks when the business is free (appointment times), without asking to book. Reads from the calendar, never guessed. */
+  asksAvailability?: boolean;
 };
 
 export type EmailTriageStatus = "processing" | "new" | "asked" | "auto_done" | "owner_done" | "ignored" | "held" | "failed";

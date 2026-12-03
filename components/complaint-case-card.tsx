@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ComplaintReturnVisit } from "@/components/complaint-return-visit";
 import { useAuth } from "@/lib/auth/auth-context";
+import { closedComplaintsVoice, complaintsVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
 
@@ -28,7 +29,7 @@ type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
 async function api<T>(user: User, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
-    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Something went wrong.");
@@ -60,33 +61,55 @@ export function ComplaintCases({ refreshKey }: { refreshKey: number }) {
     return () => { cancelled = true; };
   }, [user, refreshKey, version]);
 
-  async function finish(item: CaseView, action: "resolve" | "close" | "acknowledge" | "reopen") {
-    if (!user) return;
+  async function finish(item: CaseView, action: "resolve" | "close" | "acknowledge" | "reopen"): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     setBusyId(item.id);
     setError("");
     try {
       await api(user, `/api/ai/email/complaints/${item.id}`, { method: "PATCH", body: JSON.stringify({ action, note: notes[item.id] || undefined }) });
       setVersion((value) => value + 1);
+      return { ok: true, message: action === "resolve" ? "Marked resolved." : action === "close" ? "Closed without resolving." : action === "reopen" ? "Back with you as not fixed." : "Marked as seen." };
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not update the case.");
+      const message = cause instanceof Error ? cause.message : "Could not update the case.";
+      setError(message);
+      return { ok: false, message };
     } finally {
       setBusyId(null);
     }
   }
 
-  async function askIfFixed(item: CaseView) {
-    if (!user) return;
+  async function askIfFixed(item: CaseView, byVoice = false): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     setBusyId(item.id);
     setError("");
     try {
-      await api(user, `/api/ai/email/complaints/${item.id}/follow-up`, { method: "POST", body: "{}" });
+      // The voice header applies the hourly limit on complaint emails sent by voice.
+      await api(user, `/api/ai/email/complaints/${item.id}/follow-up`, { method: "POST", body: "{}", ...(byVoice ? { headers: { "x-bms-voice": "1" } } : {}) });
       setVersion((value) => value + 1);
+      return { ok: true, message: "Asked the customer if it's fixed." };
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not send the follow-up.");
+      const message = cause instanceof Error ? cause.message : "Could not send the follow-up.";
+      setError(message);
+      return { ok: false, message };
     } finally {
       setBusyId(null);
     }
   }
+
+  // Talk to Sophie reads and finishes cases through complaintsVoice (lib/ai/owner-call/owner-sophie-email.ts).
+  const live = useRef({ cases, notes, finish, askIfFixed });
+  useEffect(() => { live.current = { cases, notes, finish, askIfFixed }; });
+  useEffect(() => {
+    const find = (id: string) => live.current.cases?.find((item) => item.id === id);
+    const gone: VoiceDone = { ok: false, message: "That case is no longer on the page." };
+    return complaintsVoice.register({
+      cases: () => live.current.cases,
+      note: (id) => live.current.notes[id] ?? "",
+      setNote: (id, note) => setNotes((current) => ({ ...current, [id]: note })),
+      async finish(id, action) { const item = find(id); return item ? live.current.finish(item, action) : gone; },
+      async askIfFixed(id) { const item = find(id); return item ? live.current.askIfFixed(item, true) : gone; },
+    });
+  }, []);
 
   if (!cases || cases.length === 0) return null;
   const when = (at: number) => formatInPlatformTimeZone(at, { dateStyle: "medium", timeStyle: "short" }, profile?.timezone);
@@ -96,7 +119,7 @@ export function ComplaintCases({ refreshKey }: { refreshKey: number }) {
       {error ? <p role="alert" className="text-[12px] text-error">{error}</p> : null}
       <ul className="space-y-3">
         {cases.map((item) => (
-          <li key={item.id} className="space-y-3 rounded-2xl border border-rose-200 bg-white p-4">
+          <li key={item.id} data-voice-id={item.id} className="space-y-3 rounded-2xl border border-rose-200 bg-white p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-[13px] font-semibold text-on-surface">{item.typeLabel}{item.customerName ? ` · ${item.customerName}` : ""}</p>
               <span className="rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold text-rose-700">Reply by {when(item.replyBy)}</span>
@@ -177,6 +200,10 @@ export function ComplaintHistory({ refreshKey = 0 }: { refreshKey?: number }) {
       .catch(() => { if (!cancelled) setFailed(true); });
     return () => { cancelled = true; };
   }, [user, refreshKey]);
+
+  const live = useRef(cases);
+  useEffect(() => { live.current = cases; });
+  useEffect(() => closedComplaintsVoice.register({ cases: () => live.current }), []);
 
   const when = (at: number) => formatInPlatformTimeZone(at, { dateStyle: "medium", timeStyle: "short" }, profile?.timezone);
   if (failed) return <p role="alert" className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-error">Could not load the complaints. Try again in a moment.</p>;

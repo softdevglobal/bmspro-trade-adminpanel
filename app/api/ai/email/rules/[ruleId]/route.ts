@@ -4,6 +4,7 @@ import { approveRule, declineRule, editOffer, ruleView, setRuleLevel } from "@/l
 import { emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { VOICE_APPROVALS_OFF, voiceApprovalBlocked } from "@/lib/ai/email/voice-approvals";
 
 export const runtime = "nodejs";
 
@@ -24,7 +25,7 @@ const json = (body: unknown, status = 200) => Response.json(body, {
 
 /**
  * PATCH one rule: approve or decline an offer, or move it down to "ask me first" or off. Owner only,
- * in the app. Approving is never done by voice or by Sophie herself.
+ * Approving by voice needs AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED; Sophie never approves on her own.
  */
 export async function PATCH(request: Request, { params }: { params: Promise<{ ruleId: string }> }) {
   try {
@@ -35,6 +36,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ ru
     if (!body.success) return json({ error: "Choose what to do with this rule." }, 400);
     const { ruleId } = await params;
     const input = body.data;
+    if (input.action === "approve" && voiceApprovalBlocked(request)) return json({ error: VOICE_APPROVALS_OFF }, 403);
     const result = input.action === "approve"
       ? await approveRule(adminDb, { businessId: auth.businessId, ruleId, version: input.version, actorUid: auth.uid })
       : input.action === "decline"

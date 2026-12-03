@@ -1,16 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import type { ReturnVisitPreview } from "@/lib/ai/email/complaints/return-visit";
+import { returnVisitVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
 
 async function api<T>(user: User, caseId: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(`/api/ai/email/complaints/${caseId}/return-visit`, {
     ...init,
-    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json" },
+    headers: { Authorization: "Bearer " + await user.getIdToken(), "Content-Type": "application/json", ...(init.headers as Record<string, string> | undefined) },
   });
   const result = await response.json();
   if (!response.ok) throw new Error(result.error ?? "Something went wrong.");
@@ -35,6 +36,8 @@ export function ComplaintReturnVisit({ caseId, status, offered = [], onChanged }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
+  /** The last failure, for Talk to Sophie to say. */
+  const failure = useRef("");
 
   async function run<T>(work: () => Promise<T>): Promise<T | null> {
     setBusy(true);
@@ -42,7 +45,8 @@ export function ComplaintReturnVisit({ caseId, status, offered = [], onChanged }
     try {
       return await work();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Something went wrong.");
+      failure.current = cause instanceof Error ? cause.message : "Something went wrong.";
+      setError(failure.current);
       return null;
     } finally {
       setBusy(false);
@@ -68,26 +72,61 @@ export function ComplaintReturnVisit({ caseId, status, offered = [], onChanged }
     }
   }
 
-  async function offer() {
-    if (!user) return;
+  const failed = (): VoiceDone => ({ ok: false, message: failure.current || "Something went wrong." });
+
+  async function offer(byVoice = false): Promise<VoiceDone> {
+    if (!user) return failed();
     const result = await run(() => api<{ offered: string[] }>(user, caseId, {
       method: "POST",
+      ...(byVoice ? { headers: { "x-bms-voice": "1" } } : {}),
       body: JSON.stringify({ action: "offer", ownerConfirmsOurWork: ourWork, chosen: chosen.map((value) => { const [date, startTime] = value.split("|"); return { date, startTime }; }) }),
     }));
-    if (result) { setNote(`Offer sent: ${result.offered.join(" or ")}. When they pick a time, book it in the calendar and link it below.`); onChanged(); }
+    if (!result) return failed();
+    setNote(`Offer sent: ${result.offered.join(" or ")}. When they pick a time, book it in the calendar and link it below.`);
+    onChanged();
+    return { ok: true, message: `Offer sent: ${result.offered.join(" or ")}.` };
   }
 
-  async function book(slot: { date: string; startTime: string; label: string }) {
-    if (!user) return;
+  async function book(slot: { date: string; startTime: string; label: string }): Promise<VoiceDone> {
+    if (!user) return failed();
     const result = await run(() => api<{ code: string }>(user, caseId, { method: "POST", body: JSON.stringify({ action: "book", date: slot.date, startTime: slot.startTime }) }));
-    if (result) { setNote(`Booked ${slot.label} as ${result.code}. The customer gets the usual booking email.`); onChanged(); }
+    if (!result) return failed();
+    setNote(`Booked ${slot.label} as ${result.code}. The customer gets the usual booking email.`);
+    onChanged();
+    return { ok: true, message: `Booked ${slot.label} as ${result.code}.` };
   }
 
-  async function link() {
-    if (!user || !jobId) return;
-    const result = await run(() => api<{ ok: true }>(user, caseId, { method: "POST", body: JSON.stringify({ action: "link", jobId }) }));
-    if (result) { setNote("Linked. The case now shows the return visit."); onChanged(); }
+  async function link(chosenJob = jobId): Promise<VoiceDone> {
+    if (!user || !chosenJob) return failed();
+    setJobId(chosenJob);
+    const result = await run(() => api<{ ok: true }>(user, caseId, { method: "POST", body: JSON.stringify({ action: "link", jobId: chosenJob }) }));
+    if (!result) return failed();
+    setNote("Linked. The case now shows the return visit.");
+    onChanged();
+    return { ok: true, message: "Linked the return visit." };
   }
+
+  // Talk to Sophie works the panel through returnVisitVoice (lib/ai/owner-call/owner-sophie-email.ts).
+  const live = useRef({ open, preview, ourWork, chosen, jobs, busy, offered, toggleOpen, look, offer, book, link });
+  useEffect(() => { live.current = { open, preview, ourWork, chosen, jobs, busy, offered, toggleOpen, look, offer, book, link }; });
+  useEffect(() => returnVisitVoice.register(caseId, {
+    state() {
+      const now = live.current;
+      return {
+        open: now.open, busy: now.busy, ready: now.open && now.preview !== null && now.jobs !== null, ourWork: now.ourWork, chosen: now.chosen,
+        offered: status === "waiting_customer" ? now.offered : [], policyApproved: now.preview?.policyApproved === true,
+        policyText: now.preview?.policyText ?? null, noCharge: now.preview?.noCharge === true, slots: now.preview?.slots ?? [],
+        noSlotsReason: now.preview?.noSlotsReason ?? null, jobs: now.jobs,
+        compensation: (now.preview?.compensation ?? []).map((item) => ({ label: item.label, verdict: item.verdict, proposal: item.proposal })),
+      };
+    },
+    open: () => { if (!live.current.open) void live.current.toggleOpen(); },
+    setOurWork: (value) => { setOurWork(value); void live.current.look(value); },
+    setChosen: (values) => setChosen(values),
+    offer: () => live.current.offer(true),
+    book: (slot) => live.current.book({ ...slot }),
+    link: (job) => live.current.link(job),
+  }), [caseId, status]);
 
   return (
     <div className="space-y-2 border-t border-outline-variant/50 pt-3">

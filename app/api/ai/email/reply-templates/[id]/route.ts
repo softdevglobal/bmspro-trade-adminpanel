@@ -4,6 +4,7 @@ import { decideTemplate } from "@/lib/ai/email/reply-learning";
 import { emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { VOICE_APPROVALS_OFF, voiceApprovalBlocked } from "@/lib/ai/email/voice-approvals";
 
 export const runtime = "nodejs";
 
@@ -18,8 +19,8 @@ const json = (body: unknown, status = 200) => Response.json(body, {
 });
 
 /**
- * PATCH one saved reply: approve the exact wording shown, decline it, or remove one in use. Only in
- * the app, only the owner: Sophie and the voice tools can never approve a template.
+ * PATCH one saved reply: approve the exact wording shown, decline it, or remove one in use. Only the
+ * owner. Approving by voice needs AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED; Sophie never approves on her own.
  */
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -29,6 +30,7 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const body = bodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do with this reply." }, 400);
     const { id } = await params;
+    if (body.data.action === "approve" && voiceApprovalBlocked(request)) return json({ error: VOICE_APPROVALS_OFF }, 403);
     const result = await decideTemplate(adminDb, { businessId: auth.businessId, id, version: body.data.version, action: body.data.action, actorUid: auth.uid });
     if (!result.ok) return json({ error: result.error }, result.status);
     return json({ ok: true, template: result.template });

@@ -22,6 +22,7 @@ export const REPLY_TEMPLATE_IDS = [
   "time_noted",
   "times_updated",
   "enquiry_received",
+  "availability_answer",
   "friendly_thanks",
   "compliment_thanks",
   "season_greeting",
@@ -96,6 +97,8 @@ export type ReplyFacts = {
   areaPlace?: string | null;
   /** For request_received: free times from the calendar ("Tuesday 2 December, morning"), when the owner offers them. */
   freeTimes?: string[] | null;
+  /** For quote_request_received: they asked a question and a person is told, so the reply says it was passed on. */
+  questionPassedOn?: boolean;
 };
 
 type Template = {
@@ -140,8 +143,17 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
       if (facts.siteAddress) {
         return `Thanks for confirming the installation address. We've noted the work is at ${facts.siteAddress}, and we'll prepare your quote${work}. We'll keep this to a quote for now, with no site visit.`;
       }
-      return `Thanks for getting in touch about a quote${work}. Could you confirm the installation address so we can prepare your quote?`;
+      const passedOn = facts.questionPassedOn ? ` We've passed your question on to ${team(facts)}, who will come back to you with what we need.` : "";
+      return `Thanks for getting in touch about a quote${work}. Could you confirm the installation address so we can prepare your quote?${passedOn}`;
     }],
+  },
+  // "What times do you have?" with no request to book: the real free sessions from the calendar. Offered, never booked.
+  availability_answer: {
+    title: "Free times (no booking)",
+    version: 1,
+    requires: ["businessName", "freeTimes"],
+    variants: [() => "Thanks for your email. Here is when we have room at the moment."],
+    after: (facts) => `These times are free: ${facts.freeTimes!.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked, so there's no commitment while you compare.`,
   },
   // In a conversation (conversation.ts): asks for exactly what's missing before a request can be added. No times yet.
   details_needed: {
@@ -351,7 +363,7 @@ export type RenderedReply = { ok: true; subject: string; body: string; templateV
  * owner's own saved wording, and not an answer the AI already wrote and checked from knowledge.
  */
 export const composable = (id: TemplateId | CustomTemplateRef): boolean =>
-  !isCustomTemplate(id) && id !== "safety_holding" && id !== "grounded_answer";
+  !isCustomTemplate(id) && id !== "safety_holding" && id !== "grounded_answer" && id !== "availability_answer";
 
 /**
  * Fills a template from records. `variant` picks the wording (e.g. from the email's id). `composed` is the

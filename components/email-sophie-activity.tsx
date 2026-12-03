@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import type { BillItem, RecentDecision } from "@/lib/ai/email/activity";
+import { activityVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 
 const STATUS_TONE: Record<string, string> = {
   done: "text-emerald-700",
@@ -42,11 +43,12 @@ export function EmailSophieActivity({ refreshKey }: { refreshKey: number }) {
     return () => { cancelled = true; };
   }, [user, version, refreshKey]);
 
-  async function undo(triageId: string, kind: string) {
-    if (!user) return;
+  async function undo(triageId: string, kind: string, confirmed = false): Promise<VoiceDone> {
+    if (!user) return { ok: false, message: "Sign in again." };
     // Undoing a request cancels it, and the customer may be told, as when you cancel one yourself.
-    if ((kind === "create_inspection" || kind === "create_job_request") &&
-        !window.confirm("Cancel this request? The customer may get the usual cancellation email.")) return;
+    // By voice, the owner has already said yes to that read-back.
+    if (!confirmed && (kind === "create_inspection" || kind === "create_job_request") &&
+        !window.confirm("Cancel this request? The customer may get the usual cancellation email.")) return { ok: false, message: "Not undone." };
     const key = `${triageId}.${kind}`;
     setBusy(key);
     setMessage("");
@@ -56,14 +58,24 @@ export function EmailSophieActivity({ refreshKey }: { refreshKey: number }) {
         headers: { Authorization: "Bearer " + await user.getIdToken() },
       });
       const result = await response.json();
-      setMessage(response.ok ? result.summary : result.error ?? "Couldn't undo that.");
+      const said = response.ok ? String(result.summary) : String(result.error ?? "Couldn't undo that.");
+      setMessage(said);
       setVersion((value) => value + 1);
+      return { ok: response.ok, message: said };
     } catch {
       setMessage("Couldn't undo that. Try again.");
+      return { ok: false, message: "Couldn't undo that. Try again." };
     } finally {
       setBusy(null);
     }
   }
+
+  const live = useRef({ data, undo });
+  useEffect(() => { live.current = { data, undo }; });
+  useEffect(() => activityVoice.register({
+    data: () => (live.current.data?.decisions.length ? live.current.data.decisions : null),
+    undo: (triageId, kind) => live.current.undo(triageId, kind, true),
+  }), []);
 
   if (!data || (data.decisions.length === 0 && data.bills.length === 0)) return null;
   return (

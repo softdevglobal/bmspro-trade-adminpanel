@@ -1,6 +1,6 @@
 import { INSPECTION_CREATE_TOOL, JOB_CREATE_TOOL, VISIT_PREPARE_TOOLS } from "./owner-visits";
 import {OWNER_CALL_PREPARE_TOOL} from "./owner-scheduled-calls";
-import {EMAIL_AUTOMATION_TOOL_NAMES} from "./owner-email-questions";
+import {EMAIL_APPROVAL_TOOL, EMAIL_AUTOMATION_PAGE_TWINS, EMAIL_AUTOMATION_TOOL_NAMES} from "./owner-email-questions";
 import { z } from "zod";
 import { ownerBriefingTools } from "@/lib/ai/mcp/tools/owner-briefing.tools";
 import { MAX_LOOKBACK_DAYS } from "@/lib/ai/owner-call/day-activity";
@@ -205,7 +205,7 @@ const ACTION_RUNNERS: Record<string, (actions: OwnerActionTools, args: unknown) 
   find_call_customers:(a,args)=>a.findCallCustomers(args),
   [OWNER_CALL_PREPARE_TOOL]:(a,args)=>a.prepareScheduledCall(args),
   // Sophie's email assistant by voice (owner-email-questions.ts): every tool runs through one method.
-  ...Object.fromEntries(EMAIL_AUTOMATION_TOOL_NAMES.map((name) => [name, (a: OwnerActionTools, args: unknown) => a.emailAutomation(name, args)])),
+  ...Object.fromEntries([...EMAIL_AUTOMATION_TOOL_NAMES, EMAIL_APPROVAL_TOOL].map((name) => [name, (a: OwnerActionTools, args: unknown) => a.emailAutomation(name, args)])),
   [JOB_CREATE_TOOL]: (a, args) => a.prepareJobCreate(args),
   [INSPECTION_CREATE_TOOL]: (a, args) => a.prepareInspectionCreate(args),
   get_work_visits: (a, args) => a.getWorkVisits(args),
@@ -300,15 +300,19 @@ export function ownerVoiceDraftsEnabled(env: Readonly<Record<string, string | un
  * modes: it runs on the MCP route and has no page twin.
  */
 export function ownerVoiceToolList({
-  knowledge, services = false, team = false, drafts = false, customers = false, items = false, sms = false, email = false, actions = false, visits = false, scheduledCalls = false, emailAutomation = false, mcpAreas = {},
+  knowledge, services = false, team = false, drafts = false, customers = false, items = false, sms = false, email = false, actions = false, visits = false, scheduledCalls = false, emailAutomation = false, sophieOnPage = false, emailApprovals = false, mcpAreas = {},
 }: {
   knowledge: boolean; services?: boolean; team?: boolean; drafts?: boolean; customers?: boolean; items?: boolean; sms?: boolean; email?: boolean; actions?: boolean; visits?: boolean; scheduledCalls?:boolean; emailAutomation?: boolean;
+  /** The page tools for Sophie's tab are offered instead of their server twins. */
+  sophieOnPage?: boolean;
+  /** Approving by voice (lib/ai/email/voice-approvals.ts). */
+  emailApprovals?: boolean;
   /** Areas offered as MCP tools while the rest stay browser tools (ownerAreaModes). `actions` means every area. */
   mcpAreas?: Partial<Record<OwnerToolArea, boolean>>;
 }): OwnerVoiceTool[] {
   const mcp = (area: OwnerToolArea) => actions || mcpAreas[area] === true;
   const anyMcp = OWNER_TOOL_AREAS.some(mcp);
-  return [
+  const offered: OwnerVoiceTool[] = [
     ...briefingTools, // always offered
     ...(knowledge ? [knowledgeTool] : []), // when owner knowledge is on
     ...(services ? serviceTools : []), // when voice service creation is on
@@ -320,11 +324,12 @@ export function ownerVoiceToolList({
       ...(visits ? ["get_work_visits", "get_services", "get_staff", JOB_CREATE_TOOL, INSPECTION_CREATE_TOOL, ...VISIT_PREPARE_TOOLS, CONFIRM_CHANGE_TOOL, CANCEL_CHANGE_TOOL].map(actionTool) : []),
       ...(scheduledCalls?["find_call_customers",OWNER_CALL_PREPARE_TOOL,CONFIRM_CHANGE_TOOL,CANCEL_CHANGE_TOOL].map(actionTool):[]),
     ] : []), // MCP twins of the browser tools
-    // Sophie's email assistant: server tools with no page twin, offered in both modes, with the yes/no pair.
-    ...(emailAutomation ? [...EMAIL_AUTOMATION_TOOL_NAMES, CONFIRM_CHANGE_TOOL, CANCEL_CHANGE_TOOL].map(actionTool) : []),
+    // Sophie's email assistant: server tools, with the yes/no pair. Rules and the return-visit draft have no page twin.
+    ...(emailAutomation ? [...[...EMAIL_AUTOMATION_TOOL_NAMES, ...(emailApprovals ? [EMAIL_APPROVAL_TOOL] : [])].filter((name) => !(sophieOnPage && EMAIL_AUTOMATION_PAGE_TWINS.includes(name))), CONFIRM_CHANGE_TOOL, CANCEL_CHANGE_TOOL].map(actionTool) : []),
     ...(email ? [actionTool(EMAIL_COUNTS_TOOL)] : []), // read only, both modes: counts need no page
-    // Several areas bring the same yes/no pair; the voice bridge refuses a session that lists a tool twice.
-  ].filter((tool, index, tools) => tools.findIndex(other => other.name === tool.name) === index);
+  ];
+  // Several areas add the same tools (confirm and cancel): the bridge refuses a repeated name.
+  return offered.filter((tool, index) => offered.findIndex((other) => other.name === tool.name) === index);
 }
 
 /** Added to Sophie's instructions when the knowledge tool is offered. */

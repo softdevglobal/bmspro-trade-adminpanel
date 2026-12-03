@@ -1,26 +1,15 @@
-import { z } from "zod";
-
 import { emailActionDeps } from "@/lib/ai/agent/handlers";
+import { VOICE_COMPLAINT_EMAILS, voiceComplaintEmailKey } from "@/lib/ai/email/complaints/buttons";
 import { COMPLAINT_CASES_COLLECTION, mapCase } from "@/lib/ai/email/complaints/cases";
 import { bookReturnVisit, linkReturnVisit, offerReturnVisit, previewReturnVisit } from "@/lib/ai/email/complaints/return-visit";
+import { returnVisitBodySchema } from "@/lib/ai/email/complaints/return-visit-body";
 import { emailComplaintsEnabled, emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { consumeRateLimits } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 export const maxDuration = 30;
-
-const bodySchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("preview"), ownerConfirmsOurWork: z.boolean().optional() }).strict(),
-  z.object({
-    action: z.literal("offer"),
-    ownerConfirmsOurWork: z.boolean(),
-    chosen: z.array(z.object({ date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/), startTime: z.string().regex(/^\d{2}:\d{2}$/) }).strict()).min(1).max(2),
-  }).strict(),
-  z.object({ action: z.literal("link"), jobId: z.string().min(1).max(100) }).strict(),
-  /** Books the time the customer picked from the offer (no-charge visits only). */
-  z.object({ action: z.literal("book"), date: z.string().regex(/^d{4}-d{2}-d{2}$/), startTime: z.string().regex(/^d{2}:d{2}$/) }).strict(),
-]);
 
 const json = (body: unknown, status = 200) => Response.json(body, {
   status, headers: { "Cache-Control": "private, no-store" },
@@ -61,7 +50,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ cas
   try {
     const checked = await gate(request);
     if (!checked.auth) return checked.error;
-    const body = bodySchema.safeParse(await request.json().catch(() => null));
+    const body = returnVisitBodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do with the return visit." }, 400);
     const { caseId } = await params;
     const deps = emailActionDeps(adminDb);
@@ -71,6 +60,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ cas
       return preview ? json(preview) : json({ error: "Case not found." }, 404);
     }
     if (body.data.action === "offer") {
+      if (request.headers.get("x-bms-voice") && !await consumeRateLimits([{ key: voiceComplaintEmailKey(checked.auth.uid), ...VOICE_COMPLAINT_EMAILS }])) {
+        return json({ error: "Too many complaint emails by voice this hour. Use the button on the page." }, 429);
+      }
       const result = await offerReturnVisit(deps, { businessId, caseId, actorUid: checked.auth.uid, chosen: body.data.chosen, ownerConfirmsOurWork: body.data.ownerConfirmsOurWork });
       return result.ok ? json({ ok: true, offered: result.offered }) : json({ error: result.error }, result.status);
     }

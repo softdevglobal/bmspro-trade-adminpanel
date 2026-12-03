@@ -215,3 +215,20 @@ test("a saved reply that isn't approved, or was removed, is never sent", async (
   assert.match(unapproved.result()!.summary, /removed or isn't approved/);
   assert.equal(templateDocId(BIZ, "k", "A b"), templateDocId(BIZ, "k", "a B"), "same wording, same template");
 });
+
+test("an availability question gets the calendar's free times and promises no booking; without times it can't be sent", () => {
+  const facts = { businessName: "Acme", businessPhone: null, ownerFirstName: "Kandy", firstName: null, serviceName: null, suburb: null, originalSubject: "Availability only", firstInThread: true };
+  const times = renderReply("availability_answer", { ...facts, freeTimes: ["Tuesday 8 December, morning", "Wednesday 9 December, afternoon"] }, DEFAULT_STYLE);
+  assert.ok(times.ok);
+  assert.match(times.body, /Tuesday 8 December, morning; Wednesday 9 December, afternoon/);
+  assert.match(times.body, /Nothing is booked/);
+  assert.equal(renderReply("availability_answer", { ...facts, freeTimes: null }, DEFAULT_STYLE).ok, false);
+});
+
+test("a quote request that asked a question says it was passed on, only when a person is told", () => {
+  const facts = { businessName: "Acme", businessPhone: null, ownerFirstName: "Kandy", firstName: null, serviceName: null, suburb: null, originalSubject: "Quote", firstInThread: true };
+  const on = renderReply("quote_request_received", { ...facts, questionPassedOn: true }, DEFAULT_STYLE);
+  assert.ok(on.ok && /passed your question on to Kandy/.test(on.body));
+  const off = renderReply("quote_request_received", facts, DEFAULT_STYLE);
+  assert.ok(off.ok && !/passed your question/.test(off.body));
+});

@@ -24,6 +24,7 @@ import { isOwnerTeamTool } from "@/lib/ai/owner-call/owner-team";
 import { newTeamGate, runOwnerTeamTool } from "@/lib/ai/owner-call/owner-team-runner";
 import { isOwnerKnowledgeTool, runOwnerKnowledgeTool } from "@/lib/ai/owner-call/owner-knowledge";
 import { CANCEL_CHANGE_TOOL, CONFIRM_CHANGE_TOOL, OWNER_PREPARE_TOOL_NAMES } from "@/lib/ai/owner-call/owner-actions";
+import { isOwnerSophieEmailTool, runOwnerSophieEmailTool } from "@/lib/ai/owner-call/owner-sophie-email";
 import { CONTROL_PAGE_TOOL, runControlPageTool } from "@/lib/ai/owner-call/owner-page";
 import { notifyStaffChanged } from "@/lib/team/staff-summary-cache";
 import { createOwnerDeepgramAudio, type OwnerAudioChannel } from "@/lib/ai/owner-call/deepgram-browser";
@@ -147,8 +148,10 @@ export function OwnerVoiceSession() {
     const smsConfirm = newTeamGate();
     /** Same guardrail for the browser email tools (send, delete, retry, discard a typed draft). */
     const emailConfirm = newTeamGate();
+    /** And for Sophie's tab and complaints (answering a card, closing a case, emailing a customer). */
+    const sophieEmailConfirm = newTeamGate();
     /** Every confirmation that counts the owner's replies. */
-    const replyGates = [serviceConfirm, deleteConfirm, teamConfirm, actionConfirm, knowledgeConfirm, customerConfirm, itemConfirm, smsConfirm, emailConfirm];
+    const replyGates = [serviceConfirm, deleteConfirm, teamConfirm, actionConfirm, knowledgeConfirm, customerConfirm, itemConfirm, smsConfirm, emailConfirm, sophieEmailConfirm];
     const session: SophieSession = {
       ask: () => false,
       close() {
@@ -513,6 +516,16 @@ export function OwnerVoiceSession() {
                 getToken: () => user.getIdToken(),
                 goTo: (path) => { if (pathnameRef.current !== path) router.push(path); },
                 gate: emailConfirm,
+                signal: controller.signal,
+              }));
+            } catch { /* reported as UNAVAILABLE */ }
+          } else if (isOwnerSophieEmailTool(call.name)) {
+            // Browser-only: the Sophie and Complaints tabs of the Emails page. See lib/ai/owner-call/owner-sophie-email.ts.
+            try {
+              output = JSON.stringify(await runOwnerSophieEmailTool(call.name, call.arguments, {
+                getToken: () => user.getIdToken(),
+                goTo: (path) => { if (pathnameRef.current !== path) router.push(path); },
+                gate: sophieEmailConfirm,
                 signal: controller.signal,
               }));
             } catch { /* reported as UNAVAILABLE */ }

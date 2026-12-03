@@ -1,11 +1,13 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { EmailOwnWords } from "@/components/email-kinds";
 import { MailCustomerPanel } from "@/components/mail-customer-panel";
 import { defaultActions } from "@/lib/ai/email/action-list";
 import type { CardView } from "@/lib/ai/email/cards";
+import { voiceWrittenReplies } from "@/lib/ai/email/voice-approvals";
+import { cardPageVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 import { needsDetails, type ConfirmedDetails } from "@/lib/ai/email/details";
 import { emailKindLabel } from "@/lib/ai/email/labels";
 import type { EmailAction, EmailKind } from "@/lib/ai/email/types";
@@ -66,7 +68,7 @@ export function EmailDecisionCard({
   /** The owner let Sophie assign staff and confirm bookings (Settings → Booking authority). */
   sophieBooks?: boolean;
   busy: boolean;
-  onDecide: (choice: CardChoiceBody) => void;
+  onDecide: (choice: CardChoiceBody) => Promise<VoiceDone> | void;
   onEmailCustomer: (email: string) => void;
   /** The exact reply Sophie would send, for the owner to read first (step 8). */
   onPreviewReply?: (template: string, details?: { fullName: string; address: { suburb: string } }) => Promise<{ subject: string; body: string }>;
@@ -130,6 +132,54 @@ export function EmailDecisionCard({
     setForm((current) => ({ ...current, address: { ...current.address, [field]: value } }));
   const setSlot = (patch: Partial<ConfirmedDetails["preferredSlots"][number]>) =>
     setForm((current) => ({ ...current, preferredSlots: [{ ...current.preferredSlots[0], ...patch }] }));
+
+  // Talk to Sophie ticks, previews, fills and answers this card through cardPageVoice.
+  const voice = useRef({ ticked, mode, form, edited, pending, onDecide });
+  useEffect(() => { voice.current = { ticked, mode, form, edited, pending, onDecide }; });
+  const voiceActions = useRef({ submit, showPreview });
+  useEffect(() => { voiceActions.current = { submit, showPreview }; });
+  useEffect(() => {
+    const answered = async (result: Promise<VoiceDone> | void) => (await result) ?? { ok: false, message: "It could not be saved." };
+    return cardPageVoice.register(card.triageId, {
+      state: () => ({
+        ticked: voice.current.ticked, detailsOpen: voice.current.mode === "details", form: voice.current.form,
+        ownWording: voice.current.edited?.body ?? null,
+      }),
+      toggle: (action) => { setMode("main"); setTicked((list) => toggle(list, action)); },
+      async preview(template) {
+        await voiceActions.current.showPreview(template);
+        if (!onPreviewReply) return { error: "There's no reply to show." };
+        try { return await onPreviewReply(template); } catch (cause) { return { error: cause instanceof Error ? cause.message : "Could not show the reply." }; }
+      },
+      showCustomer: () => setShowCustomer(true),
+      editReply(template, body) { voiceWrittenReplies.add(body); setPreviewTemplate(template); setEdited({ template, body }); setMode("main"); },
+      openDetails(choice) {
+        const own = voice.current.edited;
+        const withWording = choice.choice === "confirm" && own && choice.actions.some((action) => action.kind === "reply" && action.template === own.template);
+        setPending((withWording ? { ...choice, editedReply: own } : choice) as Detailed);
+        setMode("details");
+      },
+      fill(patch) {
+        const { date, timeRange, street, suburb, postcode, ...rest } = patch;
+        setForm((current) => ({
+          ...current, ...rest,
+          address: { ...current.address, ...(street !== undefined ? { street } : {}), ...(suburb !== undefined ? { suburb } : {}), ...(postcode !== undefined ? { postcode } : {}) },
+          preferredSlots: [{ ...current.preferredSlots[0], ...(date !== undefined ? { date } : {}), ...(timeRange === "morning" || timeRange === "afternoon" ? { timeRange } : {}) }],
+        }));
+      },
+      decide(choice) {
+        const { edited: own, onDecide: answer } = voice.current;
+        const withWording = choice.choice === "confirm" && own && !card.shadow && choice.actions.some((action) => action.kind === "reply" && action.template === own.template);
+        return answered(answer(withWording ? { ...choice, editedReply: own } : choice));
+      },
+      async confirmDetails() {
+        const { pending: waiting, form: details, onDecide: answer } = voice.current;
+        return waiting ? answered(answer({ ...waiting, details })) : { ok: false, message: "The details form isn't open." };
+      },
+    });
+    // One registration per card; everything that changes is read through the refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [card.triageId]);
 
   return (
     <article className="space-y-3 rounded-2xl border border-outline-variant/70 bg-white p-4">

@@ -51,7 +51,7 @@ test("the schema is strict: every field is required and the types come from the 
   };
   assert.equal(schema.additionalProperties, false);
   assert.deepEqual(schema.properties.kind.enum, ["job_request", "custom:council_permits"]);
-  assert.equal(schema.required.length, 11);
+  assert.equal(schema.required.length, 12);
   assert.equal(schema.properties.extracted.required.length, 11);
 });
 
@@ -595,4 +595,10 @@ test("different words, a different sender, or the same words much later are diff
   await later.run();
   later.table("email_messages").set("conn-a_m2", message({ providerMessageId: "m2", messageIdHeader: "<d@x>", sentAt: Timestamp.fromMillis(ENABLED_AT + 60_000 + 11 * 60_000) }));
   assert.equal(await later.run({ ...EVENT, id: "email.received:conn-a_m2", entityId: "conn-a_m2" }), "sorted:job_request");
+});
+
+test("asking when the business is free is kept only for an enquiry or quote request", () => {
+  assert.equal(parseClassifierAnswer({ ...ANSWER, kind: "customer_enquiry", asksAvailability: true }, KINDS)?.asksAvailability, true);
+  assert.equal(parseClassifierAnswer({ ...ANSWER, kind: "customer_enquiry" }, KINDS)?.asksAvailability, false);
+  assert.equal(parseClassifierAnswer({ ...ANSWER, kind: "complaint", asksAvailability: true }, KINDS)?.asksAvailability, false);
 });
