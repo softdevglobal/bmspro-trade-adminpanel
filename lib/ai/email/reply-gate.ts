@@ -6,11 +6,12 @@ import { currentClockMinutesInTimeZone } from "@/lib/platform/timezone";
  * gathers the facts at the moment of sending, after the general policy check.
  *
  * The owner approving a reply on its card covers the caps and the email hours: it goes now. A
- * rule's reply must pass every check; anything unclear goes to the owner, and outside the email
- * hours it waits.
+ * rule's reply must pass every check; anything unclear goes to the owner. The email hours are all
+ * day (EMAIL_HOURS), so a rule's reply only waits for the daily limit or the gap between replies.
  */
 
-export const EMAIL_HOURS = { startHour: 7, endHour: 20 };
+/** When a rule may send on its own, in the business's local time: 0 to 24 is all day, every day. */
+export const EMAIL_HOURS = { startHour: 0, endHour: 24 };
 /** A rule's replies per business per local day, unless `AI_EMAIL_AUTO_REPLY_DAILY_CAP` says otherwise. */
 export const AUTO_REPLY_DAILY_CAP = 50;
 
