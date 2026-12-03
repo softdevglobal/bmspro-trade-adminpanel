@@ -13,7 +13,7 @@ import { emailTriageAvailable } from "@/lib/ai/email/settings";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
 import { VOICE_APPROVALS_OFF, voiceApprovalBlocked } from "@/lib/ai/email/voice-approvals";
-import { resolveBusinessOwnerUid } from "@/lib/notifications/push";
+import { resolveBusinessOwnerUid, sendCardAnsweredPush } from "@/lib/notifications/push";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -62,6 +62,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
       timeZone: auth.timezone,
     });
     if (!result.ok) return json({ error: result.error, ...(result.code ? { code: result.code } : {}) }, result.status);
+    // The owner's phone removes this card's notification, wherever it was answered (mobile doc §8.4).
+    after(() => sendCardAnsweredPush(auth.uid, triageId));
     if (result.decision.actionsStatus === "pending") {
       // The runner carries the actions out, with retries; start it now rather than in 5 minutes.
       await writeAgentEvent(adminDb, { businessId: auth.businessId, type: "email.decided", entityId: triageId });

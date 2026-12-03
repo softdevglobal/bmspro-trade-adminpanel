@@ -162,17 +162,27 @@ async function returnToCard(deps: ActionDeps, triageId: string, reason: PolicyRe
   });
 }
 
-/** A rule's email back with the owner never got a push when it was sorted, because Sophie was handling it. */
-async function pushReturnedCard(deps: ActionDeps, businessId: string, triageId: string, triage: DocumentData) {
+/**
+ * A rule's email back with the owner never got a push when it was sorted, because Sophie was handling it.
+ * Urgent and "today" cards are pushed now. "When you can" and "for your information" cards go into the
+ * next grouped digest ("N emails are waiting for you"), which counts a card from when it was handed back.
+ */
+async function pushReturnedCard(deps: ActionDeps, businessId: string, triageId: string, triage: DocumentData, now = Date.now()) {
   const urgency = cardUrgency(triage);
   if (urgency !== "now" && urgency !== "today") return;
   const sender = (triage.sender ?? {}) as { name?: unknown; address?: unknown };
-  await deps.pushOwner(businessId, cardPush({
-    triageId,
-    urgency,
-    senderName: String(sender.name || sender.address || ""),
-    subject: String(triage.subject ?? ""),
-  })).catch((error) => console.error("[ai/email] card push failed", (error as Error)?.name));
+  try {
+    await deps.pushOwner(businessId, cardPush({
+      triageId,
+      urgency,
+      senderName: String(sender.name || sender.address || ""),
+      subject: String(triage.subject ?? ""),
+    }));
+    // Pushed on its own, so the digest doesn't announce it again.
+    await deps.db.collection(EMAIL_TRIAGE_COLLECTION).doc(triageId).set({ pushedAt: Timestamp.fromMillis(now) }, { merge: true });
+  } catch (error) {
+    console.error("[ai/email] card push failed", (error as Error)?.name);
+  }
 }
 
 /**
@@ -236,7 +246,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
             businessId, eventId: `email.decided:${triageId}`, eventType: "email.decided",
             actionKey: "return_to_owner", action: "return_to_owner", status: "suggested", reason: "NEEDS_OWNER",
           }, now);
-          await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+          await pushReturnedCard(deps, businessId, triageId, loaded.triage, now);
           return "returned:time";
         }
       }
@@ -276,7 +286,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
           businessId, eventId: `email.decided:${triageId}`, eventType: "email.decided",
           actionKey: "return_to_owner", action: "return_to_owner", status: "suggested", reason: "NEEDS_OWNER",
         }, now);
-        await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+        await pushReturnedCard(deps, businessId, triageId, loaded.triage, now);
         return "returned:details";
       }
     } else if (built?.ok) {
@@ -332,7 +342,7 @@ export async function runDecisionActions(deps: ActionDeps, triageId: string, now
           status: "suggested",
           reason: policy.reason,
         }, now);
-        await pushReturnedCard(deps, businessId, triageId, loaded.triage);
+        await pushReturnedCard(deps, businessId, triageId, loaded.triage, now);
         return `returned:${policy.reason}`;
       }
       // Part-way through: what's left waits for the owner.

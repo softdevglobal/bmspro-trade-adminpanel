@@ -1,8 +1,11 @@
 import "server-only";
 
+import type { DocumentData } from "firebase-admin/firestore";
 import { getMessaging } from "firebase-admin/messaging";
 
+import { EMAIL_TRIAGE_COLLECTION } from "@/lib/ai/email/collections";
 import { adminApp, adminDb } from "@/lib/firebase/admin";
+import { cardAnsweredMessage, EMAIL_PUSH_VERSION, mobilePushMessage, usesWaitingBadge } from "@/lib/notifications/push-message";
 
 const OWNER_ROLES = new Set(["owner", "admin", "business_owner"]);
 
@@ -61,54 +64,65 @@ type UserPushInput = {
   data: Record<string, string>;
 };
 
+/** The app version on the user's phone that the push is built for (lib/notifications/push-message.ts). */
+const pushVersionOf = (user: DocumentData) => {
+  const value = Number((user.deviceInfo as { pushVersion?: unknown } | undefined)?.pushVersion);
+  return Number.isInteger(value) && value > 0 ? value : 1;
+};
+
+/** Emails waiting for the owner's decision, as on Emails → Sophie: the app's badge. Null if it can't be read. */
+async function waitingCardCount(businessId: unknown): Promise<number | null> {
+  if (typeof businessId !== "string" || !businessId) return null;
+  try {
+    const snap = await adminDb.collection(EMAIL_TRIAGE_COLLECTION)
+      .where("businessId", "==", businessId)
+      .where("status", "==", "new")
+      .orderBy("createdAt", "desc")
+      .limit(99)
+      .select("precheck")
+      .get();
+    // Blocked senders are filed, not asked about (cards.ts waitingRows).
+    return snap.docs.filter((doc) => doc.get("precheck") !== "blocked").length;
+  } catch {
+    return null;
+  }
+}
+
 async function sendUserMobilePush(input: UserPushInput): Promise<void> {
   try {
     const userSnap = await adminDb.collection("users").doc(input.uid).get();
-    const fcmToken = userSnap.data()?.fcmToken;
+    const user = userSnap.data() ?? {};
+    const fcmToken = user.fcmToken;
     if (typeof fcmToken !== "string" || !fcmToken.trim()) {
       console.warn("[push] No FCM token for user", input.uid);
       return;
     }
 
-    await getMessaging(adminApp).send({
+    await getMessaging(adminApp).send(mobilePushMessage({
       token: fcmToken.trim(),
-      notification: {
-        title: input.title,
-        body: input.body,
-      },
-      data: {
-        ...input.data,
-        title: input.title,
-        body: input.body,
-        message: input.body,
-      },
-      android: {
-        priority: "high",
-        notification: {
-          channelId: "appointments",
-          priority: "high",
-          sound: "default",
-        },
-      },
-      apns: {
-        headers: {
-          "apns-priority": "10",
-          "apns-push-type": "alert",
-        },
-        payload: {
-          aps: {
-            alert: {
-              title: input.title,
-              body: input.body,
-            },
-            sound: "default",
-            badge: 1,
-          },
-        },
-      },
-    });
+      title: input.title,
+      body: input.body,
+      data: input.data,
+      pushVersion: pushVersionOf(user),
+      waiting: usesWaitingBadge(input.data.type) ? await waitingCardCount(user.businessId) : null,
+    }));
   } catch (error) {
     console.error("[push] Mobile push failed for", input.uid, error);
+  }
+}
+
+/**
+ * Silent push after the owner answers a card: their phone removes that card's notification and updates its
+ * badge (docs/mobile-sophie-email-decisions.md §8.4). Only to apps that handle it; older ones would show it.
+ */
+export async function sendCardAnsweredPush(uid: string, triageId: string): Promise<void> {
+  try {
+    const user = (await adminDb.collection("users").doc(uid).get()).data() ?? {};
+    const fcmToken = user.fcmToken;
+    if (typeof fcmToken !== "string" || !fcmToken.trim() || pushVersionOf(user) < EMAIL_PUSH_VERSION) return;
+    await getMessaging(adminApp).send(cardAnsweredMessage(fcmToken.trim(), triageId, await waitingCardCount(user.businessId)));
+  } catch (error) {
+    console.error("[push] Card answered push failed for", uid, (error as Error)?.name);
   }
 }
 

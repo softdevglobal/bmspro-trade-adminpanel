@@ -213,7 +213,8 @@ export function cardPush(input: { triageId: string; urgency: EmailUrgency; sende
 
 /**
  * Tells the owner about a new card, by urgency (§6.1): U1 at once; U2 at most once per half hour,
- * the rest grouped into the digest; U3 and U4 only in the app and the daily summary.
+ * the rest grouped into the digest; U3 and U4 never on their own, only in the grouped digest
+ * ("3 emails are waiting for you", at most every half hour), the app and the daily summary.
  * Returns whether a push went out.
  */
 export async function notifyNewCard(
@@ -239,17 +240,21 @@ export async function notifyNewCard(
 }
 
 /**
- * For the 30-minute digest when sorting is on: U2 cards since the last digest that didn't get a
- * push of their own. The digest then says "3 emails are waiting for you" instead of listing new mail
- * again, so the owner isn't told twice (§14.1).
+ * For the 30-minute digest when sorting is on: cards since the last digest that didn't get a push of
+ * their own. That is U2 cards held back by the half-hour limit, every U3 and U4 card, and a card a
+ * rule handed back to the owner since then. The digest then says "3 emails are waiting for you"
+ * instead of listing new mail again, so the owner isn't told twice (§14.1). Urgent (U1) cards always
+ * get their own push, so they are never grouped.
  */
 export async function groupedCardsSince(
   db: Firestore,
   businessId: string,
   since: number,
 ): Promise<{ count: number; latest: { from: string; subject: string }[] }> {
+  // Waiting since: when it was sorted, or when a rule handed it back (returnToCard sets returnedAt).
+  const waitingSince = (data: DocumentData) => Math.max(toMillis(data.createdAt) ?? 0, toMillis(data.returnedAt) ?? 0);
   const waiting = (await waitingRows(db, businessId, 50))
-    .filter((row) => !row.data.pushedAt && cardUrgency(row.data) === "today" && (toMillis(row.data.createdAt) ?? 0) > since)
+    .filter((row) => !row.data.pushedAt && cardUrgency(row.data) !== "now" && waitingSince(row.data) > since)
     .map((row) => cardView(row.id, row.data));
   return {
     count: waiting.length,

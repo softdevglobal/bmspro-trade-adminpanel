@@ -390,6 +390,12 @@ export async function confirmEmailAnswer(owner: ActionOwner, payload: PreparedEm
   if (result.decision.actionsStatus === "pending") {
     await writeAgentEvent(db, { businessId: owner.businessId, type: "email.decided", entityId: payload.triageId });
   }
+  // The owner's phone removes this card's notification (mobile doc §8.4). Best effort; not in tests.
+  if (!given) {
+    await import("@/lib/notifications/push")
+      .then(({ sendCardAnsweredPush }) => sendCardAnsweredPush(owner.uid, payload.triageId))
+      .catch(() => undefined);
+  }
   const offer = await offerRuleAfterDecision(db, result.decision).catch(() => null);
   return {
     status: "DONE",

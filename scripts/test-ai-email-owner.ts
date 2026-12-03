@@ -13,6 +13,7 @@ import { lookupSender } from "../lib/ai/email/senders";
 import { buildDailySummary, summaryDue, type SummaryRow } from "../lib/ai/email/summary";
 import type { EmailTriageResult } from "../lib/ai/email/types";
 import { waitingDigestMessage } from "../lib/email-integration/mailbox/digest";
+import { cardAnsweredMessage, mobilePushMessage, notificationNumber, pushTag } from "../lib/notifications/push-message";
 import { fillFromSavedCustomers, savedCustomerDetails } from "../lib/ai/email/customer-prefill";
 import { parseEditedReply, tidyReplyText } from "../lib/ai/email/edited-reply";
 import { fakeFirestore, type Row } from "./fake-firestore";
@@ -137,10 +138,61 @@ test("pushes by urgency: U1 at once, U2 once per half hour, U3 and U4 never", as
   assert.ok(table("ai_email_triage").get(ID(3))?.pushedAt);
   assert.equal(table("ai_email_triage").get(ID(4))?.pushedAt, null);
 
-  // The digest then announces the grouped one, and nothing already pushed.
+  // The digest then announces the held-back "today" card and the "when you can" and "for your information"
+  // ones, grouped in one push; nothing already pushed, and never an urgent one.
   const grouped = await groupedCardsSince(db, "business-a", NOW - 120_000);
-  assert.deepEqual(grouped.count, 1);
-  assert.deepEqual(waitingDigestMessage(grouped.count, grouped.latest), { title: "1 email is waiting for you", body: "Priya Shah: Intercom not working" });
+  assert.deepEqual(grouped.count, 3);
+  assert.deepEqual(waitingDigestMessage(grouped.count, grouped.latest), {
+    title: "3 emails are waiting for you",
+    body: "Priya Shah: Intercom not working\nPriya Shah: Intercom not working\nPriya Shah: Intercom not working",
+  });
+  // Nothing new since then: no push.
+  assert.equal((await groupedCardsSince(db, "business-a", NOW)).count, 0);
+});
+
+test("mobile pushes: one per card, the email channel for apps that have it, the real waiting count", () => {
+  const card = cardPush({ triageId: ID(7), urgency: "now", senderName: "Sam", subject: "Gas smell" });
+  const base = { token: "t", title: card.title, body: card.body, data: card.data };
+  const old = mobilePushMessage({ ...base, pushVersion: 1, waiting: 4 });
+  assert.equal(old.android?.notification?.channelId, "appointments", "an older app has no email channel");
+  assert.equal(old.android?.notification?.tag, `email-${ID(7)}`);
+  assert.equal(old.apns?.headers?.["apns-collapse-id"], String(notificationNumber(`email-${ID(7)}`)));
+  // The app works out the same numbers (test/sophie_email_notifications_test.dart checks these two).
+  assert.equal(notificationNumber("email-waiting"), 1_634_925_413);
+  assert.equal(notificationNumber(`email-${"a".repeat(40)}`), 1_861_451_254);
+  assert.equal(old.apns?.payload?.aps?.badge, 4);
+  assert.equal(old.data?.triageId, ID(7));
+  const current = mobilePushMessage({ ...base, pushVersion: 2, waiting: null });
+  assert.equal(current.android?.notification?.channelId, "sophie_email");
+  assert.equal(current.apns?.payload?.aps?.badge, 1, "count unknown: as before");
+
+  // A safety reminder for the same email replaces the first notification.
+  assert.equal(pushTag({ type: "email_safety", triageId: ID(7) }), pushTag(card.data));
+  assert.equal(pushTag({ type: "complaint_overdue", caseId: ID(8) }), `complaint-${ID(8)}`);
+  assert.equal(pushTag({ type: "email_waiting", count: "3" }), "email-waiting");
+  assert.equal(pushTag({ type: "email_card", triageId: "../x" }), null, "only plain ids");
+  // Other pushes keep their old channel, badge and no tag.
+  const booking = mobilePushMessage({ token: "t", title: "New booking", body: "x", data: { type: "booking_confirmed" }, pushVersion: 2, waiting: 9 });
+  assert.equal(booking.android?.notification?.channelId, "appointments");
+  assert.equal(booking.android?.notification?.tag, undefined);
+  assert.equal(booking.apns?.payload?.aps?.badge, 1);
+
+  // The silent "answered" push: data only, a background push on iOS, nothing to show.
+  const done = cardAnsweredMessage("t", ID(7), 2);
+  assert.equal("notification" in done, false);
+  assert.deepEqual(done.data, { type: "email_card_done", triageId: ID(7), waiting: "2" });
+  assert.equal(done.apns?.headers?.["apns-push-type"], "background");
+  assert.equal(done.apns?.payload?.aps?.contentAvailable, true);
+});
+
+test("the digest counts a card a rule handed back from when it came back", async () => {
+  const { db, table } = fakeFirestore();
+  const old = Timestamp.fromMillis(NOW - 5 * 3_600_000);
+  table("ai_email_triage").set(ID(1), row({ result: { ...RESULT, urgency: "routine" }, createdAt: old, returnedAt: Timestamp.fromMillis(NOW - 60_000) }));
+  table("ai_email_triage").set(ID(2), row({ result: { ...RESULT, urgency: "info" }, createdAt: old }));
+  table("ai_email_triage").set(ID(3), row({ result: { ...RESULT, urgency: "today" }, createdAt: old, returnedAt: Timestamp.fromMillis(NOW - 60_000), pushedAt: Timestamp.fromMillis(NOW - 60_000) }));
+  const grouped = await groupedCardsSince(db, "business-a", NOW - 120_000);
+  assert.equal(grouped.count, 1, "handed back since the last digest; the old one and the one already pushed are not");
 });
 
 // ---- Decisions (§5.7) -------------------------------------------------------------------
