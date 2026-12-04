@@ -25,6 +25,7 @@ import {
   type DocumentData,
   type Query,
 } from "firebase-admin/firestore";
+import { decodeEntities } from "@/lib/email-integration/mailbox/entities";
 
 function clip(value: string, max: number): string {
   return value.length > max ? value.slice(0, max) : value;
@@ -213,7 +214,7 @@ export function mapMessageDoc(id: string, data: DocumentData): MailboxMessageSum
     to: String(data.to ?? ""),
     cc: String(data.cc ?? ""),
     subject: String(data.subject ?? ""),
-    snippet: String(data.snippet ?? ""),
+    snippet: decodeEntities(String(data.snippet ?? "")),
     date: toMillis(data.sentAt),
     hasAttachments: data.hasAttachments === true,
     unread: data.unread === true,

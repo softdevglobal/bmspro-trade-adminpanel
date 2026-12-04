@@ -13,6 +13,7 @@ import {
   type MessageHeaders,
 } from "@/lib/email-integration/mailbox/provider";
 import type { ProviderCredentials } from "@/lib/email-integration/providers/types";
+import { decodeEntities } from "@/lib/email-integration/mailbox/entities";
 
 export { htmlToText, sanitizeEmailHtml };
 
@@ -259,7 +260,7 @@ export async function getMessageMetadata(
       subject: headers.subject ?? "",
       messageIdHeader: headers["message-id"] ?? "",
       references: headers.references ?? "",
-      snippet: message.snippet ?? "",
+      snippet: decodeEntities(message.snippet ?? ""),
       date: Number.isFinite(internal) ? internal : null,
       // Metadata format omits parts; the attachment hint comes from the mime type.
       hasAttachments: /multipart\/(mixed|related)/i.test(message.payload?.mimeType ?? ""),
