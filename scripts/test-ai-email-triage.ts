@@ -1,9 +1,10 @@
+import { Timestamp } from "firebase-admin/firestore";
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { Firestore } from "firebase-admin/firestore";
 
-import { isSortableNewMail, queueReceivedMail } from "../lib/ai/email/events";
+import { isSortableNewMail, queueMissedMail, queueReceivedMail } from "../lib/ai/email/events";
 import {
   parseHeaderBlock,
   pickTriageHeaders,
@@ -590,4 +591,19 @@ test("each list holds at most 200 senders", async () => {
   assert.equal(blocked.length, MAX_SENDERS_PER_LIST);
   // Newest first.
   assert.equal(blocked[0].key, senderKey("business-a", `s${MAX_SENDERS_PER_LIST - 1}@spam.example`));
+});
+
+test("recent Inbox mail another job saved first is queued once; old mail never is", async () => {
+  const { db, table } = fakeFirestore();
+  const now = Date.parse("2026-12-04T05:00:00Z");
+  const row = (minutesAgo: number, extra: Record<string, unknown> = {}) => ({ businessId: "b1", connectionId: "c1", folder: "inbox", sentAt: Timestamp.fromMillis(now - minutesAgo * 60_000), ...extra });
+  table("email_messages").set("c1_new", row(5));
+  table("email_messages").set("c1_old", row(90));
+  table("email_messages").set("c1_sent", row(5, { folder: "sent" }));
+  table("email_messages").set("c2_other", row(5, { connectionId: "c2" }));
+  const input = { businessId: "b1", connectionId: "c1", cutoff: now - 24 * 3600_000 };
+  assert.equal(await queueMissedMail(db, input, now), 1);
+  assert.equal(await queueMissedMail(db, input, now), 0, "already has its event");
+  assert.deepEqual([...table("ai_agent_events").keys()], ["email.received:c1_new"]);
+  assert.equal(await queueMissedMail(db, { ...input, cutoff: null }, now), 0, "sorting off");
 });

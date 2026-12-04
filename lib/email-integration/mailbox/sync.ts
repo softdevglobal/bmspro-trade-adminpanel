@@ -1,6 +1,6 @@
 import "server-only";
 
-import { queueReceivedMail } from "@/lib/ai/email/events";
+import { queueMissedMail, queueReceivedMail } from "@/lib/ai/email/events";
 import { emailTriageCutoff } from "@/lib/ai/email/settings";
 import {
   EMAIL_SYNC_STATE_COLLECTION,
@@ -336,6 +336,9 @@ export async function syncMailbox(
           cutoff: triageCutoff,
         });
         stored += result.stored + (await expandThreads(context, result.newlyLinked));
+        // Mail another job stored first never shows as new here. A failed check never fails the sync.
+        triageQueued += await queueMissedMail(adminDb, { businessId: connection.businessId, connectionId: connection.id, cutoff: triageCutoff })
+          .catch((error) => { console.error("[email/sync] missed mail check failed", (error as Error)?.name); return 0; });
         await markMessagesDeleted(connection.id, changes.deletedIds);
         historyId = changes.cursor;
       } catch (error) {

@@ -1,8 +1,9 @@
 import "server-only";
 
-import type { Firestore } from "firebase-admin/firestore";
+import { Timestamp, type Firestore } from "firebase-admin/firestore";
 
 import { writeAgentEvent } from "@/lib/ai/agent/events";
+import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 import { messageDocId } from "@/lib/email-integration/mailbox/ids";
 import type { MailboxMetadata } from "@/lib/email-integration/mailbox/provider";
 
@@ -45,6 +46,43 @@ export async function queueReceivedMail(
       if (event.written) queued++;
     } catch (error) {
       console.error("[ai/email] received event failed", (error as Error)?.name);
+    }
+  }
+  return queued;
+}
+
+/** How far back stored Inbox mail is checked for a missing event. Longer than the slowest mail job (5 minutes). */
+export const MISSED_MAIL_WINDOW_MS = 30 * 60_000;
+const MISSED_MAIL_LIMIT = 25;
+
+/**
+ * Queues recent Inbox mail that was stored without its event: another job on the same data saved it first
+ * (one with sorting off), or a mailbox search imported it. Only mail since the cutoff and from the last
+ * 30 minutes, so old mail is never answered late. Queueing mail that already has its event does nothing.
+ */
+export async function queueMissedMail(
+  db: Firestore,
+  input: { businessId: string; connectionId: string; cutoff: number | null },
+  now = Date.now(),
+): Promise<number> {
+  if (input.cutoff === null) return 0;
+  const since = Math.max(input.cutoff, now - MISSED_MAIL_WINDOW_MS);
+  const snap = await db.collection(EMAIL_MESSAGES_COLLECTION)
+    .where("connectionId", "==", input.connectionId)
+    .where("folder", "==", "inbox")
+    .where("sentAt", ">", Timestamp.fromMillis(since - 1))
+    .orderBy("sentAt", "desc")
+    .limit(MISSED_MAIL_LIMIT)
+    .get();
+  let queued = 0;
+  for (const doc of snap.docs) {
+    const data = doc.data();
+    if (data.businessId !== input.businessId) continue;
+    try {
+      const event = await writeAgentEvent(db, { businessId: input.businessId, type: "email.received", entityId: doc.id }, now);
+      if (event.written) queued++;
+    } catch (error) {
+      console.error("[ai/email] missed event failed", (error as Error)?.name);
     }
   }
   return queued;
