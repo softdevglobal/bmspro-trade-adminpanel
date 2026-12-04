@@ -282,7 +282,7 @@ export function TradeSalesBoard() {
     <section aria-labelledby="sales-agent-heading" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 id="sales-agent-heading" className="font-display text-lg font-semibold text-on-surface">Sales Agent</h2>
-          <p className="mt-1 text-sm text-on-surface-variant">{!agent ? "Checking status…" : agent.paused ? "Paused. Test calls and AI updates are stopped; opt-outs are still honoured." : "Running."}</p>
+          <p className="mt-1 text-sm text-on-surface-variant">{!agent ? (agentError ? "Status unavailable." : "Checking status…") : agent.paused ? "Paused. Test calls and AI updates are stopped; opt-outs are still honoured." : "Running."}</p>
           {agent && <p className="mt-1 text-xs text-on-surface-variant">Test calls {agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · {agent.testNumbersConfigured} test {agent.testNumbersConfigured === 1 ? "number" : "numbers"} · Voice bridge {agent.bridgeConfigured ? "connected" : "not connected"}</p>}</div>
         <div className="flex gap-2"><button type="button" className={buttonClass} disabled={agentBusy} onClick={() => void loadAgent()}>Refresh</button>{agent && <button type="button" className={agent.paused ? primaryButtonClass : buttonClass} disabled={agentBusy} onClick={() => void togglePaused()}>{agent.paused ? "Resume Sales Agent" : "Pause Sales Agent"}</button>}</div>
       </div>
