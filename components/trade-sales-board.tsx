@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
+import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
 
 type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
@@ -14,6 +15,10 @@ type Timeline = {
 };
 type AgentSettings = { paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean };
 type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string };
+type LinkedBusiness = { id: string; businessName: string; status: string; billingStatus: string; linkSource: "signup_link" | "manual" | "unknown"; linkedAt: string | null; events: Partial<Record<"trial" | "paid" | "active", "sent" | "queued">> };
+type LinkState = { business: LinkedBusiness | null; eventsEnabled: boolean };
+type BusinessChoice = { id: string; businessName: string; status: string; linked: boolean };
+const EVENT_LABELS = { trial: "Trial", paid: "Paid", active: "Active" } as const;
 /** Stages a person can set. Paid and active come only from signed Trade account events. */
 const STAFF_STAGES = ["screen", "qualify", "demo", "trial", "lost"] as const;
 const STAGE_LABELS: Record<string, string> = { screen: "Screen", qualify: "Qualify", demo: "Demo", trial: "Trial", paid: "Paid", active: "Active", lost: "Lost" };
@@ -60,6 +65,8 @@ export function TradeSalesBoard() {
   const [timeline, setTimeline] = useState<Timeline | null>(null), [timelineError, setTimelineError] = useState("");
   const [stageDraft, setStageDraft] = useState(""), [stageReason, setStageReason] = useState("");
   const [agent, setAgent] = useState<AgentSettings | null>(null), [dueTasks, setDueTasks] = useState<DueTask[]>([]), [agentError, setAgentError] = useState(""), [agentBusy, setAgentBusy] = useState(false), [agentLoadedAt, setAgentLoadedAt] = useState(0);
+  const [link, setLink] = useState<LinkState | null>(null), [linkError, setLinkError] = useState(""), [linkBusy, setLinkBusy] = useState(false);
+  const [linkSearch, setLinkSearch] = useState(""), [linkChoices, setLinkChoices] = useState<BusinessChoice[] | null>(null);
   const requestKey = useRef("");
   const planRequestKey = useRef("");
   const request = useCallback(async (path: string, options?: RequestInit) => {
@@ -83,6 +90,17 @@ export function TradeSalesBoard() {
     if (!response.ok) throw new Error(body.error || "Sales Agent request failed.");
     return body;
   }, [user]);
+  const linkRequest = useCallback(async (path: string, options?: RequestInit) => {
+    if (!user) throw new Error("Sign in again to access sales.");
+    const response = await fetch(`/api/sales/links${path}`, { ...options, cache: "no-store", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` } });
+    const body = await response.json();
+    if (!response.ok) throw new Error(body.error || "Trade account request failed.");
+    return body;
+  }, [user]);
+  const loadLink = useCallback(async (leadId: string) => {
+    try { setLinkError(""); setLink(await linkRequest(`/${leadId}`)); }
+    catch (cause) { setLinkError(cause instanceof Error ? cause.message : "Could not check the linked business."); }
+  }, [linkRequest]);
   const loadAgent = useCallback(async () => {
     try {
       const [settings, tasks] = await Promise.all([agentRequest("settings"), agentRequest("tasks")]);
@@ -136,7 +154,40 @@ export function TradeSalesBoard() {
   function inspect(lead: Lead) {
     setSelected(lead); setEditing(null); setError(""); setCallPlans([]); setPlanTime(""); setPlanReason(""); setTestContactConfirmed(false);
     setTimeline(null); setStageDraft(""); setStageReason(""); planRequestKey.current = crypto.randomUUID();
-    void loadPlans(lead.id); void loadTimeline(lead.id);
+    setLink(null); setLinkError(""); setLinkSearch(""); setLinkChoices(null);
+    void loadPlans(lead.id); void loadTimeline(lead.id); void loadLink(lead.id);
+  }
+  async function copySignUpLink() {
+    if (!selected) return;
+    const url = `${window.location.origin}/onboard?salesRef=${selected.id}`;
+    try { await navigator.clipboard.writeText(url); setMessage(`Sign-up link for ${selected.businessName} copied.`); }
+    catch { window.prompt("Copy this sign-up link:", url); }
+  }
+  async function findBusinesses(event: React.FormEvent) {
+    event.preventDefault(); if (linkBusy) return;
+    setLinkBusy(true); setLinkError("");
+    try { setLinkChoices((await linkRequest(`?search=${encodeURIComponent(linkSearch.trim())}`)).businesses); }
+    catch (cause) { setLinkError(cause instanceof Error ? cause.message : "Could not search businesses."); }
+    finally { setLinkBusy(false); }
+  }
+  async function linkBusiness(choice: { id: string; businessName: string }) {
+    if (!selected || linkBusy) return;
+    setLinkBusy(true); setLinkError("");
+    try {
+      const body = await linkRequest(`/${selected.id}`, { method: "PUT", body: JSON.stringify({ businessId: choice.id }) });
+      setLink(previous => ({ business: body.business, eventsEnabled: previous?.eventsEnabled ?? false })); setLinkChoices(null); setLinkSearch("");
+      setMessage(body.changed ? `${choice.businessName} linked to this lead.` : `Account events checked again for ${choice.businessName}.`);
+      await Promise.all([load(), loadTimeline(selected.id)]);
+    } catch (cause) { setLinkError(cause instanceof Error ? cause.message : "Could not link the business."); }
+    finally { setLinkBusy(false); }
+  }
+  async function unlinkBusiness() {
+    if (!selected || !link?.business || linkBusy) return;
+    if (!window.confirm(`Unlink ${link.business.businessName} from this lead? The lead keeps its stage; nothing more is sent from that business.`)) return;
+    setLinkBusy(true); setLinkError("");
+    try { await linkRequest(`/${selected.id}`, { method: "DELETE" }); setLink({ business: null, eventsEnabled: link.eventsEnabled }); setMessage("Business unlinked."); }
+    catch (cause) { setLinkError(cause instanceof Error ? cause.message : "Could not unlink the business."); }
+    finally { setLinkBusy(false); }
   }
   async function changeStage(event: React.FormEvent) {
     event.preventDefault(); if (!selected || saving || !stageDraft) return;
@@ -161,6 +212,7 @@ export function TradeSalesBoard() {
     setAgentBusy(true); setAgentError("");
     try {
       await agentRequest(`tasks/${task.id}/done`, { method: "POST" }); setMessage(`Follow-up for ${task.businessName} marked done.`);
+      window.dispatchEvent(new Event(SALES_FOLLOW_UPS_CHANGED));
       await Promise.all([loadAgent(), selected?.id === task.leadId ? loadTimeline(task.leadId) : Promise.resolve()]);
     } catch (cause) { setAgentError(cause instanceof Error ? cause.message : "Could not update the follow-up."); }
     finally { setAgentBusy(false); }
@@ -222,7 +274,7 @@ export function TradeSalesBoard() {
       <p className="text-sm text-on-surface-variant">{loading ? "Loading leads…" : `${leads.length} ${leads.length === 1 ? "prospect" : "prospects"} loaded`}</p>
       <div className="flex gap-2"><button className={buttonClass} disabled={loading || saving} onClick={() => void load()}><span className="material-symbols-outlined mr-1 text-[18px]" aria-hidden="true">refresh</span>Refresh leads</button><button className={primaryButtonClass} disabled={saving} onClick={() => open()}><span className="material-symbols-outlined mr-1 text-[18px]" aria-hidden="true">add</span>Add lead</button></div>
     </div>
-    <div className="flex items-start gap-3 rounded-xl border border-tertiary/30 bg-tertiary-fixed px-4 py-3 text-sm text-on-tertiary-fixed-variant"><span className="material-symbols-outlined text-[20px]" aria-hidden="true">info</span>Trade Sales outbound calling is a controlled test feature. A call plan does not authorise outreach; a super admin must approve an allowlisted test contact, and the backend must be configured before any call can be placed. Campaigns and signup automation are not available.</div>
+    <div className="flex items-start gap-3 rounded-xl border border-tertiary/30 bg-tertiary-fixed px-4 py-3 text-sm text-on-tertiary-fixed-variant"><span className="material-symbols-outlined text-[20px]" aria-hidden="true">info</span>Trade Sales outbound calling is a controlled test feature. A call plan does not authorise outreach; a super admin must approve an allowlisted test contact, and the backend must be configured before any call can be placed. Campaigns are not available.</div>
     <section aria-labelledby="sales-agent-heading" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div><h2 id="sales-agent-heading" className="font-display text-lg font-semibold text-on-surface">Sales Agent</h2>
@@ -265,6 +317,30 @@ export function TradeSalesBoard() {
             <button className={primaryButtonClass} type="submit" disabled={saving || !stageDraft || stageReason.trim().length < 3}>Change stage</button>
           </form>}
         <p className="mt-1 text-xs text-on-surface-variant">Paid and active are set only by signed Trade account events.</p>
+      </div>
+      <div className="mt-5 border-t border-outline-variant pt-4 text-sm">
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-display text-lg font-semibold text-on-surface">Trade account</h3><button type="button" className={buttonClass} onClick={() => void copySignUpLink()}><span className="material-symbols-outlined mr-1 text-[18px]" aria-hidden="true">link</span>Copy sign-up link</button></div>
+        <p className="mt-1 text-on-surface-variant">Send this prospect the sign-up link. The business they create is linked to this lead. Its trial, first payment and first renewal then move the lead to Trial, Paid and Active.</p>
+        {linkError && <p role="alert" className="mt-2 text-error">{linkError} <button type="button" className="underline" onClick={() => void loadLink(selected.id)}>Retry</button></p>}
+        {!link && !linkError && <p className="mt-2 text-on-surface-variant">Checking for a linked business…</p>}
+        {link && !link.eventsEnabled && <p className="mt-2 text-xs text-on-surface-variant">Account events are turned off on this server. Links are saved, but nothing is sent to Sales until they are turned on.</p>}
+        {link?.business && <div className="mt-3 flex flex-wrap items-start justify-between gap-3 rounded-lg border border-outline-variant p-3">
+          <span><strong>{link.business.businessName}</strong> · {link.business.status || "unknown status"}{link.business.billingStatus ? ` · billing ${link.business.billingStatus}` : ""}<br />
+            <span className="text-xs text-on-surface-variant">{link.business.linkSource === "signup_link" ? "Signed up with the link" : link.business.linkSource === "manual" ? "Linked by a super admin" : "Linked"}{link.business.linkedAt ? ` · ${new Date(link.business.linkedAt).toLocaleString()}` : ""} · Business id {link.business.id}</span><br />
+            <span className="text-xs text-on-surface-variant">Sent to Sales: {(Object.keys(EVENT_LABELS) as (keyof typeof EVENT_LABELS)[]).filter(key => link.business!.events[key]).map(key => `${EVENT_LABELS[key]}${link.business!.events[key] === "queued" ? " (waiting to retry)" : ""}`).join(", ") || "nothing yet"}</span></span>
+          <div className="flex gap-2"><button type="button" className={buttonClass} disabled={linkBusy} onClick={() => void linkBusiness(link.business!)}>Send account events</button><button type="button" className={buttonClass} disabled={linkBusy} onClick={() => void unlinkBusiness()}>Unlink</button></div>
+        </div>}
+        {link && !link.business && <>
+          <form className="mt-3 flex flex-wrap items-end gap-2" onSubmit={findBusinesses}>
+            <label className="min-w-[240px] flex-1 space-y-1"><span>Already signed up? Find the business by name or id</span><input className={inputClass} maxLength={120} value={linkSearch} disabled={linkBusy} onChange={event => setLinkSearch(event.target.value)} placeholder="Business name or Trade business id" /></label>
+            <button className={buttonClass} type="submit" disabled={linkBusy}>{linkBusy ? "Searching…" : "Find business"}</button>
+          </form>
+          {linkChoices && linkChoices.length === 0 && <p className="mt-2 text-on-surface-variant">No business matches. The newest 200 businesses are searched by name; paste the business id to find an older one.</p>}
+          {linkChoices && linkChoices.length > 0 && <ul className="mt-2 space-y-2">{linkChoices.map(choice => <li key={choice.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-variant p-3">
+            <span><strong>{choice.businessName}</strong> · {choice.status || "unknown status"}<br /><span className="text-xs text-on-surface-variant">Business id {choice.id}{choice.linked ? " · already linked to a lead" : ""}</span></span>
+            <button type="button" className={buttonClass} disabled={linkBusy || choice.linked} onClick={() => void linkBusiness(choice)}>Link to this lead</button>
+          </li>)}</ul>}
+        </>}
       </div>
       <div className="mt-5 border-t border-outline-variant pt-4 text-sm">
         <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-display text-lg font-semibold text-on-surface">History</h3><button type="button" className={buttonClass} onClick={() => void loadTimeline(selected.id)}>Refresh history</button></div>

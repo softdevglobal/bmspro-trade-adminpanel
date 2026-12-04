@@ -9,9 +9,11 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { agentLinkConfig, type AgentLinkConfig } from "../lib/ai/agent-link/config";
-import { reportMailboxEvent } from "../lib/ai/agent-link/report";
+import { backoffMs, OUTBOX_MAX_ATTEMPTS, runOutbox } from "../lib/ai/agent-link/outbox";
+import { reportMailboxEvent, sendAgentLinkEvent } from "../lib/ai/agent-link/report";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../lib/ai/agent-link/signing";
 import { handleAgentLinkTask, type AgentLinkTask, type ClaimResult, type TaskEffects, type TaskStore } from "../lib/ai/agent-link/tasks";
+import { memoryOutbox, scriptedFetch } from "./helpers/memory-outbox";
 
 const EVENTS_SECRET = "trade-events-secret-for-tests-only-012345";
 const TASKS_SECRET = "trade-tasks-secret-for-tests-only-0123456";
@@ -72,11 +74,78 @@ describe("mailbox reports", () => {
     assert.equal(called, false);
     assert.equal(await reportMailboxEvent({ ...report, businessId: "has/slash" }, { config: enabled, fetcher }), "skipped");
     assert.equal(await reportMailboxEvent(report, { config: { ...enabled, eventsSecret: null }, fetcher }), "skipped");
-    assert.equal(await reportMailboxEvent(report, { config: enabled, fetcher }), "failed");
+    const kept = memoryOutbox();
+    assert.equal(await reportMailboxEvent(report, { config: enabled, fetcher, outbox: kept.outbox }), "queued");
+    assert.equal(kept.entries.size, 1);
     let sent = "";
     const capture = (async (_url: string, init: RequestInit) => { sent = String(init.body); return new Response("{}", { status: 202 }); }) as unknown as typeof fetch;
     await reportMailboxEvent({ ...report, code: "owner@example.test has no access" }, { config: enabled, fetcher: capture });
     assert.deepEqual(JSON.parse(sent).detail, { provider: "other", connectionId: "c1" });
+  });
+});
+
+describe("outbox for mailbox reports", () => {
+  const report = { businessId: "biz_test_1", connectionId: "c1", provider: "google" as const };
+
+  it("keeps a report Command Center could not take, then sends it once due, signed again", async () => {
+    const kept = memoryOutbox();
+    let now = new Date("2026-12-07T00:00:00.000Z");
+    const first = scriptedFetch([503]);
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: first.fetcher, now: () => now, outbox: kept.outbox }), "queued");
+    const stored = [...kept.entries.values()][0]!;
+    assert.equal(stored.attempts, 1);
+    assert.equal(stored.nextAttemptAt, now.getTime() + backoffMs(1));
+    const retry = scriptedFetch([202]);
+    const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: retry.fetcher, now: () => now });
+    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => now }), { claimed: 0, sent: 0, retried: 0, failed: 0, dropped: 0 });
+    now = new Date(now.getTime() + 10 * 60_000);
+    assert.equal((await runOutbox({ store: kept.store, send, now: () => now })).sent, 1);
+    assert.equal(kept.entries.size, 0);
+    const body = String(retry.calls[0]!.init.body);
+    assert.equal(body, String(first.calls[0]!.init.body), "the same body and event id");
+    const headers = new Headers(retry.calls[0]!.init.headers);
+    assert.equal(verifyLinkRequest({ secret: EVENTS_SECRET, rawBody: body, timestamp: headers.get("x-bmspro-link-timestamp"), signature: headers.get("x-bmspro-link-signature"), now }), true);
+  });
+
+  it("drops a refused report, backs off on repeated failures and gives up after the last attempt", async () => {
+    const kept = memoryOutbox();
+    const now = new Date("2026-12-07T00:00:00.000Z");
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([400]).fetcher, outbox: kept.outbox }), "failed");
+    assert.equal(kept.entries.size, 0, "a 4xx is never retried");
+    await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([new Error("offline")]).fetcher, now: () => now, outbox: kept.outbox });
+    let clock = now.getTime();
+    const down = scriptedFetch(Array.from({ length: OUTBOX_MAX_ATTEMPTS }, () => 500));
+    const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: down.fetcher });
+    for (let attempt = 2; attempt <= OUTBOX_MAX_ATTEMPTS; attempt++) {
+      clock += 7 * 60 * 60_000;
+      await runOutbox({ store: kept.store, send, now: () => new Date(clock) });
+      const entry = [...kept.entries.values()][0]!;
+      assert.equal(entry.attempts, attempt);
+      if (attempt < OUTBOX_MAX_ATTEMPTS) assert.equal(entry.nextAttemptAt, clock + backoffMs(attempt));
+    }
+    const failed = [...kept.entries.values()][0]!;
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.lastCode, "HTTP_500");
+    assert.equal((await runOutbox({ store: kept.store, send, now: () => new Date(clock + 24 * 60 * 60_000) })).claimed, 0);
+    assert.equal(backoffMs(20), 6 * 60 * 60_000, "backoff is capped at six hours");
+  });
+
+  it("a newer mailbox state replaces an older one still waiting, so a late retry cannot reopen an incident", async () => {
+    const kept = memoryOutbox();
+    await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([new Error("offline")]).fetcher, outbox: kept.outbox });
+    assert.equal(kept.entries.size, 1);
+    const sent = scriptedFetch([202]);
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.reconnected" }, { config: enabled, fetcher: sent.fetcher, outbox: kept.outbox }), "sent");
+    assert.equal(kept.entries.size, 0);
+    await reportMailboxEvent({ ...report, businessId: "biz_other", type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, outbox: kept.outbox });
+    await reportMailboxEvent({ ...report, type: "mailbox.removed" }, { config: enabled, fetcher: scriptedFetch([202]).fetcher, outbox: kept.outbox });
+    assert.equal(kept.entries.size, 1, "another business's report is kept");
+  });
+
+  it("reports a mailbox removed on purpose", async () => {
+    const sent = scriptedFetch([202]);
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.removed" }, { config: enabled, fetcher: sent.fetcher, outbox: memoryOutbox().outbox }), "sent");
+    assert.equal(JSON.parse(String(sent.calls[0]!.init.body)).type, "mailbox.removed");
   });
 });
 

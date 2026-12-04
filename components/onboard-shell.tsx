@@ -36,6 +36,10 @@ const STEP_COPY: Record<
 export function OnboardShell() {
   const searchParams = useSearchParams();
   const initialPlanId = searchParams.get("planId")?.trim() || undefined;
+  // A Sales sign-up link (?salesRef=<lead id>) links the new business to its Sales lead.
+  const salesRef = /^[a-f0-9]{64}$/.test(searchParams.get("salesRef")?.trim() ?? "")
+    ? searchParams.get("salesRef")!.trim()
+    : undefined;
   const [step, setStep] = useState<OnboardStep>(1);
   const copy = STEP_COPY[step];
   const progressPercent = Math.round((step / 3) * 100);
@@ -156,6 +160,7 @@ export function OnboardShell() {
             submitLabel="Finish & sign in"
             onStepChange={setStep}
             initialPlanId={initialPlanId}
+            salesRef={salesRef}
           />
         </section>
       </main>

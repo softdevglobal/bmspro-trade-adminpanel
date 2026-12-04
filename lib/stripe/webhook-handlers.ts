@@ -4,6 +4,7 @@ import { FieldValue } from "firebase-admin/firestore";
 import type Stripe from "stripe";
 
 import { adminDb } from "@/lib/firebase/admin";
+import { salesEventOnInvoicePaid } from "@/lib/sales/business-events";
 import {
   activateTenantSubscription,
   handleSubscriptionInvoicePaid,
@@ -134,6 +135,8 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
   }
 
   await markInvoiceProcessed(invoice.id, businessId, billingReason);
+  // Tells the Sales pipeline when a linked business pays (first invoice) or renews. Never throws.
+  await salesEventOnInvoicePaid(businessId, billingReason);
 }
 
 async function handleSubscriptionDeleted(

@@ -445,4 +445,16 @@ export async function disconnectEmailConnection(
     connectionId: connection.id,
     actorId: uid,
   });
+
+  // Removed on purpose: the Super Agent closes any open mailbox incident and withdraws what it has not sent,
+  // unless another mailbox of this business still needs reconnecting. Off unless AGENT_LINK_ENABLED.
+  const remaining = await getBusinessEmailConnection(connection.businessId).catch(() => null);
+  if (remaining?.status !== "needs_reconnect") {
+    await reportMailboxEvent({
+      type: "mailbox.removed",
+      businessId: connection.businessId,
+      connectionId: connection.id,
+      provider: connection.provider,
+    });
+  }
 }

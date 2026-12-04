@@ -1,0 +1,64 @@
+import "server-only";
+
+import { FieldValue, Timestamp } from "firebase-admin/firestore";
+
+import { adminDb } from "@/lib/firebase/admin";
+
+import { AGENT_LINK_OUTBOX_COLLECTION, OUTBOX_LEASE_MS, type OutboxEntry, type OutboxKind, type OutboxStore } from "./outbox";
+
+/**
+ * The outbox in the Admin-SDK-only collection ai_agent_link_outbox (see firestore.rules).
+ * Due entries are found with a single-field range query on nextAttemptAt, so no composite index is needed.
+ * A failed entry has nextAttemptAt null and is never picked up again.
+ */
+const KINDS: readonly OutboxKind[] = ["agent-link-event", "sales-event"];
+const collection = () => adminDb.collection(AGENT_LINK_OUTBOX_COLLECTION);
+
+export const firestoreOutboxStore: OutboxStore = {
+  async put(entry) {
+    await collection().doc(entry.id).set({
+      kind: entry.kind, body: entry.body, attempts: entry.attempts, supersedeKey: entry.supersedeKey, status: "waiting",
+      nextAttemptAt: Timestamp.fromDate(entry.nextAttemptAt), lastCode: entry.lastCode,
+      createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    });
+  },
+  async removeSuperseded(supersedeKey) {
+    const snap = await collection().where("supersedeKey", "==", supersedeKey).limit(20).get();
+    if (snap.empty) return;
+    const batch = adminDb.batch();
+    for (const doc of snap.docs) batch.delete(doc.ref);
+    await batch.commit();
+  },
+  async claimDue(now, limit) {
+    const due = await collection().where("nextAttemptAt", "<=", Timestamp.fromDate(now)).orderBy("nextAttemptAt").limit(limit).get();
+    const claimed: OutboxEntry[] = [];
+    for (const doc of due.docs) {
+      const entry = await adminDb.runTransaction(async (tx) => {
+        const snap = await tx.get(doc.ref);
+        const data = snap.data();
+        const next = data?.nextAttemptAt;
+        if (!data || data.status !== "waiting" || !(next instanceof Timestamp) || next.toMillis() > now.getTime()) return null;
+        if (!KINDS.includes(data.kind) || typeof data.body !== "string") return null;
+        // The lease: a parallel run sees a future nextAttemptAt and skips this entry.
+        tx.update(doc.ref, { nextAttemptAt: Timestamp.fromMillis(now.getTime() + OUTBOX_LEASE_MS), updatedAt: FieldValue.serverTimestamp() });
+        return { id: doc.id, kind: data.kind as OutboxKind, body: data.body, attempts: typeof data.attempts === "number" ? data.attempts : 1 };
+      });
+      if (entry) claimed.push(entry);
+    }
+    return claimed;
+  },
+  async reschedule(id, update) {
+    await collection().doc(id).update({
+      attempts: update.attempts, nextAttemptAt: Timestamp.fromDate(update.nextAttemptAt), lastCode: update.lastCode, updatedAt: FieldValue.serverTimestamp(),
+    });
+  },
+  async markFailed(id, update) {
+    await collection().doc(id).update({
+      status: "failed", attempts: update.attempts, nextAttemptAt: null, lastCode: update.lastCode,
+      failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    });
+  },
+  async remove(id) {
+    await collection().doc(id).delete();
+  },
+};
