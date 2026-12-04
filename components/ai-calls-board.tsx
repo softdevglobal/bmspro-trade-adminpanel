@@ -6,6 +6,8 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { formatInPlatformTimeZone, resolvePlatformTimeZone } from "@/lib/platform/timezone";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 type LinkedCallDetail = CallLogDetail & { links?: { href: string; label: string }[] };
 
@@ -61,6 +63,7 @@ const duration = (ms: number) => {
 const offset = (ms: number) => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
 
 export function AiCallsBoard({ initialCallId }: { initialCallId?: string } = {}) {
+  const agentLabel = useAgentName();
   const profile = useBusinessProfile();
   const timeZone = resolvePlatformTimeZone(profile?.timezone);
   const [calls, setCalls] = useState<CallLogSummary[]>([]);
@@ -124,10 +127,8 @@ export function AiCallsBoard({ initialCallId }: { initialCallId?: string } = {})
     <div className="flex flex-col gap-6">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h3 className="font-display text-lg font-semibold text-on-surface">Sophie call history</h3>
-          <p className="mt-1 max-w-2xl font-body text-[13px] text-on-surface-variant">
-            Calls answered by Sophie, newest first. Open a call to read the conversation. Logs are deleted automatically after the retention period.
-          </p>
+          <h3 className="font-display text-lg font-semibold text-on-surface">{`${agentLabel} call history`}</h3>
+          <p className="mt-1 max-w-2xl font-body text-[13px] text-on-surface-variant">{`Calls answered by ${agentLabel}, newest first. Open a call to read the conversation. Logs are deleted automatically after the retention period.`}</p>
         </div>
         <button type="button" disabled={busy} onClick={() => { setLoading(true); void fetchCalls().then(apply); }} className={SECONDARY_BUTTON}>
           <span className="material-symbols-outlined text-[16px]">refresh</span>Refresh
@@ -190,7 +191,7 @@ export function AiCallsBoard({ initialCallId }: { initialCallId?: string } = {})
                               {detail.tools.map((tool, index) => (
                                 <span key={index} className="rounded-full border border-outline-variant px-2 py-0.5 font-body text-[11px] text-on-surface-variant"
                                   title={`${tool.status} · ${tool.durationMs} ms`}>
-                                  {TOOL_LABEL[tool.name] ?? tool.name}{tool.name === "search_business_knowledge" && tool.status === "NO_MATCH" ? " (no answer)" : ""}
+                                  {withAgentName(TOOL_LABEL[tool.name] ?? tool.name, agentLabel)}{tool.name === "search_business_knowledge" && tool.status === "NO_MATCH" ? " (no answer)" : ""}
                                 </span>
                               ))}
                             </div>
@@ -202,7 +203,7 @@ export function AiCallsBoard({ initialCallId }: { initialCallId?: string } = {})
                               {detail.transcript.map((turn, index) => (
                                 <li key={index} className={`flex ${turn.speaker === "caller" ? "justify-end" : "justify-start"}`}>
                                   <div className={`max-w-[80%] rounded-2xl px-3 py-2 font-body text-[13px] ${turn.speaker === "caller" ? "bg-primary text-on-primary" : "bg-surface-container-high text-on-surface"}`}>
-                                    <p className="mb-0.5 text-[10px] font-semibold opacity-75">{turn.speaker === "caller" ? "Caller" : "Sophie"} · {offset(turn.atMs)}</p>
+                                    <p className="mb-0.5 text-[10px] font-semibold opacity-75">{turn.speaker === "caller" ? "Caller" : `${agentLabel}`} · {offset(turn.atMs)}</p>
                                     <p className="whitespace-pre-wrap">{turn.text}</p>
                                   </div>
                                 </li>

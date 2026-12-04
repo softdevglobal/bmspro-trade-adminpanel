@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import type { EmailAction } from "@/lib/ai/email/types";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 /**
  * Step 7b (docs/sophie-email-learning-and-auto-reply.md §5.7, §6.3): the owner's own words read back
@@ -55,6 +56,7 @@ export function EmailOwnWords({ disabled, confirmLabel = "Yes, that's right", on
   confirmLabel?: string;
   onConfirm: (actions: EmailAction[]) => void;
 }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -110,7 +112,7 @@ export function EmailOwnWords({ disabled, confirmLabel = "Yes, that's right", on
           ) : null}
           {read.facts.length > 0 ? (
             <div className="space-y-1">
-              <p className="text-[12px] text-on-surface-variant">That sounds like something about your business. Save it as a draft in Sophie&apos;s knowledge, and you publish it on the AI knowledge page when it&apos;s right:</p>
+              <p className="text-[12px] text-on-surface-variant">{`That sounds like something about your business. Save it as a draft in ${agentLabel}'s knowledge, and you publish it on the AI knowledge page when it's right:`}</p>
               {read.facts.map((fact) => (
                 <div key={fact} className="flex flex-wrap items-center gap-2">
                   <span className="text-[13px] text-on-surface">“{fact}”</span>
@@ -179,6 +181,7 @@ const NEW = "__new__";
  * make a new one, and what to do. One decision is saved for each email in the group.
  */
 export function EmailGroupAnswer({ label, triageIds, onDone }: { label: string; triageIds: string[]; onDone: (note: string) => void }) {
+  const agentLabel = useAgentName();
   const { user, data } = useKinds();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState("");
@@ -201,8 +204,8 @@ export function EmailGroupAnswer({ label, triageIds, onDone }: { label: string; 
       onDone([
         `Saved for ${result.decided} email${result.decided === 1 ? "" : "s"}.`,
         result.skipped > 0 ? `${result.skipped} had already been answered.` : "",
-        result.running > 0 ? "Sophie is doing it now." : "",
-        result.ruleOffer ? "Sophie has a question for you about emails like these, above." : "",
+        result.running > 0 ? `${agentLabel} is doing it now.` : "",
+        result.ruleOffer ? `${agentLabel} has a question for you about emails like these, above.` : "",
       ].filter(Boolean).join(" "));
       setOpen(false);
     } catch (cause) {
@@ -216,7 +219,7 @@ export function EmailGroupAnswer({ label, triageIds, onDone }: { label: string; 
     return (
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[13px] text-on-surface-variant">{label}</span>
-        <button type="button" className={OUTLINE} onClick={() => setOpen(true)}>Tell Sophie</button>
+        <button type="button" className={OUTLINE} onClick={() => setOpen(true)}>{`Tell ${agentLabel}`}</button>
       </div>
     );
   }
@@ -264,6 +267,7 @@ export function EmailGroupAnswer({ label, triageIds, onDone }: { label: string; 
 
 /** Settings → Sophie: the owner's own email types (§16). */
 export function EmailKindList() {
+  const agentLabel = useAgentName();
   const { user, data, reload } = useKinds();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
@@ -297,7 +301,7 @@ export function EmailKindList() {
   return (
     <details className="rounded-xl border border-outline-variant px-3 py-3">
       <summary className="cursor-pointer text-sm font-semibold text-on-surface">Your own email types ({data.custom.length})</summary>
-      <p className="mt-1 text-xs text-on-surface-variant">Sophie sorts new email into these too, and suggests what you chose. She learns the rest from your answers.</p>
+      <p className="mt-1 text-xs text-on-surface-variant">{`${agentLabel} sorts new email into these too, and suggests what you chose. She learns the rest from your answers.`}</p>
       {data.custom.length > 0 ? (
         <ul className="mt-2 divide-y divide-outline-variant/50">
           {data.custom.map((item) => (
@@ -323,7 +327,7 @@ export function EmailKindList() {
             <input required value={description} maxLength={160} disabled={busy} className={INPUT} placeholder="letters from the council about permits" onChange={(event) => setDescription(event.target.value)} />
           </label>
         </div>
-        <p className="text-[12px] text-on-surface-variant">What should Sophie suggest?</p>
+        <p className="text-[12px] text-on-surface-variant">{`What should ${agentLabel} suggest?`}</p>
         <ActionPicker options={data.actions} value={actions} onChange={setActions} disabled={busy} />
         <button type="submit" className={PRIMARY} disabled={busy || actions.length === 0}>Add type</button>
       </form>

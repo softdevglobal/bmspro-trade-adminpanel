@@ -88,7 +88,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) return json({ error: auth.error }, auth.status);
-  if (process.env.AI_SOPHIE_CALLBACK_ENABLED !== "true") return json({ error: "Sophie calls are disabled." }, 503);
+  if (process.env.AI_SOPHIE_CALLBACK_ENABLED !== "true") return json({ error: "AI calls are disabled." }, 503);
   const input = z.object({ invoiceId: invoiceKey, did: z.string().regex(/^\d{6,15}$/), requestId: z.string().uuid() })
     .safeParse(await request.json().catch(() => null));
   if (!input.success) return json({ error: "Choose an invoice and a business number." }, 400);
@@ -104,10 +104,10 @@ export async function POST(request: Request) {
       lookupVoiceDidRoute(did),
     ]);
     if (!invoice || !profile?.enabledModules.invoices) return json({ error: "Invoice unavailable." }, 404);
-    if (!profile.sophieInvoiceCallsEnabled) return json({ error: "Enable Sophie invoice calls in Business settings first." }, 403);
+    if (!profile.sophieInvoiceCallsEnabled) return json({ error: "Enable AI invoice calls in Business settings first." }, 403);
     if (!resolveInvoicePaymentDue(invoice, profile.timezone).isOverdue) return json({ error: "This invoice is no longer overdue." }, 409);
     if (route.state !== "active" || route.binding.businessId !== businessId || !route.callback) {
-      return json({ error: "Choose a business number that has Sophie callbacks enabled." }, 403);
+      return json({ error: "Choose a business number that has AI callbacks enabled." }, 403);
     }
     const number = normalizeInvoiceCallbackNumber(invoice.customer.phone);
     const customerName = invoice.customer.fullName.trim().slice(0, 120);
@@ -115,7 +115,7 @@ export async function POST(request: Request) {
     if (!number || !key || !customerName || number === did) {
       return json({ error: "The invoice needs a customer name and a supported phone number." }, 422);
     }
-    if (await isCustomerCallOptedOut(businessId, number)) return json({ error: "This customer has opted out of Sophie calls." }, 409);
+    if (await isCustomerCallOptedOut(businessId, number)) return json({ error: "This customer has opted out of AI calls." }, 409);
     const id = createHash("sha256").update(JSON.stringify([businessId, invoiceId, requestId])).digest("hex");
     const ref = adminDb.collection(attempts).doc(id);
     const lease = callbackState(businessId, key);

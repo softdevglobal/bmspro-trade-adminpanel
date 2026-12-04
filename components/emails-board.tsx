@@ -15,6 +15,8 @@ import {
 } from "@/lib/email-integration/client";
 import type { EmailSendHistoryItem } from "@/lib/email-integration/types";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type EmailFilter = "all" | "attention" | "in_progress" | "accepted";
 type EmailTab = "mailbox" | "log" | "sophie" | "complaints";
@@ -44,6 +46,7 @@ const EMPTY_MESSAGES: Record<EmailFilter, string> = {
 
 /** Every quote, invoice and test email sent from the business's mailbox. */
 export function EmailsBoard() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const visible = usePageVisible();
   const { loading: settingsLoading, enabled } = useEmailSending();
@@ -198,7 +201,7 @@ export function EmailsBoard() {
             }`}
           >
             <span className="material-symbols-outlined text-[18px]">{option.icon}</span>
-            {option.label}
+            {withAgentName(option.label, agentLabel)}
           </button>
         ))}
       </div>
@@ -228,7 +231,7 @@ export function EmailsBoard() {
                 : "border-outline-variant/60 bg-white text-on-surface hover:bg-surface-container-low"
             }`}
           >
-            {option.label}
+            {withAgentName(option.label, agentLabel)}
           </button>
         ))}
       </div>

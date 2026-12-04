@@ -5,11 +5,13 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { readJsonResponse } from "@/lib/api/read-json-response";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import type { DidBusinessOption, DidMappingInput, DidMappingRow } from "@/lib/ai/data/did-mapping-types";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const emptyForm: DidMappingInput = { did: "", businessId: "", isActive: true, version: 0 };
 const inputClass = "w-full rounded-xl border border-outline-variant bg-surface-container-lowest px-3 py-2.5 text-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60";
 
 export function DidMappingsBoard() {
+  const agentLabel = useAgentName();
   const { user, role } = useAuth();
   const [mappings, setMappings] = useState<DidMappingRow[]>([]);
   const [businesses, setBusinesses] = useState<DidBusinessOption[]>([]);
@@ -128,7 +130,7 @@ export function DidMappingsBoard() {
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-semibold text-on-surface">DID mappings</h1>
-          <p className="mt-1 max-w-2xl text-sm text-on-surface-variant">Connect each reception phone number to the Trade business Sophie should answer for.</p>
+          <p className="mt-1 max-w-2xl text-sm text-on-surface-variant">{`Connect each reception phone number to the Trade business ${agentLabel} should answer for.`}</p>
         </div>
         <button type="button" disabled={saving || loading} onClick={() => { setForm(emptyForm); setEditing(null); setShowForm(true); setError(""); setMessage(""); }}
           className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary disabled:opacity-50">
@@ -167,10 +169,10 @@ export function DidMappingsBoard() {
         </div>
         <label className="flex items-start gap-3 text-sm text-on-surface">
           <input type="checkbox" checked={form.isActive} disabled={saving} onChange={event => setForm(current => ({ ...current, isActive: event.target.checked }))} className="mt-0.5 accent-primary" />
-          <span><span className="font-medium">Enable this number</span><span className="mt-0.5 block text-xs text-on-surface-variant">Disabled numbers cannot use Sophie’s Trade tools.</span></span>
+          <span><span className="font-medium">Enable this number</span><span className="mt-0.5 block text-xs text-on-surface-variant">{`Disabled numbers cannot use ${agentLabel}’s Trade tools.`}</span></span>
         </label>
         <fieldset disabled={saving} className="space-y-3 rounded-xl border border-outline-variant p-3">
-          <legend className="px-1 text-sm font-medium">Sophie outbound callbacks</legend>
+          <legend className="px-1 text-sm font-medium">{`${agentLabel} outbound callbacks`}</legend>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" checked={Boolean(form.callback)}
               onChange={event => setForm(current => ({ ...current, callback: event.target.checked
@@ -234,7 +236,7 @@ export function DidMappingsBoard() {
       <DeleteConfirmModal
         open={deleteTarget !== null}
         title="Delete DID mapping?"
-        description={deleteTarget ? `Remove ${deleteTarget.did} from ${deleteTarget.businessName}? Sophie will no longer route calls for this number. Existing call history will be kept.` : ""}
+        description={deleteTarget ? `Remove ${deleteTarget.did} from ${deleteTarget.businessName}? ${agentLabel} will no longer route calls for this number. Existing call history will be kept.` : ""}
         confirmLabel="Delete mapping"
         cancelLabel="Keep mapping"
         isLoading={saving}

@@ -42,7 +42,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do with this email." }, 400);
     if ("editedReply" in body.data && body.data.editedReply && voiceApprovalBlocked(request)) return json({ error: VOICE_APPROVALS_OFF }, 403);

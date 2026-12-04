@@ -4,6 +4,7 @@ import type { Firestore } from "firebase-admin/firestore";
 
 import { COMPLAINT_CASES_COLLECTION, mapCase, moveCase } from "./cases";
 import { scanStaffQuestions, type ScanDeps, type ScanResult } from "./staff-questions";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 /**
  * The deadlines for complaints (docs/sophie-email-learning-and-auto-reply.md §10.7, §10.9 step 9):
@@ -33,7 +34,7 @@ export async function scanComplaintDeadlines(db: Firestore, deps: DeadlineDeps, 
     escalated++;
     await deps.pushOwner(item.businessId, {
       title: "A complaint is overdue",
-      body: `${item.customerName ?? "A customer"}'s complaint passed its reply-by time. Open Emails → Sophie.`,
+      body: `${item.customerName ?? "A customer"}'s complaint passed its reply-by time. Open Emails → ${await agentNameFor(db, item.businessId)}.`,
       data: { type: "complaint_overdue", link: "/dashboard/emails?tab=sophie", caseId: item.id },
     }).catch((error) => console.error("[complaints] overdue push failed", (error as Error)?.name));
   }

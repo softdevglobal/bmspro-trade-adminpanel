@@ -29,7 +29,7 @@ export async function GET(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const [custom, kinds] = await Promise.all([listCustomKinds(adminDb, auth.businessId), pickableKinds(adminDb, auth.businessId)]);
     return json({
       custom: custom.map((kind) => ({ ...kind, actions: kind.actions.map((action) => ({ action, label: actionLabel(action) })) })),
@@ -46,9 +46,9 @@ export async function POST(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
-    if (!body.success) return json({ error: "Give the type a name, a short description and what Sophie should do." }, 400);
+    if (!body.success) return json({ error: "Give the type a name, a short description and what your assistant should do." }, 400);
     const result = await addCustomKind(adminDb, auth.businessId, body.data, auth.uid);
     if (!result.ok) return json({ error: result.error }, result.status);
     return json({ ok: true, created: result.created, kind: result.kind }, result.created ? 201 : 200);

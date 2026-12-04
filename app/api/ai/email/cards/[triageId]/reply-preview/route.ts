@@ -29,7 +29,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose a reply." }, 400);
     const { triageId } = await params;
@@ -51,7 +51,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
     if (!rendered.ok) {
       return json({ error: rendered.missing.includes("groundedBody")
         ? "I have no checked answer from your knowledge for this email. Reply yourself."
-        : "Add your business name under Settings so Sophie can sign her replies." }, 409);
+        : "Add your business name under Settings so your replies can be signed." }, 409);
     }
     return json({ subject: rendered.subject, body: rendered.body });
   } catch {

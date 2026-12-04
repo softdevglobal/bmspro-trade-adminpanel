@@ -706,3 +706,36 @@ test("an edited reply still goes through the reply checks: a link or private dat
   await s.run().catch(() => undefined);
   assert.equal(s.sent.length, 0, "the gate refuses it");
 });
+
+test("a renamed agent signs replies and introduces itself by the new name", () => {
+  const reply = renderReply("enquiry_received", { ...FACTS, agentName: "Maya" }, DEFAULT_STYLE);
+  assert.ok(reply.ok && reply.body.includes("Maya\nNorthside Workshop") && !reply.body.includes("Sophie"));
+  // Safety wording saved before the rename follows the new name.
+  const safety = renderReply("safety_holding", { ...FACTS, agentName: "Maya", safetyBody: "This is Sophie, the AI assistant at Northside Workshop. Call 000." }, DEFAULT_STYLE);
+  assert.ok(safety.ok && safety.body.startsWith("This is Maya,") && !safety.body.includes("Sophie"));
+});
+
+test("a written reply reads each earlier email's own words from the mailbox, not just the preview", async () => {
+  const long = `${"I have a few things to explain first. ".repeat(12)}Can you also check the gate buzzer?`;
+  const run = async (messageTexts: ActionDeps["messageTexts"]) => {
+    const s = setup();
+    s.table("email_messages").get("conn-a_m1")!.snippet = long.slice(0, 200);
+    let conversation: { from: string; text: string }[] = [];
+    s.deps.messageTexts = messageTexts;
+    s.deps.compose = {
+      search: async () => [],
+      runJob: async (job) => {
+        conversation = (job as unknown as { data: { conversation: typeof conversation } }).data.conversation;
+        return { ok: false } as never;
+      },
+    };
+    await s.run();
+    assert.equal(s.sent.length, 1);
+    return { conversation, drafts: Object.keys((s.table("ai_email_triage").get(ID)!.composedReplies ?? {}) as object) };
+  };
+  const full = await run(async () => [`${long}\n\nOn Mon, 1 Dec 2026 at 9:00 AM, Maya <m@business.example> wrote:\n> Old words`]);
+  assert.ok(full.conversation[0].text.endsWith("Can you also check the gate buzzer?"), "past the preview, without the quoted email");
+  const unread = await run(async () => { throw new Error("mailbox down"); });
+  assert.equal(unread.conversation[0].text, long.slice(0, 200).trim(), "falls back to the preview");
+  assert.deepEqual(unread.drafts, full.drafts, "the saved draft's key doesn't depend on the live read");
+});

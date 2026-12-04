@@ -235,7 +235,7 @@ test("with nothing in place, every item is open and Sophie's own switches wait",
   assert.deepEqual(items.map((item) => item.id), ["service_area", "trading_identity", "contact_number", "opening_hours", "services_solar", "inspection_fees", "photo_pricing", "supplied_fittings", "urgent_contact", "holiday_rules"]);
   assert.ok(items.every((item) => !item.done));
   assert.equal(pilotReady(items), false);
-  assert.match(missingSentence(items), /^Before Sophie acts on her own, set up: where you work; /);
+  assert.match(missingSentence(items), /^Before your assistant acts alone, set up: where you work; /);
   assert.ok(missingSentence(items).includes("what a site inspection costs"));
 });
 

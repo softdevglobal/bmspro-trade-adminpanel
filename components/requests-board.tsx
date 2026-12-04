@@ -94,6 +94,8 @@ import {
   useRef,
   useState,
 } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const RequestsTimezoneContext = createContext<string | null>(null);
 
@@ -106,8 +108,9 @@ function CreatedSourcePill({
 }: {
   source: InspectionRequestDetail["createdSource"];
 }) {
+  const agentLabel = useAgentName();
   if (!source) return null;
-  const label = CREATED_SOURCE_LABELS[source];
+  const label = withAgentName(CREATED_SOURCE_LABELS[source], agentLabel);
   const icon =
     source === "booking_engine"
       ? "language"
@@ -1504,6 +1507,7 @@ function DetailDrawerContent({
   onUpdated: (next: InspectionRequestDetail) => void;
   onDelete: () => void;
 }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const router = useRouter();
   const { canUseModule, modulesReady } = useBusinessModuleSettings();
@@ -1844,7 +1848,7 @@ function DetailDrawerContent({
             {request.assignedTo ? <AssignmentSummary request={request} /> : null}
             {request.status === "pending" && request.aiAssignment ? (
               <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
-                <p className="font-semibold">{request.aiAssignment.assignedBy === "sophie" ? "Sophie’s staff assignment" : "Automatic staff assignment"} · awaiting review</p>
+                <p className="font-semibold">{request.aiAssignment.assignedBy === "sophie" ? `${agentLabel}’s staff assignment` : "Automatic staff assignment"} · awaiting review</p>
                 <p className="mt-1">{request.aiAssignment.reason}</p>
                 {request.aiAssignment.proposedSlot ? <p className="mt-1">Proposed work: {request.aiAssignment.proposedSlot.date}, {request.aiAssignment.proposedSlot.startTime}–{request.aiAssignment.proposedSlot.endTime}. Confirm the schedule before promising this visit.</p> : null}
               </div>
@@ -3039,6 +3043,7 @@ function SlotsOverview({
   onRequestUpdated?: (request: InspectionRequestDetail) => void;
   inlineVisitTime?: InlineVisitTimeControl;
 }) {
+  const agentLabel = useAgentName();
   const timeZone = useRequestsTimeZone();
   const { canUseModule } = useBusinessModuleSettings();
   const jobsModuleEnabled = canUseModule("jobs");
@@ -3061,7 +3066,7 @@ function SlotsOverview({
           {request.preferredSlots.length > 0 ? (
             <ScheduleSubsection
               category="inspection"
-              label={request.createdSource === "sophie_email" ? "Visit times Sophie offered" : "Customer preferred visit times"}
+              label={request.createdSource === "sophie_email" ? `Visit times ${agentLabel} offered` : "Customer preferred visit times"}
               hint={request.createdSource !== "sophie_email"
                 ? "Chosen when they first booked the inspection."
                 : request.customerChosenSlot

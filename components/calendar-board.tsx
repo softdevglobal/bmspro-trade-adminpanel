@@ -83,6 +83,8 @@ import { motion } from "framer-motion";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const VIEW_TABS = ["Today", "Week", "Month"] as const;
 
@@ -344,6 +346,7 @@ function CalendarDayTimeSlots({
   onOpenLink?: () => void;
   onEditPersonalEvent?: (event: PersonalCalendarEvent) => void;
 }) {
+  const agentLabel = useAgentName();
   const calendarSessions = useMemo(
     () => buildCalendarSessions(workingHours),
     [workingHours],
@@ -419,12 +422,12 @@ function CalendarDayTimeSlots({
       ) : null}
       {events.some(event => event.sophieEvent) ? (
         <section className="rounded-xl border border-sky-200 bg-sky-50 p-4">
-          <h4 className="font-semibold text-sky-900">Sophie calendar</h4>
+          <h4 className="font-semibold text-sky-900">{`${agentLabel} calendar`}</h4>
           <p className="mt-1 text-xs text-sky-800">Times shown in the business timezone. Calls depend on calling hours and availability.</p>
           <div className="mt-3 space-y-2">
             {events.flatMap(event => event.sophieEvent ? [event.sophieEvent] : []).sort((a,b)=>a.at-b.at).map(item => (
               <Link key={item.id} href={item.href} onClick={onOpenLink} className="block rounded-lg border border-sky-200 bg-white p-3 text-sm hover:border-sky-500">
-                <p className="font-semibold">{item.time} · {item.title}</p>
+                <p className="font-semibold">{item.time} · {withAgentName(item.title, agentLabel)}</p>
                 <p>{[item.recipient,item.reference].filter(Boolean).join(" · ")}</p>
                 <p className="text-xs text-sky-800">{item.statusLabel} · {item.timing === "queued" ? "Queued at" : item.timing === "attempted" ? "Attempted at" : "Scheduled for"} {item.time}</p>
                 {item.reason ? <p className="mt-1 text-xs">{item.reason}</p> : null}
@@ -792,6 +795,7 @@ function CalendarDayEventCards({
   canManageEvents?: boolean;
   onEditPersonalEvent?: (event: PersonalCalendarEvent) => void;
 }) {
+  const agentLabel = useAgentName();
   const rows: CalendarHourSlotPlacement[] =
     placements ??
     events?.map((event) => ({ event, continued: false })) ??
@@ -892,7 +896,7 @@ function CalendarDayEventCards({
             ? requestConfirmed
               ? "Confirmed inspection"
               : "Inspection request"
-            : CALENDAR_SOURCE_LABELS[event.source];
+            : withAgentName(CALENDAR_SOURCE_LABELS[event.source], agentLabel);
         const sourceTone =
           event.source === "jobs"
             ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
@@ -1112,6 +1116,7 @@ function eventTimeLabel(
 }
 
 export function CalendarBoard() {
+  const agentLabel = useAgentName();
   const router = useRouter();
   const { user, role } = useAuth();
   const profile = useBusinessProfile();
@@ -1500,9 +1505,9 @@ export function CalendarBoard() {
     <div className="flex flex-col gap-4 sm:gap-6">
       {showSophie && role === "business_owner" ? (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-900" aria-live="polite">
-          <span>{sophie.loading ? "Loading Sophie activities…" : sophie.error || `Sophie calendar · ${visibleSophie.length} activities in this range`}</span>
+          <span>{sophie.loading ? `Loading ${agentLabel} activities…` : sophie.error || `${agentLabel} calendar · ${visibleSophie.length} activities in this range`}</span>
           {sophie.partial ? <span>Some activities are hidden. Use Week or Today to narrow the range.</span> : null}
-          <button type="button" onClick={sophie.reload} disabled={sophie.loading} className="ml-auto rounded border border-sky-300 px-3 py-1 disabled:opacity-50">Refresh Sophie</button>
+          <button type="button" onClick={sophie.reload} disabled={sophie.loading} className="ml-auto rounded border border-sky-300 px-3 py-1 disabled:opacity-50">{`Refresh ${agentLabel}`}</button>
         </div>
       ) : null}
       {requestsError ? (
@@ -1659,7 +1664,7 @@ export function CalendarBoard() {
             {entry.label}
           </span>
         ))}
-        {showSophie && role === "business_owner" ? <span className="inline-flex items-center gap-1.5 text-xs font-semibold"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />Sophie activity</span> : null}
+        {showSophie && role === "business_owner" ? <span className="inline-flex items-center gap-1.5 text-xs font-semibold"><span className="h-2.5 w-2.5 rounded-full bg-sky-500" />{`${agentLabel} activity`}</span> : null}
       </section>
 
       {invoicesModuleEnabled && showPaymentsDue && invoiceDues.length > 0 ? (
@@ -2241,9 +2246,8 @@ export function CalendarBoard() {
             {role === "business_owner" ? (
               <section className="space-y-3 rounded-xl border border-sky-200 p-4">
                 <label className="flex items-center gap-2 font-semibold">
-                  <input type="checkbox" checked={showSophie} onChange={event=>setShowSophie(event.target.checked)} /> Sophie calendar
-                </label>
-                <p className="text-xs text-outline">Show Sophie calls and follow-ups alongside your visits.</p>
+                  <input type="checkbox" checked={showSophie} onChange={event=>setShowSophie(event.target.checked)} />{` ${agentLabel} calendar`}</label>
+                <p className="text-xs text-outline">{`Show ${agentLabel} calls and follow-ups alongside your visits.`}</p>
                 {(Object.entries(SOPHIE_CALENDAR_TYPES) as [SophieCalendarKind, {label:string;icon:string}][]).map(([kind,meta])=>(
                   <label key={kind} className="flex items-center gap-2 text-sm">
                     <input type="checkbox" disabled={!showSophie} checked={sophieKinds.has(kind)} onChange={()=>setSophieKinds(current=>{const next=new Set(current);if(next.has(kind))next.delete(kind);else next.add(kind);return next;})} />

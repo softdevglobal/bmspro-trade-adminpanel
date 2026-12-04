@@ -11,6 +11,7 @@ import { cardPageVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-
 import { needsDetails, type ConfirmedDetails } from "@/lib/ai/email/details";
 import { emailKindLabel } from "@/lib/ai/email/labels";
 import type { EmailAction, EmailKind } from "@/lib/ai/email/types";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 export type CardChoiceBody =
   | { choice: "confirm"; actions: EmailAction[]; details?: ConfirmedDetails; editedReply?: { template: string; body: string } }
@@ -73,6 +74,7 @@ export function EmailDecisionCard({
   /** The exact reply Sophie would send, for the owner to read first (step 8). */
   onPreviewReply?: (template: string, details?: { fullName: string; address: { suburb: string } }) => Promise<{ subject: string; body: string }>;
 }) {
+  const agentLabel = useAgentName();
   const [ticked, setTicked] = useState<EmailAction[]>(card.suggestions.map((item) => item.action));
   const [mode, setMode] = useState<"main" | "kind" | "other" | "details">(card.manual ? "kind" : "main");
   const [kind, setKind] = useState("");
@@ -293,7 +295,7 @@ export function EmailDecisionCard({
                           {edited && edited.template === previewTemplate ? (
                             <>
                               <span className="text-[12px] font-semibold text-teal-800">Your wording will be sent.</span>
-                              <button type="button" className="text-[12px] font-semibold text-on-surface-variant" disabled={busy} onClick={() => setEdited(null)}>Use Sophie&apos;s instead</button>
+                              <button type="button" className="text-[12px] font-semibold text-on-surface-variant" disabled={busy} onClick={() => setEdited(null)}>{`Use ${agentLabel}'s instead`}</button>
                             </>
                           ) : null}
                         </div>
@@ -408,7 +410,7 @@ export function EmailDecisionCard({
                 ) : null}
               </div>
               <p className="text-[11px] text-on-surface-variant">{sophieBooks
-                ? "You let Sophie confirm bookings: she books the first of these times that a qualified technician is free for, and the customer and technician get the booking confirmation. If nobody is free, it stays pending for you."
+                ? `You let ${agentLabel} confirm bookings: she books the first of these times that a qualified technician is free for, and the customer and technician get the booking confirmation. If nobody is free, it stays pending for you.`
                 : <>It&apos;s added as a pending request: you still confirm the time. The customer gets the usual “request received” email.</>}</p>
             </>
           ) : null}
@@ -455,9 +457,9 @@ export function EmailDecisionCard({
 
       <p className="border-t border-outline-variant/50 pt-2 text-[11px] text-on-surface-variant">
         {card.shadow
-          ? "Practice mode: Sophie doesn't act on email yet. Your answer teaches her."
+          ? `Practice mode: ${agentLabel} doesn't act on email yet. Your answer teaches her.`
           : "If nobody answers: it stays here and is in tonight's summary. Nothing is sent."}
-        {card.neverReply ? " Sophie never replies to this sender automatically." : ""}
+        {card.neverReply ? ` ${agentLabel} never replies to this sender automatically.` : ""}
       </p>
     </article>
   );

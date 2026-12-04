@@ -12,6 +12,8 @@ import { matchByName } from "@/lib/ai/owner-call/owner-team";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AiSearchActivity } from "./ai-search-activity";
 import { VoiceDraftCard } from "./voice-draft-card";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const INPUT_CLASS =
   "w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2.5 font-body text-[14px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary";
@@ -102,6 +104,7 @@ const EMPTY_EDITOR: Editor = { id: null, version: 0, kind: "faq", title: "", bod
 function PurposePicker({ id, value, onChange, disabled, label = "What is this file?" }: {
   id: string; value: PurposeValue; onChange: (value: PurposeValue) => void; disabled?: boolean; label?: string;
 }) {
+  const agentLabel = useAgentName();
   const noteRequired = value.purpose === "other";
   const preview = describePurpose(value.purpose, value.note);
   return (
@@ -118,22 +121,21 @@ function PurposePicker({ id, value, onChange, disabled, label = "What is this fi
               <input type="radio" name={`${id}-purpose`} value={purpose} checked={checked} className="mt-0.5 accent-primary"
                 onChange={() => onChange({ ...value, purpose })} />
               <span className="min-w-0">
-                <span className="block font-body text-[13px] font-semibold text-on-surface">{PURPOSE_LABEL[purpose].title}</span>
-                <span className="block font-body text-[11px] text-on-surface-variant">{PURPOSE_LABEL[purpose].hint}</span>
+                <span className="block font-body text-[13px] font-semibold text-on-surface">{withAgentName(PURPOSE_LABEL[purpose].title, agentLabel)}</span>
+                <span className="block font-body text-[11px] text-on-surface-variant">{withAgentName(PURPOSE_LABEL[purpose].hint, agentLabel)}</span>
               </span>
             </label>
           );
         })}
       </div>
       <label htmlFor={`${id}-note`} className="mb-1 mt-3 block font-body text-[13px] font-semibold text-on-surface">
-        {noteRequired ? "Describe this file" : "Note for Sophie"}{" "}
+        {noteRequired ? "Describe this file" : `Note for ${agentLabel}`}{" "}
         <span className={`font-normal ${noteRequired ? "text-error" : "text-on-surface-variant"}`}>{noteRequired ? "*" : "(optional)"}</span>
       </label>
       <input id={`${id}-note`} value={value.note} onChange={event => onChange({ ...value, note: event.target.value })} maxLength={PURPOSE_NOTE_MAX}
         placeholder={noteRequired ? "e.g. Our spare parts we keep in the van" : "e.g. Prices include GST. Stock changes daily."} className={INPUT_CLASS} />
       {preview && (
-        <p className="mt-1 font-body text-[11px] text-on-surface-variant">
-          Sophie reads this at the top of every passage: <span className="italic text-on-surface">&ldquo;{preview}&rdquo;</span>
+        <p className="mt-1 font-body text-[11px] text-on-surface-variant">{`${agentLabel} reads this at the top of every passage: `}<span className="italic text-on-surface">&ldquo;{preview}&rdquo;</span>
         </p>
       )}
     </fieldset>
@@ -190,6 +192,7 @@ function indexState(source: KnowledgeSource, now: number): IndexState {
 }
 
 export function AiKnowledgeBoard() {
+  const agentLabel = useAgentName();
   const [sources, setSources] = useState<ListedSource[]>([]);
   // Time of the last list refresh. Kept in state so render stays pure.
   const [now, setNow] = useState(0);
@@ -298,7 +301,7 @@ export function AiKnowledgeBoard() {
 
   function startNew(topic?: (typeof TOPIC_SUGGESTIONS)[number]) {
     setEditor({ ...EMPTY_EDITOR, kind: topic?.kind ?? "faq", title: topic?.title ?? "" });
-    setHint(topic?.hint ?? null);
+    setHint(topic ? withAgentName(topic.hint, agentLabel) : null);
     editorRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
 
@@ -352,7 +355,7 @@ export function AiKnowledgeBoard() {
           method: "PATCH", body: JSON.stringify({ version: Number(result.version), status: "published" }),
         });
       } else if (!publish && result.status === "published") {
-        message = "Saved. It's still published, so Sophie will use the new wording.";
+        message = `Saved. It's still published, so ${agentLabel} will use the new wording.`;
       }
     } else {
       const created = await authFetch("/api/ai/knowledge", { method: "POST", body: JSON.stringify({ kind: editor.kind, ...payload }) });
@@ -366,7 +369,7 @@ export function AiKnowledgeBoard() {
     setEditor(EMPTY_EDITOR);
     setHint(null);
     return message;
-  }, publish ? "Saved and published. Sophie can use it on new calls once it shows Ready." : "Saved as a draft. Sophie won't use it until you publish it.");
+  }, publish ? `Saved and published. ${agentLabel} can use it on new calls once it shows Ready.` : `Saved as a draft. ${agentLabel} won't use it until you publish it.`);
 
   /** File import: get a signed link, upload straight to Storage, then ask the server to read it. */
   async function importFromFile(file: File, title: string, described: PurposeValue) {
@@ -401,7 +404,7 @@ export function AiKnowledgeBoard() {
           }),
         });
       const flags = (result.flags as string[]) ?? [];
-      const parts = ["Imported as a draft. Read the text below, fix anything wrong, then publish. Sophie only uses published entries."];
+      const parts = [`Imported as a draft. Read the text below, fix anything wrong, then publish. ${agentLabel} only uses published entries.`];
       if (flags.length) parts.push(`Held for review: it ${flags.map(flag => FLAG_LABEL[flag] ?? flag).join(" and ")}.`);
       if (result.truncated === true) parts.push("Only the first 300,000 characters were kept. Split the document and import the rest.");
       setNotice({ tone: "info", text: parts.join(" ") });
@@ -437,7 +440,7 @@ export function AiKnowledgeBoard() {
     }
     void run(() => authFetch(`/api/ai/knowledge/${source.id}`, {
       method: "PATCH", body: JSON.stringify({ version: source.version, status, ...(acknowledgeFlags ? { acknowledgeFlags: true } : {}) }),
-    }), status === "published" ? "Published. Sophie can use it on new calls." : "Unpublished. Sophie will stop using it.");
+    }), status === "published" ? `Published. ${agentLabel} can use it on new calls.` : `Unpublished. ${agentLabel} will stop using it.`);
   };
 
   const retry = (source: KnowledgeSource) => run(
@@ -446,7 +449,7 @@ export function AiKnowledgeBoard() {
   );
 
   const remove = (source: KnowledgeSource) => {
-    if (!window.confirm(`Delete "${source.title}"? Sophie will stop using it.`)) return;
+    if (!window.confirm(`Delete "${source.title}"? ${agentLabel} will stop using it.`)) return;
     if (editor.id === source.id) setEditor(EMPTY_EDITOR);
     void run(() => authFetch(`/api/ai/knowledge/${source.id}`, { method: "DELETE" }), "Deleted.");
   };
@@ -541,10 +544,10 @@ export function AiKnowledgeBoard() {
         return {
           status: "CONFIRM",
           message: action === "publish"
-            ? `"${source.title}" is highlighted. Nothing changed yet. Read back what Sophie would tell callers: ${source.body.slice(0, 600)}. Ask: Should I publish it?`
+            ? `"${source.title}" is highlighted. Nothing changed yet. Read back what ${agentLabel} would tell callers: ${source.body.slice(0, 600)}. Ask: Should I publish it?`
             : action === "unpublish"
-              ? `"${source.title}" is highlighted. Nothing changed yet. Ask: Should I unpublish it, so Sophie stops using it on calls?`
-              : `"${source.title}" is highlighted. Nothing changed yet. Ask: Should I delete it? Sophie stops using it on calls.`,
+              ? `"${source.title}" is highlighted. Nothing changed yet. Ask: Should I unpublish it, so ${agentLabel} stops using it on calls?`
+              : `"${source.title}" is highlighted. Nothing changed yet. Ask: Should I delete it? ${agentLabel} stops using it on calls.`,
         };
       },
       async confirm() {
@@ -559,7 +562,7 @@ export function AiKnowledgeBoard() {
           ? await voice.current.run(() => authFetch(`/api/ai/knowledge/${source.id}`, { method: "DELETE" }), "Deleted.")
           : await voice.current.run(() => authFetch(`/api/ai/knowledge/${source.id}`, {
             method: "PATCH", body: JSON.stringify({ version: source.version, status: action === "publish" ? "published" : "draft" }),
-          }), action === "publish" ? "Published. Sophie can use it on new calls." : "Unpublished. Sophie will stop using it.");
+          }), action === "publish" ? `Published. ${agentLabel} can use it on new calls.` : `Unpublished. ${agentLabel} will stop using it.`);
         return result.ok ? { status: "DONE", message: `${result.text} Tell the owner.` } : { status: "FAILED", message: result.text };
       },
       cancel() {
@@ -567,7 +570,7 @@ export function AiKnowledgeBoard() {
         return { status: "CANCELLED", message: "Nothing was changed." };
       },
     });
-  }, [loading]);
+  }, [loading, agentLabel]);
 
   const refreshFacts = () => run(
     () => authFetch("/api/ai/knowledge/reindex", { method: "POST" }),
@@ -600,7 +603,7 @@ export function AiKnowledgeBoard() {
     void run(async () => {
       await authFetch(`/api/ai/unanswered/${item.id}/approve`, { method: "POST", body: JSON.stringify({ answer: text }) });
       setAnswers(current => { const next = { ...current }; delete next[item.id]; return next; });
-    }, "Answer saved as a published FAQ. Sophie can use it on new calls once it shows Ready.");
+    }, `Answer saved as a published FAQ. ${agentLabel} can use it on new calls once it shows Ready.`);
   };
   const dismiss = (item: Unanswered) =>
     void run(() => authFetch(`/api/ai/unanswered/${item.id}/dismiss`, { method: "POST" }), "Question dismissed.");
@@ -619,8 +622,7 @@ export function AiKnowledgeBoard() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
           <h1 className="font-display text-2xl font-semibold text-on-surface">AI knowledge</h1>
-          <p className="mt-1 max-w-2xl font-body text-[13px] text-on-surface-variant">
-            What Sophie, your AI receptionist, can tell callers about your business. She only uses <strong>published</strong> entries,
+          <p className="mt-1 max-w-2xl font-body text-[13px] text-on-surface-variant">{`What ${agentLabel}, your AI receptionist, can tell callers about your business. She only uses `}<strong>published</strong> entries,
             and live details like availability and bookings always come from your calendar, not from here.
           </p>
         </div>
@@ -652,7 +654,7 @@ export function AiKnowledgeBoard() {
           <span className="material-symbols-outlined text-primary">record_voice_over</span>
           <h3 className="font-display text-[17px] font-bold text-on-surface">Test a question</h3>
         </div>
-        <p className="mb-3 font-body text-[13px] text-on-surface-variant">Ask it the way a caller would. You&apos;ll see what Sophie would find.</p>
+        <p className="mb-3 font-body text-[13px] text-on-surface-variant">{`Ask it the way a caller would. You'll see what ${agentLabel} would find.`}</p>
         <form className="flex flex-col gap-2 sm:flex-row" onSubmit={event => { event.preventDefault(); void test(); }}>
           <input value={question} onChange={event => setQuestion(event.target.value)} maxLength={300}
             placeholder="e.g. Do you charge to come out?" className={INPUT_CLASS} />
@@ -664,9 +666,7 @@ export function AiKnowledgeBoard() {
         {testResult && (
           <div className="mt-4 flex flex-col gap-2">
             {testResult.status === "NO_MATCH" ? (
-              <p className="rounded-lg bg-surface-container-low px-3 py-2 font-body text-[13px] text-on-surface-variant">
-                No published entry matches. Sophie would say she doesn&apos;t have that detail on hand. Add an entry to cover it.
-                {testResult.closestDistance !== null && testResult.maxDistance !== null && (
+              <p className="rounded-lg bg-surface-container-low px-3 py-2 font-body text-[13px] text-on-surface-variant">{`No published entry matches. ${agentLabel} would say she doesn't have that detail on hand. Add an entry to cover it.`}{testResult.closestDistance !== null && testResult.maxDistance !== null && (
                   <span className="mt-1 block text-[12px]">
                     {testResult.closestDistance <= testResult.maxDistance + 0.05
                       ? "An entry nearly matched. If it does answer this, add the caller’s wording to that entry."
@@ -679,8 +679,7 @@ export function AiKnowledgeBoard() {
               </p>
             ) : (
               <>
-                <p className="font-body text-[12px] text-on-surface-variant">
-                  Sophie would answer from {testResult.matches.length === 1 ? "this entry" : "these entries"} (best match first, {testResult.durationMs} ms):
+                <p className="font-body text-[12px] text-on-surface-variant">{`${agentLabel} would answer from `}{testResult.matches.length === 1 ? "this entry" : "these entries"} (best match first, {testResult.durationMs} ms):
                 </p>
                 {testResult.matches.map((match, index) => (
                   <div key={`${match.sourceId}-${index}`} className="rounded-xl border border-outline-variant p-3">
@@ -848,9 +847,7 @@ export function AiKnowledgeBoard() {
           {isImported(editor.kind) && (
             <div>
               {!editor.purpose && (
-                <p className="mb-2 rounded-lg bg-error-container/60 px-3 py-2 font-body text-[12px] text-error">
-                  Choose what this is, so Sophie knows how to use it (for example, that these are products you sell).
-                </p>
+                <p className="mb-2 rounded-lg bg-error-container/60 px-3 py-2 font-body text-[12px] text-error">{`Choose what this is, so ${agentLabel} knows how to use it (for example, that these are products you sell).`}</p>
               )}
               <PurposePicker id="editor" label="What is this?" value={{ purpose: editor.purpose, note: editor.purposeNote }}
                 onChange={value => setEditor({ ...editor, purpose: value.purpose, purposeNote: value.note })} />
@@ -860,16 +857,13 @@ export function AiKnowledgeBoard() {
             <label className="mb-1 block font-body text-[13px] font-semibold text-on-surface">{isImported(editor.kind) ? "Text" : "Answer"}</label>
             <textarea value={editor.body} onChange={event => setEditor({ ...editor, body: event.target.value })}
               rows={isImported(editor.kind) ? 14 : 5} maxLength={editorMax}
-              placeholder={hint ?? "Write it the way you'd want Sophie to explain it on the phone. One topic per entry works best."}
+              placeholder={hint ?? `Write it the way you'd want ${agentLabel} to explain it on the phone. One topic per entry works best.`}
               className={INPUT_CLASS} />
             {isImported(editor.kind) && (
               <p className="mt-1 font-body text-[11px] text-on-surface-variant">
-                {editor.body.length.toLocaleString()} / {editorMax.toLocaleString()} characters. Remove anything Sophie shouldn&apos;t say, like old prices or staff names.
-              </p>
+                {editor.body.length.toLocaleString()} / {editorMax.toLocaleString()}{` characters. Remove anything ${agentLabel} shouldn't say, like old prices or staff names.`}</p>
             )}
-            <p className="mt-1 font-body text-[11px] text-on-surface-variant">
-              Only include what&apos;s true and approved. Don&apos;t include customer details. Your business phone and email are already known to Sophie.
-            </p>
+            <p className="mt-1 font-body text-[11px] text-on-surface-variant">{`Only include what's true and approved. Don't include customer details. Your business phone and email are already known to ${agentLabel}.`}</p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" disabled={busy || !editorValid} onClick={() => save(true)} className={PRIMARY_BUTTON}>
@@ -889,7 +883,7 @@ export function AiKnowledgeBoard() {
         <div className={CARD_CLASS}>
           <div className="mb-3 flex items-center gap-2">
             <span className="material-symbols-outlined text-primary">help</span>
-            <h3 className="font-display text-[17px] font-bold text-on-surface">Questions Sophie couldn&apos;t answer</h3>
+            <h3 className="font-display text-[17px] font-bold text-on-surface">{`Questions ${agentLabel} couldn't answer`}</h3>
           </div>
           <p className="mb-3 font-body text-[13px] text-on-surface-variant">
             Callers asked these and there was no published answer. Answer one to add it as a FAQ.
@@ -906,7 +900,7 @@ export function AiKnowledgeBoard() {
                 <div className="mt-2 flex flex-col gap-2 sm:flex-row">
                   <textarea value={answers[item.id] ?? ""} rows={2} maxLength={20000}
                     onChange={event => setAnswers(current => ({ ...current, [item.id]: event.target.value }))}
-                    placeholder="Type the answer Sophie should give…" className={INPUT_CLASS} />
+                    placeholder={`Type the answer ${agentLabel} should give…`} className={INPUT_CLASS} />
                   <button type="button" disabled={busy || (answers[item.id]?.trim().length ?? 0) < 10} onClick={() => answer(item)} className={PRIMARY_BUTTON}>
                     Answer
                   </button>

@@ -22,7 +22,7 @@ export async function POST(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Write the fact in a sentence." }, 400);
     const result = await suggestKnowledgeDraft(adminDb, { businessId: auth.businessId, uid: auth.uid, fact: body.data.fact });

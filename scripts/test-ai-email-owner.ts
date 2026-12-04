@@ -85,7 +85,7 @@ test("a card shows what Sophie thinks, why, and what she suggests", () => {
   assert.equal(card.why, "It's like 5 earlier emails you handled the same way.");
   assert.equal(card.identity, "Saved customer, verified");
   assert.deepEqual(card.suggestions.map((item) => item.action.kind), ["save_customer", "create_inspection", "reply", "notify_owner"]);
-  assert.deepEqual(card.flags, ["Has instructions for Sophie (ignored)"]);
+  assert.deepEqual(card.flags, ["Has instructions for your assistant (ignored)"]);
   assert.deepEqual([card.shadow, card.manual, card.askPrivate], [true, null, false]);
 });
 

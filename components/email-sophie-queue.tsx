@@ -13,6 +13,7 @@ import type { CardView } from "@/lib/ai/email/cards";
 import { VOICE_HEADER, voiceWrittenReplies } from "@/lib/ai/email/voice-approvals";
 import { sophieQueueVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 import type { EmailAction } from "@/lib/ai/email/types";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
 
@@ -62,6 +63,7 @@ export function useSophieEmailAvailable(): boolean {
  * the owner, the Pause button, and the latest daily summary.
  */
 export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email: string) => void }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [queue, setQueue] = useState<Queue | null>(null);
   const [version, setVersion] = useState(0);
@@ -117,11 +119,11 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
         const result = await sophieApi<Queue>(user, "/api/ai/email/cards");
         if (!cancelled) setQueue(result);
       } catch (cause) {
-        if (!cancelled) setError(cause instanceof Error ? cause.message : "Could not load Sophie's questions.");
+        if (!cancelled) setError(cause instanceof Error ? cause.message : `Could not load ${agentLabel}'s questions.`);
       }
     })();
     return () => { cancelled = true; };
-  }, [user, version]);
+  }, [user, version, agentLabel]);
 
   async function decide(card: CardView, choice: CardChoiceBody): Promise<VoiceDone> {
     if (!user) return { ok: false, message: "Sign in again." };
@@ -138,16 +140,16 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
         },
       );
       const repeat = result.ruleOffer
-        ? " Sophie has a question for you about emails like this one, above."
+        ? ` ${agentLabel} has a question for you about emails like this one, above.`
         : result.sameInARow > 1 ? ` You've answered emails like this the same way ${result.sameInARow} times in a row.` : "";
       setNotice(result.actionsStatus === "pending"
-        ? `Saved.${repeat} Sophie is doing it now; see "Done recently" below.`
-        : `Thanks, Sophie has learnt from that.${repeat}`);
+        ? `Saved.${repeat} ${agentLabel} is doing it now; see "Done recently" below.`
+        : `Thanks, ${agentLabel} has learnt from that.${repeat}`);
       setQueue((current) => current ? { ...current, cards: current.cards?.filter((item) => item.triageId !== card.triageId) } : current);
       // The runner works in the background: look again shortly.
       setDecided((value) => value + 1);
       window.setTimeout(() => setDecided((value) => value + 1), 4000);
-      return { ok: true, message: result.actionsStatus === "pending" ? "Saved. Sophie is doing it now." : "Saved. Sophie has learnt from it." };
+      return { ok: true, message: result.actionsStatus === "pending" ? `Saved. ${agentLabel} is doing it now.` : `Saved. ${agentLabel} has learnt from it.` };
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not save your answer.";
       setError(message);
@@ -164,7 +166,7 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
     try {
       const result = await sophieApi<{ paused: boolean }>(user, "/api/ai/email/settings", { method: "PATCH", body: JSON.stringify({ paused }) });
       setQueue((current) => current ? { ...current, paused: result.paused } : current);
-      return { ok: true, message: result.paused ? "Paused. Sophie keeps sorting; the owner presses Resume to start again." : "Resumed." };
+      return { ok: true, message: result.paused ? `Paused. ${agentLabel} keeps sorting; the owner presses Resume to start again.` : "Resumed." };
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : "Could not change Pause.";
       setError(message);
@@ -192,9 +194,9 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
       ? <p role="alert" className="text-[13px] text-error">{error}</p>
       : <div className="h-24 animate-pulse rounded-2xl bg-surface-container-low" aria-busy="true" />;
   }
-  if (!queue.available) return <p className="text-[13px] text-on-surface-variant">Sophie&apos;s email sorting isn&apos;t switched on yet.</p>;
+  if (!queue.available) return <p className="text-[13px] text-on-surface-variant">{`${agentLabel}'s email sorting isn't switched on yet.`}</p>;
   if (!queue.enabled) {
-    return <p className="text-[13px] text-on-surface-variant">Switch on “Sophie sorts new email” in Settings → Sophie settings, and she&apos;ll start with the next email that arrives.</p>;
+    return <p className="text-[13px] text-on-surface-variant">{`Switch on “${agentLabel} sorts new email” in Settings → ${agentLabel} settings, and she'll start with the next email that arrives.`}</p>;
   }
 
   const cards = queue.cards ?? [];
@@ -204,7 +206,7 @@ export function EmailSophieQueue({ onEmailCustomer }: { onEmailCustomer: (email:
       <div className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${queue.paused ? "border-amber-300 bg-amber-50" : "border-outline-variant/60 bg-surface-container-low/70"}`}>
         <p className="text-[13px] text-on-surface">
           {queue.paused
-            ? "Sophie's email actions are paused. She keeps sorting so nothing is missed."
+            ? `${agentLabel}'s email actions are paused. She keeps sorting so nothing is missed.`
             : `${cards.length === 0 ? "Nothing" : cards.length} waiting for you. This list updates by itself.`}
         </p>
         <button type="button" onClick={() => void setPaused(!queue.paused)}

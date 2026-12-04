@@ -59,6 +59,7 @@ import {
   useState,
   type ChangeEvent,
 } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Tab = "create" | "preview" | "send";
 
@@ -272,6 +273,7 @@ function SectionLink({
 }
 
 export function CreateQuotationPage() {
+  const agentLabel = useAgentName();
   const router = useRouter();
   const { user } = useAuth();
   const business = useBusinessProfile();
@@ -2221,9 +2223,9 @@ export function CreateQuotationPage() {
               <div className="rounded-xl border border-outline-variant p-3">
                 <button type="button" aria-pressed={sophieFollowUpEnabled} disabled={submitting || draftLoading}
                   onClick={()=>setSophieFollowUpEnabled(value=>!value)} className="rounded-lg border border-primary px-3 py-2 text-sm text-primary">
-                  {sophieFollowUpEnabled ? "Sophie follow-up enabled" : "Enable Sophie follow-up"}
+                  {sophieFollowUpEnabled ? `${agentLabel} follow-up enabled` : `Enable ${agentLabel} follow-up`}
                 </button>
-                <p className="mt-2 text-xs text-on-surface-variant">One customer call {QUOTATION_FOLLOW_UP_DELAY_LABEL} after sending, during business calling hours, if the quotation is still awaiting a decision. Sophie can explain the quote and record an explicitly confirmed acceptance or rejection. Ensure you have permission to contact this customer.</p>
+                <p className="mt-2 text-xs text-on-surface-variant">One customer call {QUOTATION_FOLLOW_UP_DELAY_LABEL}{` after sending, during business calling hours, if the quotation is still awaiting a decision. ${agentLabel} can explain the quote and record an explicitly confirmed acceptance or rejection. Ensure you have permission to contact this customer.`}</p>
               </div>
               <button
                 type="button"

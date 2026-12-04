@@ -4,8 +4,10 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile, useBusinessProfileActions } from "@/lib/business/use-business-profile";
 import { OwnerCallNotifications } from "@/components/owner-call-notifications";
-import { AGENT_VOICES, agentName, agentVoiceMedia } from "@/lib/ai/agent-identity";
+import { AGENT_VOICES, agentVoiceMedia } from "@/lib/ai/agent-identity";
 import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 type Permission = "sophieTalkEnabled" | "sophieLiveListenEnabled" | "sophieMissedCallbacksEnabled" | "sophieInvoiceCallsEnabled";
 const options: { key: Permission; label: string; description: string }[] = [
@@ -16,6 +18,7 @@ const options: { key: Permission; label: string; description: string }[] = [
 ];
 
 export function SophieVoicePermissions() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const profile = useBusinessProfile();
   const actions = useBusinessProfileActions();
@@ -58,7 +61,7 @@ export function SophieVoicePermissions() {
         body: JSON.stringify(patch),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Could not save Sophie permissions.");
+      if (!response.ok) throw new Error(result.error ?? `Could not save ${agentLabel} permissions.`);
       actions?.mergeBusinessProfile({
         ...(typeof result.sophieTalkEnabled === "boolean" && { sophieTalkEnabled: result.sophieTalkEnabled }),
         ...(typeof result.sophieAgentName === "string" && { sophieAgentName: result.sophieAgentName }),
@@ -71,7 +74,7 @@ export function SophieVoicePermissions() {
       setHoursSaved("sophieCallingHours" in result);
       setIdentitySaved("sophieAgentName" in result || "sophieAgentVoice" in result);
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save Sophie permissions.");
+      setError(cause instanceof Error ? cause.message : `Could not save ${agentLabel} permissions.`);
     } finally { setSaving(false); }
   }
 
@@ -139,8 +142,8 @@ export function SophieVoicePermissions() {
       </div>
       <div className="space-y-3">
         {options.map(({ key, label, description }) => {
-          const displayLabel = key === "sophieTalkEnabled" ? `Talk to ${agentName(profile?.sophieAgentName)}` : label;
-          const displayDescription = key === "sophieTalkEnabled" ? `Use ${agentName(profile?.sophieAgentName)}’s voice assistant from the dashboard.` : description;
+          const displayLabel = withAgentName(label, agentLabel);
+          const displayDescription = withAgentName(description, agentLabel);
           return (
           <label key={key} className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
             <span>

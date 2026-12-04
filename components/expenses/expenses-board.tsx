@@ -24,6 +24,7 @@ import {
   type ExpenseRecord,
 } from "@/lib/expenses/types";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Tab = "expenses" | "reports" | "settings";
 type Filter = "all" | "approval" | "pending" | "incomplete" | "approved" | "rejected" | "draft";
@@ -67,6 +68,7 @@ function sumAud(expenses: ExpenseRecord[]): number {
 }
 
 export function ExpensesBoard({ initialView, initialTab }: { initialView: string | null; initialTab: Tab }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [tab, setTab] = useState<Tab>(initialTab);
   const [expenses, setExpenses] = useState<ExpenseRecord[]>([]);
@@ -237,7 +239,7 @@ export function ExpensesBoard({ initialView, initialTab }: { initialView: string
               </ActionButton>
               <ActionButton tone="primary" busy={uploading} disabled={!options} onClick={() => fileInput.current?.click()}>
                 {!uploading ? <span className="material-symbols-outlined text-[18px]">upload</span> : null}
-                {uploading ? "Sophie is reading it…" : "Upload receipt"}
+                {uploading ? `${agentLabel} is reading it…` : "Upload receipt"}
               </ActionButton>
             </div>
           ) : null}
@@ -245,9 +247,7 @@ export function ExpensesBoard({ initialView, initialTab }: { initialView: string
 
         <div className="flex items-start gap-3 rounded-2xl border border-primary/20 bg-primary-container/15 px-4 py-3">
           <span className="material-symbols-outlined mt-0.5 text-[20px] text-primary">auto_awesome</span>
-          <p className="font-body text-[13px] text-on-surface">
-            Your team photographs receipts in the mobile app. Sophie reads each one, prepares a draft, catches duplicates and
-            reminds people about missing receipts. <strong>You approve and reimburse; Sophie never pays anyone.</strong>
+          <p className="font-body text-[13px] text-on-surface">{`Your team photographs receipts in the mobile app. ${agentLabel} reads each one, prepares a draft, catches duplicates and reminds people about missing receipts. `}<strong>{`You approve and reimburse; ${agentLabel} never pays anyone.`}</strong>
             {options && !options.receiptReading ? " Receipt reading is turned off on this server, so details must be typed in." : ""}
           </p>
         </div>

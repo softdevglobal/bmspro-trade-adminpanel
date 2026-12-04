@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { BillItem, RecentDecision } from "@/lib/ai/email/activity";
 import { activityVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const STATUS_TONE: Record<string, string> = {
   done: "text-emerald-700",
@@ -22,6 +23,7 @@ const STATUS_TONE: Record<string, string> = {
  * undone (docs/sophie-email-learning-and-auto-reply.md step 6), and the bills she added from email.
  */
 export function EmailSophieActivity({ refreshKey }: { refreshKey: number }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [data, setData] = useState<{ decisions: RecentDecision[]; bills: BillItem[] } | null>(null);
   const [version, setVersion] = useState(0);
@@ -85,7 +87,7 @@ export function EmailSophieActivity({ refreshKey }: { refreshKey: number }) {
       {data.bills.length > 0 ? (
         <section className="space-y-2 rounded-2xl border border-outline-variant/70 bg-white p-4">
           <h3 className="font-display text-[15px] font-semibold text-on-surface">Bills from email</h3>
-          <p className="text-[12px] text-on-surface-variant">Amounts are as written in the email and not checked. Sophie never pays anything.</p>
+          <p className="text-[12px] text-on-surface-variant">{`Amounts are as written in the email and not checked. ${agentLabel} never pays anything.`}</p>
           <ul className="divide-y divide-outline-variant/50">
             {data.bills.map((bill) => (
               <li key={bill.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-[13px]">
@@ -106,7 +108,7 @@ export function EmailSophieActivity({ refreshKey }: { refreshKey: number }) {
                 <p className="text-[13px] text-on-surface">
                   <span className="font-semibold">{decision.kindLabel}</span> from {decision.sender}
                   {decision.subject ? <span className="text-on-surface-variant">: {decision.subject}</span> : null}
-                  {decision.byRule ? <span className="ml-1.5 rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800">By Sophie, under your rule</span> : null}
+                  {decision.byRule ? <span className="ml-1.5 rounded-full bg-teal-50 px-2 py-0.5 text-[11px] font-semibold text-teal-800">{`By ${agentLabel}, under your rule`}</span> : null}
                 </p>
                 <ul className="space-y-1">
                   {decision.actions.map((action) => (

@@ -30,7 +30,7 @@ export async function PATCH(request: Request) {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
     const values = permissions.safeParse(await request.json().catch(() => null));
-    if (!values.success) return json({ error: "Enter valid Sophie permissions." }, 400);
+    if (!values.success) return json({ error: "Enter valid assistant permissions." }, 400);
     const business = adminDb.collection("businesses").doc(auth.businessId);
     const saved = await adminDb.runTransaction(async transaction => {
       const data = (await transaction.get(business)).data();
@@ -46,6 +46,6 @@ export async function PATCH(request: Request) {
     });
     return saved ? json(values.data) : json({ error: "Business owner access required." }, 403);
   } catch {
-    return json({ error: "Could not save Sophie permissions." }, 500);
+    return json({ error: "Could not save assistant permissions." }, 500);
   }
 }

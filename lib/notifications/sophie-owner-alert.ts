@@ -4,6 +4,7 @@ import { adminDb } from "@/lib/firebase/admin";
 import { sendEmail } from "@/lib/email/zeptomail";
 import { sendSms } from "@/lib/sms/textbee";
 import { renderSophieOwnerEmail } from "@/lib/sophieOwnerEmail";
+import { agentName, withAgentName } from "@/lib/ai/agent-identity";
 
 /** Best-effort email and SMS to the business owner after a Sophie inspection action. */
 export async function sendSophieInspectionOwnerAlert(input: {
@@ -32,16 +33,19 @@ export async function sendSophieInspectionOwnerAlert(input: {
     const phone = [owner.phone, owner.phoneNumber, owner.mobile, owner.contactPhone, business.ownerPhone, business.businessPhone]
       .find(value => typeof value === "string" && value.trim()) as string | undefined;
     const confirmed = input.status === "scheduled";
-    const title = input.title ?? (confirmed ? "Sophie scheduled an inspection" : "Sophie created an inspection request");
+    const agent = agentName(business.sophieAgentName);
+    const title = input.title ? withAgentName(input.title, agent) : confirmed ? `${agent} scheduled an inspection` : `${agent} created an inspection request`;
     const tasks: Promise<unknown>[] = [];
     if (email) {
       tasks.push(sendEmail({
         sender: "sophie",
+        fromName: agent,
         to: email,
         toName: typeof owner.name === "string" ? owner.name : undefined,
         subject: `${title} · ${input.requestCode}`,
         htmlBody: renderSophieOwnerEmail({
           product: "trade",
+          agentName: agent,
           confirmed,
           reference: input.requestCode,
           ownerName: owner.name || owner.fullName || owner.displayName,

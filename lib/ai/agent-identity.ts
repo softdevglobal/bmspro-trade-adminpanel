@@ -27,3 +27,8 @@ export function agentVoice(value: unknown): string {
   return typeof value === "string" && AGENT_VOICES.some(voice => voice.id === value)
     ? value : DEFAULT_AGENT_VOICE;
 }
+
+/** Rewrites fixed wording that names the default agent. Only for our own words, never for customer data. */
+export function withAgentName(text: string, name: unknown): string {
+  return text.replace(/\bSophie\b/g, agentName(name));
+}

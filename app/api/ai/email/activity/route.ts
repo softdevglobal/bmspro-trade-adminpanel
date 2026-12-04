@@ -21,6 +21,6 @@ export async function GET(request: Request) {
     ]);
     return json({ available: true, decisions, bills });
   } catch {
-    return json({ error: "Could not load what Sophie did." }, 500);
+    return json({ error: "Could not load what your assistant did." }, 500);
   }
 }

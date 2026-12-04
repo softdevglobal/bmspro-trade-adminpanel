@@ -4,6 +4,8 @@ import {FieldValue} from "firebase-admin/firestore";
 import {normalizeInvoiceCallbackNumber} from "./callback-number";
 import {isCustomerCallOptedOut} from "./call-preferences";
 import {QUOTATION_FOLLOW_UP_CALLS,quotationAttemptMatches,quotationFollowUpEligible,quotationFollowUpsEnabled} from "./quotation-follow-up-policy";
+import { agentName } from "@/lib/ai/agent-identity";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 type Binding={businessId:string;did:string};
 async function context(binding:Binding,id:string,number:string|null) {
@@ -46,7 +48,7 @@ export async function recordFollowUpQuotationDecision(binding:Binding,id:string,
   tx.set(adminDb.collection("business_notifications").doc(notificationId),{
    id:notificationId,businessId:binding.businessId,requestId:request.id,customerName:q.customer?.fullName||"Customer",
    type:decision==="accepted"?"quotation_accepted":"quotation_rejected",title:decision==="accepted"?"Quotation accepted":"Quotation rejected",
-   body:`${q.customer?.fullName||"The customer"} ${decision} quotation ${q.quotationCode} during Sophie's follow-up call.`,
+   body:`${q.customer?.fullName||"The customer"} ${decision} quotation ${q.quotationCode} during ${agentName(found.business.sophieAgentName)}'s follow-up call.`,
    read:false,createdAt:now,quotationId:quote.id,callbackAttemptId:id,
   });
   return {status:"RECORDED",decision,quotationId:quote.id};
@@ -73,7 +75,7 @@ export async function completeQuotationDecisionEffects(id:string) {
  const {resolveBusinessOwnerUid,sendOwnerMobilePush}=await import("@/lib/notifications/push");
  const uid=await resolveBusinessOwnerUid(row.businessId);
  if(uid)await sendOwnerMobilePush({ownerUid:uid,title:row.decision==="rejected"?"Quotation rejected":"Quotation accepted",
-  body:`Quotation ${row.quotationCode} was ${row.decision} during Sophie's follow-up call.`,
+  body:`Quotation ${row.quotationCode} was ${row.decision} during ${await agentNameFor(adminDb,row.businessId)}'s follow-up call.`,
   data:{type:row.decision==="rejected"?"quotation_rejected":"quotation_accepted",requestId:row.requestId,notificationId:`quotation-followup-${id}`}});
  await ref.update({decisionEffectsStatus:"DONE",decisionEffectsLeaseUntil:0});
  }catch{

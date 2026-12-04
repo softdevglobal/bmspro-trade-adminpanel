@@ -7,6 +7,8 @@ import type { ExpenseReportSummary } from "@/lib/expenses/rules";
 import { formatExpenseAud, type ExpenseRecord } from "@/lib/expenses/types";
 import { notifyBusinessAdminsOfExpense } from "@/lib/notifications/server";
 import { sendStaffMobilePush } from "@/lib/notifications/push";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
+import { adminDb } from "@/lib/firebase/admin";
 
 /** Enough of the business to word an alert (see `ExpenseBusinessContext`). */
 type BusinessForAlerts = {
@@ -87,14 +89,15 @@ export async function notifyStaffExpenseReimbursed(expense: ExpenseRecord): Prom
  */
 export async function remindStaffMissingReceipt(expense: ExpenseRecord): Promise<void> {
   const asker = expense.receiptRequest?.requestedBy?.name;
+  const agent = await agentNameFor(adminDb, expense.businessId);
   await pushToSubmitter(
     expense,
     expense.receipt ? "Expense needs another look" : "Receipt still needed",
     expense.receipt
-      ? `Sophie here: ${asker ?? "the owner"} asked about ${expense.expenseCode} (${shortLabel(expense)})${
+      ? `${agent} here: ${asker ?? "the owner"} asked about ${expense.expenseCode} (${shortLabel(expense)})${
           expense.receiptRequest?.note ? `: ${expense.receiptRequest.note}` : ""
         }. Update it in Expenses.`
-      : `Sophie here: the receipt for ${expense.expenseCode} (${shortLabel(expense)}) is still missing. Snap a photo of it in Expenses.`,
+      : `${agent} here: the receipt for ${expense.expenseCode} (${shortLabel(expense)}) is still missing. Snap a photo of it in Expenses.`,
     "expense_receipt_reminder",
   );
 }
@@ -104,7 +107,7 @@ export async function remindStaffUnsubmittedDraft(expense: ExpenseRecord): Promi
   await pushToSubmitter(
     expense,
     "Expense draft to finish",
-    `Sophie here: ${expense.expenseCode} (${shortLabel(expense)}) is still a draft. Check it and submit it in Expenses.`,
+    `${await agentNameFor(adminDb, expense.businessId)} here: ${expense.expenseCode} (${shortLabel(expense)}) is still a draft. Check it and submit it in Expenses.`,
     "expense_draft_reminder",
   );
 }
@@ -184,6 +187,7 @@ export async function sendExpenseReport(input: {
     });
     const ok = await sendEmail({
       sender: "sophie",
+      fromName: await agentNameFor(adminDb, business.businessId),
       to,
       subject: `${business.businessName ? `${business.businessName}: ` : ""}${kind} expense report (${summary.label})`,
       htmlBody: html,

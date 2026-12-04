@@ -62,6 +62,8 @@ import { useOpenFromViewParam } from "@/lib/ui/use-view-param";
 import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 function formatAud(value: number | null): string {
   if (value == null) return "—";
@@ -160,8 +162,9 @@ function CreatedSourcePill({
 }: {
   source: InspectionRequestCreatedSource | null | undefined;
 }) {
+  const agentLabel = useAgentName();
   if (!source) return null;
-  const label = CREATED_SOURCE_LABELS[source];
+  const label = withAgentName(CREATED_SOURCE_LABELS[source], agentLabel);
   const icon =
     source === "booking_engine"
       ? "language"

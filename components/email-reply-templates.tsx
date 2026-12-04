@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Template = { id: string; kind: string; title: string; body: string; version: number; status: string; sampleCount: number };
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
@@ -59,6 +60,7 @@ function useDecide(user: User | null | undefined, reload: () => void) {
  * adds her own signature and that she's an AI. Until you approve it nothing changes.
  */
 export function EmailTemplateOffers({ refreshKey }: { refreshKey: number }) {
+  const agentLabel = useAgentName();
   const { user, data, reload } = useTemplates(refreshKey);
   const { busyId, error, decide } = useDecide(user, reload);
   const offers = data?.offers ?? [];
@@ -67,12 +69,11 @@ export function EmailTemplateOffers({ refreshKey }: { refreshKey: number }) {
     <ul className="space-y-3">
       {offers.map((template) => (
         <li key={template.id} className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/60 p-4">
-          <p className="font-body text-[12px] font-semibold text-teal-900">Sophie noticed how you reply</p>
+          <p className="font-body text-[12px] font-semibold text-teal-900">{`${agentLabel} noticed how you reply`}</p>
           <p className="text-[13px] text-on-surface">You&apos;ve sent much the same reply {template.sampleCount} times: {template.title.toLowerCase()}. Save it as a reply template?</p>
           <p className="whitespace-pre-wrap rounded-lg bg-white px-3 py-2 text-[13px] text-on-surface">{template.body}</p>
           <p className="text-[12px] text-on-surface-variant">
-            {"{firstName}"} becomes the customer&apos;s first name, or is left out if she isn&apos;t sure of it. Sophie adds her signature, says she&apos;s an AI, and checks it again before every send. Nothing is sent until you choose it on a card, and she only sends it herself after 10 identical answers and a rule you approve.
-          </p>
+            {"{firstName}"}{` becomes the customer's first name, or is left out if she isn't sure of it. ${agentLabel} adds her signature, says she's an AI, and checks it again before every send. Nothing is sent until you choose it on a card, and she only sends it herself after 10 identical answers and a rule you approve.`}</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" className={`${BUTTON} bg-primary text-on-primary`} disabled={busyId === template.id} onClick={() => void decide(template, "approve")}>Yes, save this exact reply</button>
             <button type="button" className={`${BUTTON} border border-outline-variant bg-white text-on-surface`} disabled={busyId === template.id} onClick={() => void decide(template, "decline")}>No thanks</button>
@@ -86,13 +87,14 @@ export function EmailTemplateOffers({ refreshKey }: { refreshKey: number }) {
 
 /** Settings → Sophie: the replies you approved, each removable. */
 export function EmailTemplateList() {
+  const agentLabel = useAgentName();
   const { user, data, reload } = useTemplates(0);
   const { busyId, error, decide } = useDecide(user, reload);
   if (!data) return null;
   return (
     <details className="rounded-xl border border-outline-variant px-3 py-3">
       <summary className="cursor-pointer text-sm font-semibold text-on-surface">Your saved replies ({data.approved.length})</summary>
-      <p className="mt-1 text-xs text-on-surface-variant">Replies you approved after Sophie noticed you sending them. They show up as a suggestion on cards of the same type.</p>
+      <p className="mt-1 text-xs text-on-surface-variant">{`Replies you approved after ${agentLabel} noticed you sending them. They show up as a suggestion on cards of the same type.`}</p>
       {data.approved.length === 0 ? <p className="mt-2 text-xs text-on-surface-variant">None yet.</p> : (
         <ul className="mt-2 divide-y divide-outline-variant/50">
           {data.approved.map((template) => (

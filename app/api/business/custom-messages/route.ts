@@ -163,7 +163,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        error: `Sophie can send at most ${SMS_LIMITS.voiceSendsPerHour} messages an hour. Use the Send SMS button on the Custom messages page.`,
+        error: `Your assistant can send at most ${SMS_LIMITS.voiceSendsPerHour} messages an hour. Use the Send SMS button on the Custom messages page.`,
       },
       { status: 429 },
     );

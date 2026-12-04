@@ -3,6 +3,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Entry = { key: string; list: "private" | "blocked"; kind: "address" | "domain"; display: string; label: string | null; folder: string | null };
 type Lists = { private: Entry[]; blocked: Entry[] };
@@ -26,6 +28,7 @@ async function senderApi(user: User, path: string, init: RequestInit = {}) {
 
 /** Settings → Sophie → Email: the private and blocked sender lists (§4.1, §11.3, §16). */
 export function EmailSenderLists() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [lists, setLists] = useState<Lists | null>(null);
   /** Bumped after each change to load the lists again. */
@@ -81,7 +84,7 @@ export function EmailSenderLists() {
       {LISTS.map(({ id, title, hint }) => (
         <div key={id} className="space-y-1.5">
           <span className="block text-sm font-semibold text-on-surface">{title}</span>
-          <span className="block text-xs text-on-surface-variant">{hint}</span>
+          <span className="block text-xs text-on-surface-variant">{withAgentName(hint, agentLabel)}</span>
           {lists[id].length === 0 ? (
             <p className="text-xs text-on-surface-variant">None yet.</p>
           ) : (

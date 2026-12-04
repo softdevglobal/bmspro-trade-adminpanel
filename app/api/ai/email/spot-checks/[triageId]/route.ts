@@ -21,9 +21,9 @@ export async function POST(request: Request, { params }: { params: Promise<{ tri
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = bodySchema.safeParse(await request.json().catch(() => null));
-    if (!body.success) return json({ error: "Say whether Sophie got it right." }, 400);
+    if (!body.success) return json({ error: "Say whether your assistant got it right." }, 400);
     const { triageId } = await params;
     const result = await answerSpotCheck(adminDb, { businessId: auth.businessId, triageId, verdict: body.data.verdict });
     if (!result.ok) return json({ error: result.error }, result.status);

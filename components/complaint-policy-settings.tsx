@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Window =
   | { kind: "saturdays"; count: number; startTime: string; endTime: string }
@@ -47,6 +48,7 @@ const COVERS: [string, string][] = [
  * yourself: Sophie never changes an invoice, refunds or credits anything.
  */
 export function ComplaintPolicySettings() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [policies, setPolicies] = useState<Policies | null>(null);
   // "On a set day" covers Saturdays too: a rule saved as "saturdays" opens as day 6.
@@ -117,7 +119,7 @@ export function ComplaintPolicySettings() {
       <div className="mt-3 space-y-5">
         <section className="space-y-2">
           <p className="text-sm font-semibold text-on-surface">When we come back</p>
-          <p className="text-xs text-on-surface-variant">Sophie finds two free times that fit this and shows them on a complaint. You choose, and you confirm every offer. She never books it.</p>
+          <p className="text-xs text-on-surface-variant">{`${agentLabel} finds two free times that fit this and shows them on a complaint. You choose, and you confirm every offer. She never books it.`}</p>
           <div className="flex flex-wrap items-end gap-2">
             <label className="grid gap-1 text-[12px] text-on-surface-variant">Times
               <select value={kind} disabled={busy} className={INPUT} onChange={(event) => setKind(event.target.value as typeof kind)}>
@@ -199,7 +201,7 @@ export function ComplaintPolicySettings() {
 
         <section className="space-y-2">
           <p className="text-sm font-semibold text-on-surface">Compensation guide</p>
-          <p className="text-xs text-on-surface-variant">Sophie checks a complaint against these lines and shows what your guide says. She never refunds, credits or changes an invoice: you do it yourself, with one tap on your side.</p>
+          <p className="text-xs text-on-surface-variant">{`${agentLabel} checks a complaint against these lines and shows what your guide says. She never refunds, credits or changes an invoice: you do it yourself, with one tap on your side.`}</p>
           {entries.map((entry, index) => (
             <div key={index} className="flex flex-wrap items-end gap-2 rounded-lg border border-outline-variant/60 p-2">
               <label className="grid min-w-40 flex-1 gap-1 text-[12px] text-on-surface-variant">In your words

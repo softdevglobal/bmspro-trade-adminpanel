@@ -22,6 +22,8 @@ import {
 import { useRegisterRightDrawer } from "@/lib/ui/right-drawer-slot";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const panelTransition = { type: "spring" as const, damping: 32, stiffness: 340, mass: 0.85 };
 
@@ -201,6 +203,7 @@ function ExpenseDetail({
   onChanged: (expense: ExpenseRecord) => void;
   onDeleted: (id: string) => void;
 }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const canManage = options?.canManage === true;
   const isOwn = expense.submittedBy.uid === user?.uid;
@@ -376,7 +379,7 @@ function ExpenseDetail({
                     className="mt-2 inline-flex h-8 items-center gap-1.5 rounded-lg border border-outline-variant px-3 font-body text-[12px] font-semibold text-on-surface hover:bg-surface-container-high disabled:opacity-60"
                   >
                     <span className="material-symbols-outlined text-[16px]">photo_camera</span>
-                    {busy === "receipt" ? "Sophie is reading it…" : "Replace receipt"}
+                    {busy === "receipt" ? `${agentLabel} is reading it…` : "Replace receipt"}
                   </button>
                 ) : null}
               </div>
@@ -412,8 +415,8 @@ function ExpenseDetail({
             <p className="flex items-center gap-1.5 font-body text-[13px] font-semibold text-on-surface">
               <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>
               {expense.sophie.analysed
-                ? `Sophie read this receipt${expense.sophie.confidence ? ` (${expense.sophie.confidence} confidence)` : ""}`
-                : "Sophie couldn't read this receipt"}
+                ? `${agentLabel} read this receipt${expense.sophie.confidence ? ` (${expense.sophie.confidence} confidence)` : ""}`
+                : `${agentLabel} couldn't read this receipt`}
             </p>
             {expense.sophie.checks.length ? (
               <ul className="mt-2 space-y-1">
@@ -440,7 +443,7 @@ function ExpenseDetail({
             {request?.requestedBy
               ? `${request.requestedBy.name} asked for the receipt or details${request.note ? `: “${request.note}”` : "."}`
               : `Missing: ${expense.missing.map((field) => EXPENSE_MISSING_LABELS[field]).join(", ") || "receipt"}.`}
-            {request?.remindersSent ? ` Sophie has reminded ${isOwn ? "you" : expense.submittedBy.name} ${request.remindersSent} time${request.remindersSent === 1 ? "" : "s"}.` : ""}
+            {request?.remindersSent ? ` ${agentLabel} has reminded ${isOwn ? "you" : expense.submittedBy.name} ${request.remindersSent} time${request.remindersSent === 1 ? "" : "s"}.` : ""}
           </Notice>
         ) : null}
         {expense.duplicateOfId ? (
@@ -607,16 +610,14 @@ function ExpenseDetail({
             </ActionButton>
           ) : null}
         </div>
-        <p className="text-right font-body text-[11px] text-on-surface-variant">
-          Approvals and reimbursements are made by people. Sophie only reads receipts and sends reminders.
-        </p>
+        <p className="text-right font-body text-[11px] text-on-surface-variant">{`Approvals and reimbursements are made by people. ${agentLabel} only reads receipts and sends reminders.`}</p>
       </footer>
 
       {noteAction ? (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-md rounded-2xl border border-outline-variant/60 bg-surface-container-lowest p-5 shadow-xl">
             <h4 className="font-display text-title-lg font-semibold text-on-surface">{NOTE_DIALOG[noteAction].title}</h4>
-            <p className="mt-1 font-body text-body-md text-on-surface-variant">{NOTE_DIALOG[noteAction].body}</p>
+            <p className="mt-1 font-body text-body-md text-on-surface-variant">{withAgentName(NOTE_DIALOG[noteAction].body, agentLabel)}</p>
             <textarea
               value={note}
               onChange={(event) => setNote(event.target.value)}
@@ -667,6 +668,7 @@ export function DuplicateDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const agentLabel = useAgentName();
   return (
     <div className="fixed inset-0 z-[130] flex items-center justify-center bg-black/50 p-4">
       <div className="w-full max-w-md rounded-2xl border border-outline-variant/60 bg-surface-container-lowest p-5 shadow-xl">
@@ -674,8 +676,7 @@ export function DuplicateDialog({
           <span className="material-symbols-outlined text-[22px] text-amber-600">content_copy</span>
           Possible duplicate
         </h4>
-        <p className="mt-1 font-body text-body-md text-on-surface-variant">
-          Sophie found {duplicate.expenseCode} from {duplicate.submittedByName} with the same shop, date and amount:
+        <p className="mt-1 font-body text-body-md text-on-surface-variant">{`${agentLabel} found `}{duplicate.expenseCode} from {duplicate.submittedByName} with the same shop, date and amount:
         </p>
         <div className="mt-3 rounded-xl border border-outline-variant/60 bg-surface-container-low px-3 py-2 font-body text-[13px] text-on-surface">
           {duplicate.vendor ?? "Unknown shop"} · {formatExpenseDate(duplicate.date)} · {formatExpenseAud(duplicate.amountAud)} ·{" "}

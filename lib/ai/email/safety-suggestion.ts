@@ -1,3 +1,5 @@
+import { agentName } from "../agent-identity";
+
 /**
  * A starting point for the owner's safety reply (docs/sophie-email-learning-and-auto-reply.md §10.5).
  * The platform suggests it from the business's own details; it is only ever a draft the owner reads, edits,
@@ -19,6 +21,7 @@ export function emergencyNumberFor(timeZone: string | null | undefined): string 
 
 export type SafetySuggestionFacts = {
   businessName: string | null;
+  agentName?: string | null;
   phone: string | null;
   email: string | null;
   ownerFirstName: string | null;
@@ -27,7 +30,7 @@ export type SafetySuggestionFacts = {
 
 /**
  * The suggested wording, filled from the business's own details. Left out when unknown: no phone and no email
- * means "reply to this email". The signature ("Sophie", then the business name) is added when it is sent, so it
+ * means "reply to this email". The signature (the agent's name, then the business name) is added when it is sent, so it
  * isn't repeated here. Null without a business name, because the reply says who it is from.
  */
 export function suggestSafetyReply(facts: SafetySuggestionFacts): string | null {
@@ -42,7 +45,7 @@ export function suggestSafetyReply(facts: SafetySuggestionFacts): string | null 
     : email ? `email us at ${email}`
     : "reply to this email";
   return [
-    `This is Sophie, the AI assistant at ${business}.`,
+    `This is ${agentName(facts.agentName)}, the AI assistant at ${business}.`,
     "",
     `If anything is unsafe right now, move away from it and call ${emergency} from a safe place. Don't touch it, and don't wait for our reply or a technician to arrive.`,
     "",

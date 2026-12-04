@@ -7,6 +7,7 @@ import { sendTemplateReply } from "../actions/reply";
 import { EMAIL_TRIAGE_COLLECTION } from "../collections";
 import { EMAIL_MESSAGES_COLLECTION } from "@/lib/email-integration/config";
 import { COMPLAINT_CASES_COLLECTION, mapCase, moveCase, noteCase } from "./cases";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 /**
  * After the return visit (docs/sophie-email-learning-and-auto-reply.md §10.7, §10.9 steps 8 and 10).
@@ -30,7 +31,7 @@ export async function noteReturnVisitCompleted(
   if (!moved.ok) return false;
   await pushOwner(input.businessId, {
     title: "Return visit done",
-    body: `${found.customerName ?? "The customer"}'s return visit is finished. Ask them if it's fixed: Emails → Sophie.`,
+    body: `${found.customerName ?? "The customer"}'s return visit is finished. Ask them if it's fixed: Emails → ${await agentNameFor(db, input.businessId)}.`,
     data: { type: "complaint_follow_up", link: "/dashboard/emails?tab=sophie", caseId: found.id },
   }).catch((error) => console.error("[complaints] follow-up push failed", (error as Error)?.name));
   return true;

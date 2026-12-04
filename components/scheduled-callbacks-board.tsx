@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { platformTodayIso } from "@/lib/platform/timezone";
 import type { User } from "firebase/auth";
 import { formatTenantDate } from "@/lib/onboarding/tenant-display";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type ScheduledCall = {
   id: string; status: string; scheduledAt: number | null; attemptedAt: number | null; completedAt: number | null;
@@ -17,6 +18,7 @@ const labels: Record<string, string> = {
 };
 
 export function ScheduledCallbacksBoard({ user, initialDate }: { user: User; initialDate?: string }) {
+  const agentLabel = useAgentName();
   const [calls, setCalls] = useState<ScheduledCall[] | null>(null);
   const [date, setDate] = useState(() => initialDate ?? platformTodayIso());
   const [error, setError] = useState("");
@@ -115,7 +117,7 @@ export function ScheduledCallbacksBoard({ user, initialDate }: { user: User; ini
                 {conversation[call.callLogId]?.turns&&<div className="mt-2 max-h-64 space-y-2 overflow-auto rounded border border-outline-variant p-2">
                   <p className="text-xs">Recorded conversation. Caller statements require owner review; phone answered does not verify identity or payment.</p>
                   {conversation[call.callLogId].turns!.length===0&&<p>No conversation text was captured.</p>}
-                  {conversation[call.callLogId].turns!.map((turn,index)=><p key={index} className="whitespace-pre-wrap break-words"><strong>{turn.speaker==="caller"?"Caller":"Sophie"}: </strong>{turn.text}</p>)}
+                  {conversation[call.callLogId].turns!.map((turn,index)=><p key={index} className="whitespace-pre-wrap break-words"><strong>{turn.speaker==="caller"?"Caller":`${agentLabel}`}: </strong>{turn.text}</p>)}
                 </div>}
               </>}
             </td>

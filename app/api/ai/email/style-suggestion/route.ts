@@ -13,7 +13,7 @@ export async function DELETE(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return Response.json({ error: auth.error }, { status: auth.status });
-    if (!emailTriageAvailable()) return Response.json({ error: "Sophie's email sorting isn't available yet." }, { status: 404 });
+    if (!emailTriageAvailable()) return Response.json({ error: "Email sorting isn't available yet." }, { status: 404 });
     await dismissStyleSuggestion(adminDb, auth.businessId);
     return Response.json({ ok: true }, { headers: { "Cache-Control": "private, no-store" } });
   } catch {
