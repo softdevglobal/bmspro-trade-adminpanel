@@ -381,6 +381,15 @@ for (const collection of ["account_activations", "security_rate_limits", "paymen
   await expect("client cannot alter " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));
 }
 
+console.log("\nSales Agent and Super Agent link data is server-only (Admin SDK)");
+for (const collection of ["internal_trade_sales_leads", "internal_sales_suppression", "internal_sales_outbound_leases", "ai_agent_link_actions", "ai_agent_link_outbox"]) {
+  await expect("super admin client cannot read " + collection, assertFails(getDoc(doc(asSuperAdmin, collection, "any"))));
+  await expect("super admin client cannot write " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));
+  await expect("owner cannot read " + collection, assertFails(getDoc(doc(asOwnerA, collection, "any"))));
+}
+await expect("owner cannot link their business to a Sales lead", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { salesLeadRef: "a".repeat(64) })));
+await expect("owner cannot mark Sales events as sent", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { "salesEvents.paid": { status: "sent" } })));
+
 console.log("\nbusiness-mailbox and Sophie engine data is server-only (Admin SDK)");
 const EMAIL_FIXTURES = [
   ["email_connections", "conn-a"],
