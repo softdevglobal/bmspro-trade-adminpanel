@@ -42,7 +42,12 @@ export async function createTradeServiceTools(binding: VoiceBusiness) {
       ]);
       return snapshot.docs.filter(doc => doc.data().isActive === true).map(doc => {
         const data = doc.data();
-        return { id: doc.id, name: data.name, businessType: data.businessType, defaultDurationMin: data.defaultDurationMin };
+        const description = typeof data.description === "string" ? data.description.replace(/\s+/g, " ").trim().slice(0, 180) : "";
+        const tasks = Array.isArray(data.tasks) ? data.tasks.slice(0, 4)
+          .map((task: { title?: unknown }) => typeof task?.title === "string" ? task.title.replace(/\s+/g, " ").trim().slice(0, 70) : "")
+          .filter(Boolean) : [];
+        return { id: doc.id, name: data.name, description, tasks,
+          businessType: data.businessType, defaultDurationMin: data.defaultDurationMin };
       });
     },
   };
