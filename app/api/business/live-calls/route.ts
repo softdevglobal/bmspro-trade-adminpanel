@@ -29,7 +29,7 @@ export async function GET(request: Request) {
     const calls = await findLiveSophieCalls(config, auth.businessId, undefined, diagnostic);
     return json({ enabled: true, calls: calls.map(({ id, did, startedAt, callerNumber }) => ({ id, did, startedAt, callerNumber })), diagnostic });
   } catch {
-    return json({ error: "Could not check Sophie’s live calls." }, 502);
+    return json({ error: "Could not check your assistant's live calls." }, 502);
   }
 }
 

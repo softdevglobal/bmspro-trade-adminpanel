@@ -8,6 +8,8 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import type { SearchSummary, TimingSummary } from "@/lib/ai/rag/search-stats";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const CARD_CLASS = "rounded-2xl border border-outline-variant bg-surface p-5 shadow-sm sm:p-6";
 const SECONDARY_BUTTON =
@@ -69,6 +71,7 @@ async function fetchActivity(fetcher: Fetcher, days: number): Promise<Loaded> {
 }
 
 export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
+  const agentLabel = useAgentName();
   const [days, setDays] = useState<number>(7);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [refreshing, setRefreshing] = useState(false);
@@ -114,9 +117,7 @@ export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
           </button>
         </div>
       </div>
-      <p className="mb-4 font-body text-[13px] text-on-surface-variant">
-        What callers asked Sophie about your business, and whether she found an answer. Kept for 30 days.
-      </p>
+      <p className="mb-4 font-body text-[13px] text-on-surface-variant">{`What callers asked ${agentLabel} about your business, and whether she found an answer. Kept for 30 days.`}</p>
 
       {error ? (
         <p className="rounded-lg bg-error-container/60 px-3 py-2 font-body text-[13px] text-error">{error}</p>
@@ -124,8 +125,7 @@ export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
         <p className="px-3 py-6 text-center font-body text-[13px] text-on-surface-variant">Loading…</p>
       ) : summary.total === 0 ? (
         <p className="rounded-lg bg-surface-container-low px-3 py-6 text-center font-body text-[13px] text-on-surface-variant">
-          No searches in the last {PERIODS.find(period => period.days === days)?.label}. They appear here after callers ask Sophie about your business.
-        </p>
+          No searches in the last {PERIODS.find(period => period.days === days)?.label}{`. They appear here after callers ask ${agentLabel} about your business.`}</p>
       ) : (
         <div className="flex flex-col gap-5">
           {/* Headline numbers */}
@@ -143,9 +143,7 @@ export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
                 <p className="flex items-start gap-2 rounded-lg bg-surface-container-low px-3 py-2 font-body text-[13px] text-on-surface">
                   <span className="material-symbols-outlined text-[18px] text-primary" aria-hidden="true">lightbulb</span>
                   <span>
-                    {nearMiss} unanswered {nearMiss === 1 ? "question" : "questions"} nearly matched an entry (marked <strong>Nearly matched</strong> below).
-                    If that entry does answer it, add the caller&apos;s wording to the entry, or answer the question in &ldquo;Questions Sophie couldn&apos;t answer&rdquo;.
-                  </span>
+                    {nearMiss} unanswered {nearMiss === 1 ? "question" : "questions"} nearly matched an entry (marked <strong>Nearly matched</strong>{` below). If that entry does answer it, add the caller's wording to the entry, or answer the question in “Questions ${agentLabel} couldn't answer”.`}</span>
                 </p>
               )}
               {summary.keywordOnly > 0 && (
@@ -176,7 +174,7 @@ export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
                       <tr key={timing.step} className={`border-t border-outline-variant ${timing.step === "total" ? "font-semibold text-on-surface" : "text-on-surface"}`}>
                         <td className="py-1.5 pr-2">
                           <span className="block">{STEP_LABEL[timing.step].title}</span>
-                          <span className="block text-[11px] font-normal text-on-surface-variant">{STEP_LABEL[timing.step].hint}</span>
+                          <span className="block text-[11px] font-normal text-on-surface-variant">{withAgentName(STEP_LABEL[timing.step].hint, agentLabel)}</span>
                         </td>
                         <td className="py-1.5 pr-2 text-right tabular-nums">{milliseconds(timing.p50)}</td>
                         <td className="py-1.5 pr-2 text-right tabular-nums">{milliseconds(timing.p95)}</td>
@@ -190,7 +188,7 @@ export function AiSearchActivity({ fetcher }: { fetcher: Fetcher }) {
 
             {/* Most used entries */}
             <div>
-              <h4 className="mb-2 font-body text-[13px] font-semibold text-on-surface">Entries Sophie used most</h4>
+              <h4 className="mb-2 font-body text-[13px] font-semibold text-on-surface">{`Entries ${agentLabel} used most`}</h4>
               {summary.topEntries.length === 0 ? (
                 <p className="font-body text-[12px] text-on-surface-variant">None yet.</p>
               ) : (

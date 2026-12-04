@@ -6,6 +6,7 @@ import {INVOICE_RESPONSE_LABELS,type InvoiceCollectionHold,type InvoiceCustomerR
 import { useCallback, useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type InvoiceCall = { id: string; attemptedAt: number; scheduledAt?: number | null; source?:string|null; status: string; reason?: string | null; callId: string | null; responses: string[]; customerResponse?:InvoiceCustomerResponse|null };
 type InvoiceCalls = { collectionHold?:InvoiceCollectionHold|null; canResumeHold?:boolean; routes: string[]; canCall: boolean; unavailableReason: string | null; destination: string | null; history: InvoiceCall[] };
@@ -18,6 +19,7 @@ const labels: Record<string, string> = {
 export function InvoiceCallPanel({ invoiceId, customer, customerNumber, overdue, timeZone }: {
   invoiceId: string; customer: string; customerNumber: string; overdue: boolean; timeZone?: string | null;
 }) {
+  const agentLabel = useAgentName();
   const { user, role } = useAuth();
   const [data, setData] = useState<InvoiceCalls | null>(null);
   const [did, setDid] = useState("");
@@ -91,7 +93,7 @@ export function InvoiceCallPanel({ invoiceId, customer, customerNumber, overdue,
   const route = did || (data?.routes.length === 1 ? data.routes[0] : "");
   async function callCustomer() {
     if (!user || !route || !data?.canCall || !data.destination || busy || awaitingTranscript || customerOptedOut !== false ||
-        !window.confirm(`Have Sophie call ${customer} at ${data.destination} about this overdue invoice?`)) return;
+        !window.confirm(`Have ${agentLabel} call ${customer} at ${data.destination} about this overdue invoice?`)) return;
     setBusy(true);
     setError("");
     try {
@@ -125,7 +127,7 @@ export function InvoiceCallPanel({ invoiceId, customer, customerNumber, overdue,
     if (!user || !customerNumber || customerOptedOut === null || savingPreference) return;
     const next = !customerOptedOut;
     if (!window.confirm(next
-      ? `Block Sophie from calling ${customer}?`
+      ? `Block ${agentLabel} from calling ${customer}?`
       : `Only clear this block if the customer asked to receive calls again. Clear it for ${customer}?`)) return;
     setSavingPreference(true);
     setError("");
@@ -145,7 +147,7 @@ export function InvoiceCallPanel({ invoiceId, customer, customerNumber, overdue,
   if (role !== "business_owner" || (!overdue && !data?.history.length && !data?.collectionHold)) return null;
   return <section className="space-y-2 rounded-xl border border-outline-variant/40 bg-surface-container-lowest p-3 text-sm">
     <div className="flex items-center justify-between gap-2">
-      <h3 className="font-semibold">Sophie invoice calls</h3>
+      <h3 className="font-semibold">{`${agentLabel} invoice calls`}</h3>
       <button type="button" className="text-primary underline" onClick={() => void load()}>Refresh call history</button>
     </div>
     {data?.collectionHold ? <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-amber-950">
@@ -164,20 +166,20 @@ export function InvoiceCallPanel({ invoiceId, customer, customerNumber, overdue,
       </select>}
       <button type="button" disabled={!data?.canCall || !route || busy || awaitingTranscript || customerOptedOut !== false} onClick={() => void callCustomer()}
         className="rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary disabled:opacity-50">
-        {busy ? "Calling…" : customerOptedOut ? "Customer opted out" : "Call with Sophie"}
+        {busy ? "Calling…" : customerOptedOut ? "Customer opted out" : `Call with ${agentLabel}`}
       </button>
     </div>}
-    {overdue && !data && !error && <p role="status">Checking Sophie call settings…</p>}
+    {overdue && !data && !error && <p role="status">{`Checking ${agentLabel} call settings…`}</p>}
     {overdue && data?.unavailableReason && <p>{data.unavailableReason}</p>}
     {overdue && customerNumber && <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant/50 pt-2">
       <span className="text-xs text-on-surface-variant">{customerOptedOut === null ? "Checking call preference…"
-        : customerOptedOut ? "Customer is blocked from Sophie calls." : "Customer can receive Sophie calls."}</span>
+        : customerOptedOut ? `Customer is blocked from ${agentLabel} calls.` : `Customer can receive ${agentLabel} calls.`}</span>
       <button type="button" disabled={customerOptedOut === null || savingPreference} onClick={() => void updateCallPreference()}
         className="rounded-lg border border-outline-variant px-2.5 py-1.5 text-xs font-semibold disabled:opacity-50">
-        {savingPreference ? "Saving…" : customerOptedOut ? "Allow Sophie calls" : "Block Sophie calls"}
+        {savingPreference ? "Saving…" : customerOptedOut ? `Allow ${agentLabel} calls` : `Block ${agentLabel} calls`}
       </button>
     </div>}
-    {customerOptedOut && overdue && <p className="text-xs text-error">Sophie cannot call this customer while the block is active.</p>}
+    {customerOptedOut && overdue && <p className="text-xs text-error">{`${agentLabel} cannot call this customer while the block is active.`}</p>}
     {awaitingTranscript && <p role="status">Waiting for the call outcome or transcript.</p>}
     {error && <p role="alert" className="text-error">{error}</p>}
     {data?.history.map(call => <div key={call.id} className="space-y-1 border-t border-outline-variant/50 pt-2">

@@ -30,12 +30,12 @@ export type PilotItem = {
 };
 
 const TEXT: Record<PilotItemId, { label: string; hint: string }> = {
-  service_area: { label: "Where you work", hint: "Settings, Service areas. Add the suburbs, towns or regions you serve; Sophie checks job addresses against them." },
+  service_area: { label: "Where you work", hint: "Settings, Service areas. Add the suburbs, towns or regions you serve; your assistant checks job addresses against them." },
   trading_identity: { label: "Your trading name and the sender name customers see", hint: "Add your business name to your business profile (Settings). Replies show it, or what you set under \"How replies show your business\"." },
   contact_number: { label: "The phone number replies may quote", hint: "Add a local business phone number to your business profile (Settings), or set one under \"How replies show your business\"." },
-  opening_hours: { label: "Your opening days and hours", hint: "Settings, working hours. Sophie only replies in these hours." },
-  services_solar: { label: "The services you offer, including whether you install solar", hint: "Add your services to Knowledge and publish them. Until then, Sophie says she can't confirm a service." },
-  inspection_fees: { label: "What a site inspection costs (or that it is free)", hint: "Add it to Knowledge and publish it. Until then, Sophie says the cost needs checking." },
+  opening_hours: { label: "Your opening days and hours", hint: "Settings, working hours. your assistant only replies in these hours." },
+  services_solar: { label: "The services you offer, including whether you install solar", hint: "Add your services to Knowledge and publish them. Until then, your assistant says it can't confirm a service." },
+  inspection_fees: { label: "What a site inspection costs (or that it is free)", hint: "Add it to Knowledge and publish it. Until then, your assistant says the cost needs checking." },
   photo_pricing: { label: "When you can price a job from photos", hint: "Add it to Knowledge and publish it (even if the answer is that you never do)." },
   supplied_fittings: { label: "Whether customers may supply their own fittings", hint: "Add your policy to Knowledge and publish it (even if you decide case by case)." },
   urgent_contact: { label: "How to reach you urgently", hint: "Add your urgent or after-hours contact to Knowledge and publish it." },
@@ -70,10 +70,10 @@ export function pilotChecklist(input: PilotInput): PilotItem[] {
 
 export const pilotReady = (items: readonly PilotItem[]) => items.every((item) => item.done);
 
-/** "Before Sophie acts on her own, set up: where you work; ..." for the owner when something is missing. */
+/** "Before your assistant acts alone, set up: where you work; ..." for the owner when something is missing. */
 export function missingSentence(items: readonly PilotItem[]): string {
   const missing = items.filter((item) => !item.done).map((item) => item.label.charAt(0).toLowerCase() + item.label.slice(1));
-  return missing.length === 0 ? "" : `Before Sophie acts on her own, set up: ${missing.join("; ")}.`;
+  return missing.length === 0 ? "" : `Before your assistant acts alone, set up: ${missing.join("; ")}.`;
 }
 
 /** `AI_EMAIL_SKIP_PILOT_CHECKLIST=true` lets a developer try Sophie's own switches without the checklist. Never for a pilot. */

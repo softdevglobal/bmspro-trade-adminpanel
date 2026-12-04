@@ -7,6 +7,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { closedComplaintsVoice, complaintsVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type CaseView = {
   id: string;
@@ -44,6 +45,7 @@ const BUTTON = "inline-flex h-9 items-center justify-center rounded-lg px-3 text
  * or close a case. Nothing here is ever sent to the customer.
  */
 export function ComplaintCases({ refreshKey }: { refreshKey: number }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const profile = useBusinessProfile();
   const [cases, setCases] = useState<CaseView[] | null>(null);
@@ -168,7 +170,7 @@ export function ComplaintCases({ refreshKey }: { refreshKey: number }) {
               <button type="button" disabled={busyId === item.id} onClick={() => void finish(item, "close")} className={`${BUTTON} border border-outline-variant bg-white text-on-surface`}>Close without resolving</button>
             </div>
             {item.status !== "revisit_booked" && item.status !== "follow_up" ? <ComplaintReturnVisit caseId={item.id} status={item.status} offered={item.offered} onChanged={() => setVersion((value) => value + 1)} /> : null}
-            <p className="text-[11px] text-on-surface-variant">Sophie never admits fault, offers money or contacts your team about this. You decide what happens next.</p>
+            <p className="text-[11px] text-on-surface-variant">{`${agentLabel} never admits fault, offers money or contacts your team about this. You decide what happens next.`}</p>
           </li>
         ))}
       </ul>
@@ -187,6 +189,7 @@ type ClosedView = {
  * here can be changed or sent. Open cases stay on the Sophie tab until you resolve or close them.
  */
 export function ComplaintHistory({ refreshKey = 0 }: { refreshKey?: number }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const profile = useBusinessProfile();
   const [cases, setCases] = useState<ClosedView[] | null>(null);
@@ -208,7 +211,7 @@ export function ComplaintHistory({ refreshKey = 0 }: { refreshKey?: number }) {
   const when = (at: number) => formatInPlatformTimeZone(at, { dateStyle: "medium", timeStyle: "short" }, profile?.timezone);
   if (failed) return <p role="alert" className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-error">Could not load the complaints. Try again in a moment.</p>;
   if (!cases) return <p className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-on-surface-variant">Loading complaints…</p>;
-  if (cases.length === 0) return <p className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-on-surface-variant">No finished complaints yet. When you resolve or close a complaint on the Sophie tab, it moves here.</p>;
+  if (cases.length === 0) return <p className="rounded-xl border border-outline-variant px-4 py-3 text-[13px] text-on-surface-variant">{`No finished complaints yet. When you resolve or close a complaint on the ${agentLabel} tab, it moves here.`}</p>;
   return (
     <section className="space-y-3">
       <h3 className="font-display text-[15px] font-semibold text-on-surface">Resolved and closed complaints ({cases.length})</h3>

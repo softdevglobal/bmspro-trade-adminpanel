@@ -3,6 +3,7 @@ import { availabilityArguments, inspectionArguments, voiceCustomerMatches, voice
 import { parseInspectionRequestInput, type InspectionRequestInput, type InspectionRequestDetail } from "@/lib/inspection/types";
 import { runVoiceOperation, voiceOperationStore } from "./operation";
 import type { VoiceBusiness } from "../../config";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 export interface VoiceBookingDependencies {
   business(): Promise<Record<string, unknown>>;
@@ -96,9 +97,11 @@ export async function createVoiceBookingTools(binding: VoiceBusiness, business: 
     created: request => {
       schedule("inspection-audit", async () => {
         const { logAuditEvent } = await import("@/lib/audit/server");
+        const { adminDb } = await import("@/lib/firebase/admin");
+        const agent = await agentNameFor(adminDb, binding.businessId);
         await logAuditEvent({ businessId: binding.businessId, category: "inspection", action: "inspection.created",
-          actor: { uid: null, role: "call_center", name: "Sophie (voice)", email: null }, source: "system",
-          summary: `Inspection ${request.requestCode || request.id} submitted by Sophie.`, targetId: request.id, targetLabel: request.serviceName || request.customRequest?.title || null });
+          actor: { uid: null, role: "call_center", name: `${agent} (voice)`, email: null }, source: "system",
+          summary: `Inspection ${request.requestCode || request.id} submitted by ${agent}.`, targetId: request.id, targetLabel: request.serviceName || request.customRequest?.title || null });
       });
       schedule("sophie-owner-alert", async () => {
         const { sendSophieInspectionOwnerAlert } = await import("@/lib/notifications/sophie-owner-alert");

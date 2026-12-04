@@ -1,6 +1,7 @@
 import type { HoursAnswer } from "./hours";
 import type { StatusFact } from "./status";
 import { greetingFor, type EmailStyle } from "./style";
+import { agentName } from "../agent-identity";
 
 /**
  * Sophie's built-in reply templates (docs/sophie-email-learning-and-auto-reply.md §8.1 R1, §8.3,
@@ -9,7 +10,7 @@ import { greetingFor, type EmailStyle } from "./style";
  * guess. The words are fixed here: no AI writes any part of them.
  *
  * Every reply follows the house format in docs/email/Sophie-Sample-Customer-Emails-and-Expected-Replies.md:
- * "Hi {name},", the answer, the owner's sign-off ("Thanks,"), then "Sophie" and the business name.
+ * "Hi {name},", the answer, the owner's sign-off ("Thanks,"), then the agent's name and the business name.
  */
 
 export const REPLY_TEMPLATE_IDS = [
@@ -52,6 +53,8 @@ export const isReplyTemplate = (value: unknown): value is ReplyTemplateId | Cust
 /** Facts from records. Null or empty means "not known". */
 export type ReplyFacts = {
   businessName: string | null;
+  /** The name the owner gave their agent: it signs the reply. Left out means the default. */
+  agentName?: string | null;
   businessPhone: string | null;
   ownerFirstName: string | null;
   /** From the customer record (verified) or the details the owner confirmed on the card. */
@@ -388,7 +391,8 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
     bookingCode: clean(rawFacts.bookingCode, 40),
     customBody: isCustomTemplate(id) ? clean(rawFacts.customBody, 700) : null,
     groundedBody: id === "grounded_answer" ? cleanBlock(rawFacts.groundedBody, 1200) : null,
-    safetyBody: id === "safety_holding" ? cleanBlock(rawFacts.safetyBody, SAFETY_REPLY_MAX) : null,
+    // The suggested safety wording introduces the agent by name; wording saved before a rename follows it.
+    safetyBody: id === "safety_holding" ? cleanBlock(rawFacts.safetyBody, SAFETY_REPLY_MAX)?.replace(/\bThis is Sophie, the AI assistant\b/g, `This is ${agentName(rawFacts.agentName)}, the AI assistant`) ?? null : null,
     freeTimes: (rawFacts.freeTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
     offerTimes: (rawFacts.offerTimes ?? []).map((time) => clean(time, 80)).filter((time): time is string => !!time).slice(0, 3),
   };
@@ -402,9 +406,9 @@ export function renderReply(id: TemplateId | CustomTemplateRef, rawFacts: ReplyF
   const written = composed && composable(id) ? cleanBlock(composed, 1500) : null;
   const middle = written ?? own;
   // The house format (docs/email/Sophie-Sample-Customer-Emails-and-Expected-Replies.md): a greeting, the
-  // answer, the sign-off, then "Sophie" and the business name. No "AI assistant", no marketing, no footer.
+  // answer, the sign-off, then the agent's name and the business name. No "AI assistant", no marketing, no footer.
   // "STOP" and "person" replies still work (replies.ts applyReplyCommand); they just aren't advertised.
-  const signature = `Sophie\n${facts.businessName}`;
+  const signature = `${agentName(facts.agentName)}\n${facts.businessName}`;
   // A safety reply leads with the instruction, by name, and has no pleasantries (sample CR-23).
   const body = id === "safety_holding"
     ? [middle, "", signature].join("\n")

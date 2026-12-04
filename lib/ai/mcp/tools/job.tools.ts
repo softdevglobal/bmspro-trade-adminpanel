@@ -8,6 +8,7 @@ import type { AiJobVisitPlan } from "@/lib/team/ai-assignment-server";
 import { runVoiceOperation, voiceOperationStore } from "./operation";
 import type { VoiceBusiness } from "../../config";
 import type { Transaction } from "firebase-admin/firestore";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 type PlannedVisit = Extract<AiJobVisitPlan, { ok: true }>;
 type JobInput = { serviceId: string; durationMinutes: number; customer: InspectionCustomer; customerId: string | null; address: InspectionAddress; customerNotes: string };
@@ -229,7 +230,8 @@ export async function createVoiceJobTools(binding: VoiceBusiness, business: Voic
     import("@/lib/firebase/admin"), import("@/lib/team/ai-assignment-server"), import("@/lib/bookings/server"),
     import("@/lib/calendar/slot-occupancy"), import("@/lib/bookings/map-booking-doc"),
   ]);
-  const sophie = { uid: null, role: "call_center" as const, name: "Sophie (voice)", email: null };
+  const agent = await agentNameFor(adminDb, binding.businessId);
+  const sophie = { uid: null, role: "call_center" as const, name: `${agent} (voice)`, email: null };
   const storedPreferences = (slots: VoiceJobSlot[]): InspectionSlot[] => slots.map((slot) => ({
     date: slot.date, timeRange: slot.timeRange,
     ...(slot.startTime ? { startTime: slot.startTime } : {}),
@@ -311,7 +313,7 @@ export async function createVoiceJobTools(binding: VoiceBusiness, business: Voic
       schedule("job-request-audit", async () => {
         const { logAuditEvent } = await import("@/lib/audit/server");
         await logAuditEvent({ businessId: binding.businessId, category: "inspection", action: "inspection.created", actor: sophie, source: "system",
-          summary: `Job request ${request.requestCode || request.id} saved by Sophie for scheduling: ${reason}`, targetId: request.id, targetLabel: request.serviceName });
+          summary: `Job request ${request.requestCode || request.id} saved by ${agent} for scheduling: ${reason}`, targetId: request.id, targetLabel: request.serviceName });
       });
       schedule("sophie-job-request-alert", async () => {
         const { sendSophieInspectionOwnerAlert } = await import("@/lib/notifications/sophie-owner-alert");
@@ -333,8 +335,8 @@ export async function createVoiceJobTools(binding: VoiceBusiness, business: Voic
       if (kind !== "booked") schedule(`job-${kind}-audit`, async () => {
         const { logAuditEvent } = await import("@/lib/audit/server");
         await logAuditEvent({ businessId: binding.businessId, category: "booking", action: kind === "cancelled" ? "booking.cancelled" : "booking.rescheduled",
-          actor: sophie, source: "system", summary: kind === "cancelled" ? `Job ${code} cancelled by Sophie at the caller's request${reason ? `: ${reason}` : ""}.`
-            : `Job ${code} rescheduled by Sophie to ${booking.scheduledSlot?.date} ${booking.scheduledStartTime}–${booking.scheduledEndTime}.`,
+          actor: sophie, source: "system", summary: kind === "cancelled" ? `Job ${code} cancelled by ${agent} at the caller's request${reason ? `: ${reason}` : ""}.`
+            : `Job ${code} rescheduled by ${agent} to ${booking.scheduledSlot?.date} ${booking.scheduledStartTime}–${booking.scheduledEndTime}.`,
           targetId: booking.id, targetLabel: booking.bookingCode ?? null });
       });
       schedule(`sophie-job-${kind}-alert`, async () => {

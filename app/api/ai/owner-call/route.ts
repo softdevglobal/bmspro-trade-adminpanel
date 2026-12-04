@@ -103,14 +103,14 @@ export async function POST(request: Request) {
     const bridge = bridgeEndpoint();
     const secret = process.env.AI_VOICE_BRIDGE_SECRET?.trim() ?? "";
     if (!bridge || secret.length < 32 || /[\r\n]|YOUR_|REPLACE_/.test(secret)) {
-      return error("The Sophie voice bridge is not configured on the Trade server.", 503);
+      return error("The assistant voice bridge is not configured on the Trade server.", 503);
     }
     const offer = await readOffer(request);
     if (!offer) return error("A valid voice connection offer is required.", 400);
     const chatMode = request.headers.get("x-sophie-mode") === "chat";
     const deepgram = !chatMode && process.env.AI_OWNER_VOICE_DEEPGRAM_ENABLED === "true";
     const publicAudio = deepgram ? browserAudioEndpoint() : null;
-    if (deepgram && !publicAudio) return error("Configure the secure Sophie browser audio endpoint on Trade.", 503);
+    if (deepgram && !publicAudio) return error("Configure the secure assistant browser audio endpoint on Trade.", 503);
     if (deepgram) bridge.pathname = "/owner-voice/deepgram-session";
     if (!await consumeRateLimits([{ key: `owner-voice:start:${auth.uid}`, limit: 8, windowMs: 600_000 }])) {
       return error("Too many voice sessions started. Try again in a few minutes.", 429);
@@ -223,7 +223,7 @@ export async function POST(request: Request) {
               : response.status === 429
                 ? "Another owner audio session may still be active. Close it and try again."
                 : "Check the bridge service logs.";
-        return error(`Sophie audio session setup failed (bridge HTTP ${response.status}). ${reason}`,
+        return error(`Assistant audio session setup failed (bridge HTTP ${response.status}). ${reason}`,
           response.status === 429 ? 429 : 502);
       }
       const ticket = await response.json();
@@ -234,17 +234,17 @@ export async function POST(request: Request) {
       const bridgeError = response.headers.get("x-bms-voice-error");
       const knownError = ["bridge_authorization", "instructions_limit", "tool_whitelist", "realtime_rejected"].includes(bridgeError ?? "") ? bridgeError : null;
       console.error("[owner-voice] Voice bridge connection rejected", { status: response.status, code: knownError });
-      if (response.status === 401) return error("Sophie voice bridge authorization failed. Check that Trade and the bridge use the same bridge secret.", 502);
+      if (response.status === 401) return error("Voice bridge authorization failed. Check that Trade and the bridge use the same bridge secret.", 502);
       if (knownError === "tool_whitelist") return error("The voice bridge does not support Trade's enabled tools. Upload the updated trade-owner-voice.mjs and restart the bridge.", 502);
-      if (knownError === "instructions_limit") return error("The Sophie session instructions exceed the voice bridge limit. Check the Trade session configuration.", 502);
-      if (response.status === 400) return error("The voice bridge rejected the session setup. Update trade-owner-voice.mjs, restart the bridge, and open a new Sophie session. If it continues, check the bridge validation limits.", 502);
+      if (knownError === "instructions_limit") return error("The assistant session instructions exceed the voice bridge limit. Check the Trade session configuration.", 502);
+      if (response.status === 400) return error("The voice bridge rejected the session setup. Update trade-owner-voice.mjs, restart the bridge, and open a new voice session. If it continues, check the bridge validation limits.", 502);
       if (knownError === "realtime_rejected") return error("The voice bridge could not establish the OpenAI voice connection. Check the bridge log for the upstream status.", 502);
-      return error("Sophie could not start a session through the voice bridge.", 502);
+      return error("Your assistant could not start a session through the voice bridge.", 502);
     }
     return new Response(await response.text(), {
       headers: { "Content-Type": "application/sdp", "Cache-Control": "no-store" },
     });
   } catch {
-    return error("Sophie voice is temporarily unavailable.", 503);
+    return error("The assistant voice is temporarily unavailable.", 503);
   }
 }

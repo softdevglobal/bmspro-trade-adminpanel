@@ -124,7 +124,7 @@ export const openComplaintCaseAction: ActionHandler = {
     return {
       status: "done",
       summary: opened.created
-        ? `Opened a complaint case, ${where}${OWNER_ONLY.includes(result?.complaintType as ComplaintType) ? " (for you only)" : ""}. It's under Emails → Sophie.${asked}`
+        ? `Opened a complaint case, ${where}${OWNER_ONLY.includes(result?.complaintType as ComplaintType) ? " (for you only)" : ""}. It's under Emails, in your assistant's tab.${asked}`
         : "The complaint case was already open.",
     };
   },

@@ -26,6 +26,7 @@ import { writeBusinessWorkingHoursCache } from "@/lib/calendar/use-business-work
 import type { BusinessModuleSettings as BusinessModuleSettingsType } from "@/lib/business/module-settings";
 import type { AuTimezone } from "@/lib/onboarding/types";
 import { useEffect, useMemo, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 export type ProfileFormState = {
   businessName: string;
@@ -53,6 +54,7 @@ type ProfileMeta = {
 };
 
 export function BusinessSettingsPanel() {
+  const agentLabel = useAgentName();
   const { user, businessId } = useAuth();
   const liveProfile = useBusinessProfile();
   const [metaLoading, setMetaLoading] = useState(true);
@@ -270,7 +272,7 @@ export function BusinessSettingsPanel() {
         onSaved={handleSlotCapacitySaved}
       />
 
-      <SettingsSection title="Sophie settings" icon="smart_toy">
+      <SettingsSection title={`${agentLabel} settings`} icon="smart_toy">
         <div className="space-y-5">
           <BusinessAiBookingSettings
             enabled={meta.sophieBookingAuthority}

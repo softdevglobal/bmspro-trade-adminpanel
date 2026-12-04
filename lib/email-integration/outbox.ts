@@ -698,7 +698,7 @@ export async function processOutboxItem(outboxId: string): Promise<EmailOutboxSt
     return finish("held", "held", {
       errorCode: sophie ? "agent_not_allowed" : "permission_revoked",
       safeErrorDetail: sophie
-        ? "Sophie's email actions are switched off or paused, so this was held. Resume it when you're ready."
+        ? "Your assistant's email actions are switched off or paused, so this was held. Resume it when you're ready."
         : "The person who queued this email can no longer send email.",
     });
   }

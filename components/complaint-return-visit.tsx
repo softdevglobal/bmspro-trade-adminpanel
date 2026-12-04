@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { ReturnVisitPreview } from "@/lib/ai/email/complaints/return-visit";
 import { returnVisitVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
 
@@ -26,6 +27,7 @@ const BUTTON = "inline-flex h-9 items-center justify-center rounded-lg px-3 text
  * linking the visit once you've booked it in the calendar. Sophie books nothing and moves no money.
  */
 export function ComplaintReturnVisit({ caseId, status, offered = [], onChanged }: { caseId: string; status: string; offered?: { date: string; startTime: string; endTime: string; label: string }[]; onChanged: () => void }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [preview, setPreview] = useState<ReturnVisitPreview | null>(null);
@@ -142,14 +144,14 @@ export function ComplaintReturnVisit({ caseId, status, offered = [], onChanged }
                   <p className="text-[12px] font-semibold text-on-surface">Your compensation guide</p>
                   {preview.compensation.map((item) => (
                     <p key={item.label} className="text-[12px] text-on-surface-variant">
-                      {item.label}: {item.verdict === "applies" ? `applies. You could ${item.proposal}. Do it yourself in Invoices; Sophie never changes an invoice.` : item.verdict === "unknown" ? `I can't tell. ${item.why}` : "doesn't apply."}
+                      {item.label}: {item.verdict === "applies" ? `applies. You could ${item.proposal}. Do it yourself in Invoices; ${agentLabel} never changes an invoice.` : item.verdict === "unknown" ? `I can't tell. ${item.why}` : "doesn't apply."}
                     </p>
                   ))}
                 </div>
               ) : null}
 
               {!preview.policyApproved ? (
-                <p className="text-[12px] text-on-surface-variant">{preview.noSlotsReason ?? "Approve your return-visit rule in Settings → Sophie to see free times."}</p>
+                <p className="text-[12px] text-on-surface-variant">{preview.noSlotsReason ?? `Approve your return-visit rule in Settings → ${agentLabel} to see free times.`}</p>
               ) : (
                 <>
                   <p className="text-[12px] text-on-surface-variant">{preview.policyText}</p>

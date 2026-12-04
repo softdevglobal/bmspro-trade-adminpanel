@@ -2,6 +2,7 @@ import { findCustomerArguments, registerCustomerArguments, voiceCustomerMatches,
   type VoiceActionResult, type VoiceCustomerInput, type ScheduleVoiceTask } from "./action-schemas";
 import { runVoiceOperation, voiceOperationStore } from "./operation";
 import type { VoiceBusiness } from "../../config";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 type CustomerRecord = { id: string; data: Record<string, unknown> };
 export interface VoiceCustomerDependencies {
@@ -81,9 +82,11 @@ export async function createVoiceCustomerTools(binding: VoiceBusiness, business:
       });
       schedule("customer-audit", async () => {
         const { logAuditEvent } = await import("@/lib/audit/server");
+        const { adminDb } = await import("@/lib/firebase/admin");
+        const agent = await agentNameFor(adminDb, binding.businessId);
         await logAuditEvent({ businessId: binding.businessId, category: "customer", action: "customer.created",
-          actor: { uid: null, role: "call_center", name: "Sophie (voice)", email: null }, source: "system",
-          summary: "Customer account created by Sophie with caller consent.", targetId: id, targetLabel: customer.fullName });
+          actor: { uid: null, role: "call_center", name: `${agent} (voice)`, email: null }, source: "system",
+          summary: `Customer account created by ${agent} with caller consent.`, targetId: id, targetLabel: customer.fullName });
       });
     },
   });

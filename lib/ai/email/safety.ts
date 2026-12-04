@@ -11,6 +11,7 @@ import { sendTemplateReply } from "./actions/reply";
 import { EMAIL_TRIAGE_COLLECTION } from "./collections";
 import { getEmailSettings, safetyReplyApproved } from "./settings";
 import type { EmailTriageResult } from "./types";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 /**
  * Safety emails (docs/sophie-email-learning-and-auto-reply.md §10.5): sparks, gas, water near
@@ -99,7 +100,7 @@ export async function scanSafetyAcknowledgements(
     if (count >= SAFETY_MAX_PUSHES || (last !== null && now - last < SAFETY_REPUSH_MS)) continue;
     await pushOwner(String(row.businessId), {
       title: "A safety email still needs you",
-      body: "Someone reported something unsafe. Open Emails → Sophie and answer it.",
+      body: `Someone reported something unsafe. Open Emails → ${await agentNameFor(db, String(row.businessId))} and answer it.`,
       data: { type: "email_safety", link: "/dashboard/emails?tab=sophie", triageId: doc.id },
     }).catch((error) => console.error("[safety] repeat push failed", (error as Error)?.name));
     await doc.ref.set({ safetyPushCount: count + 1, safetyPushedAt: Timestamp.fromMillis(now) }, { merge: true });

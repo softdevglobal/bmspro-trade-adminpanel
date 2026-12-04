@@ -26,7 +26,7 @@ const FLAG_LABELS: Record<EmailRiskFlag, string> = {
   legal: "Mentions legal action",
   safety: "Safety",
   hardship: "Hardship",
-  asks_to_change_rules: "Has instructions for Sophie (ignored)",
+  asks_to_change_rules: "Has instructions for your assistant (ignored)",
   personal: "Personal",
 };
 

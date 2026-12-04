@@ -15,6 +15,7 @@ import {
   matchByName, parseWeekdays, STAFF_FORM_SECTIONS, staffFormVoice, staffPageVoice, type StaffFormArgs, type VoiceResult,
 } from "@/lib/ai/owner-call/owner-team";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const STEPS = ["Details", "Role & schedule", "Review"] as const;
 
@@ -941,6 +942,7 @@ function StaffSetupStepContent({
   onPhotoSelected: (file: File) => void;
   onPhotoRemoved: () => void;
 }) {
+  const agentLabel = useAgentName();
   if (currentStep === 1) {
     const fieldErrors = getDetailsFieldErrors(form);
 
@@ -1077,7 +1079,7 @@ function StaffSetupStepContent({
           voiceSection="services"
           icon="calendar_month"
           title="Services this staff member can perform"
-          subtitle="Choose the services Sophie can assign to this person. Leave all unchecked to exclude them from automatic assignment."
+          subtitle={`Choose the services ${agentLabel} can assign to this person. Leave all unchecked to exclude them from automatic assignment.`}
         >
           {serviceChoiceError ? <p role="alert" className="text-sm text-red-600">{serviceChoiceError}</p> : null}
           <div className="grid gap-2 sm:grid-cols-2">

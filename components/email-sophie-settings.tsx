@@ -15,6 +15,7 @@ import { EMAIL_KIND_LABELS, KINDS_ALWAYS_ON } from "@/lib/ai/email/labels";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Settings = { available: boolean; enabled?: boolean; enabledAt?: number | null; paused?: boolean; summaryHour?: number;
   /** The owner lets Sophie send checked answers from published knowledge herself (§8.4). */
@@ -72,23 +73,21 @@ const hourLabel = (hour: number) => `${hour % 12 === 0 ? 12 : hour % 12} ${hour 
  * settings and profile, or from its published knowledge (where Sophie finds her answers). To tick one, fill it in there.
  */
 function PilotChecklist({ items, ready }: { items: PilotItem[] | undefined; ready: boolean }) {
+  const agentLabel = useAgentName();
   if (!items) return null;
   const left = items.filter((item) => !item.done).length;
   return (
     <details className="rounded-xl border border-outline-variant px-3 py-3" open={!ready}>
-      <summary className="cursor-pointer text-sm font-semibold text-on-surface">
-        Before Sophie acts on her own {ready ? "(all set)" : `(${left} to go)`}
+      <summary className="cursor-pointer text-sm font-semibold text-on-surface">{`Before ${agentLabel} acts on her own `}{ready ? "(all set)" : `(${left} to go)`}
       </summary>
-      <p className="mt-1 text-xs text-on-surface-variant">
-        Sophie never guesses. Until each of these is in place, she only drafts replies for you to send, and the switches below that let her act alone stay off.
-      </p>
+      <p className="mt-1 text-xs text-on-surface-variant">{`${agentLabel} never guesses. Until each of these is in place, she only drafts replies for you to send, and the switches below that let her act alone stay off.`}</p>
       <ul className="mt-2 space-y-2">
         {items.map((item) => (
           <li key={item.id} className="flex items-start gap-2 text-[13px] text-on-surface">
             <span aria-hidden className={`mt-0.5 inline-block h-4 w-4 shrink-0 rounded-full border text-center text-[10px] leading-[14px] ${item.done ? "border-primary bg-primary text-on-primary" : "border-outline-variant"}`}>{item.done ? "✓" : ""}</span>
             <span>
               <span className="block font-semibold">{item.label}</span>
-              <span className="block text-xs text-on-surface-variant">{item.done ? (item.how === "knowledge" ? "Found in your published knowledge, so Sophie can use it." : "Set.") : item.hint}</span>
+              <span className="block text-xs text-on-surface-variant">{item.done ? (item.how === "knowledge" ? `Found in your published knowledge, so ${agentLabel} can use it.` : "Set.") : item.hint}</span>
             </span>
           </li>
         ))}
@@ -149,6 +148,7 @@ function IdentityEditor({ identity, defaults, saving, onSave }: {
  * Also the sender lists, the types Sophie leaves alone, and the rules she learnt (step 7).
  */
 export function EmailSophieSettings() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const profile = useBusinessProfile();
   const [settings, setSettings] = useState<Settings | null>(null);
@@ -183,7 +183,7 @@ export function EmailSophieSettings() {
         body: JSON.stringify(patch),
       });
       const result = await response.json();
-      if (!response.ok) throw new Error(result.error ?? "Could not save Sophie's email settings.");
+      if (!response.ok) throw new Error(result.error ?? `Could not save ${agentLabel}'s email settings.`);
       // PATCH sends the safety wording back only when it changed; otherwise keep the one already shown.
       // A saved style answers the suggestion; "Not now" is a separate call.
       setSettings((current) => ({
@@ -194,7 +194,7 @@ export function EmailSophieSettings() {
         styleSuggestion: patch.style ? null : current?.styleSuggestion ?? null,
       }));
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "Could not save Sophie's email settings.");
+      setError(cause instanceof Error ? cause.message : `Could not save ${agentLabel}'s email settings.`);
     } finally {
       setSaving(false);
     }
@@ -216,35 +216,31 @@ export function EmailSophieSettings() {
       <h4 className="font-display text-sm font-semibold text-on-surface">Email</h4>
       <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
         <span>
-          <span className="block text-sm font-semibold text-on-surface">Sophie sorts new email</span>
+          <span className="block text-sm font-semibold text-on-surface">{`${agentLabel} sorts new email`}</span>
           <span className="block text-xs text-on-surface-variant">
             {since
               ? `On since ${since}. Only email that arrives after this is sorted.`
-              : "Sophie sorts email that arrives after you switch this on, and asks you what to do. Email you already have is left alone. Needs a connected mailbox with inbox access."}
+              : `${agentLabel} sorts email that arrives after you switch this on, and asks you what to do. Email you already have is left alone. Needs a connected mailbox with inbox access.`}
           </span>
         </span>
-        <input type="checkbox" role="switch" aria-label="Sophie sorts new email" checked={settings.enabled === true}
+        <input type="checkbox" role="switch" aria-label={`${agentLabel} sorts new email`} checked={settings.enabled === true}
           disabled={saving} onChange={event => void save({ enabled: event.target.checked })}
           className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
       </label>
       {settings.enabled && settings.groundedAutoSendAvailable && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
-            <span className="block text-sm font-semibold text-on-surface">Sophie answers general questions herself</span>
-            <span className="block text-xs text-on-surface-variant">
-              When someone asks about your services, areas or policies and your published knowledge covers it, Sophie sends the answer without asking you.
-              She only uses what you published, checks every sentence, and replies at most 5 times a day in one conversation, at any time of day.
-              If your knowledge doesn&apos;t cover it, or she isn&apos;t sure, it comes to you as a card. Pause stops it at once.
-            </span>
+            <span className="block text-sm font-semibold text-on-surface">{`${agentLabel} answers general questions herself`}</span>
+            <span className="block text-xs text-on-surface-variant">{`When someone asks about your services, areas or policies and your published knowledge covers it, ${agentLabel} sends the answer without asking you. She only uses what you published, checks every sentence, and replies at most 5 times a day in one conversation, at any time of day. If your knowledge doesn't cover it, or she isn't sure, it comes to you as a card. Pause stops it at once.`}</span>
             {settings.groundedTrial && !settings.groundedAutoSend ? (
               <span className="mt-1 block text-xs font-semibold text-on-surface">
                 {settings.groundedTrial.eligible
                   ? `You've sent her last ${settings.groundedTrial.needed} answers as written. You can let her answer herself now.`
-                  : `First, send her answers as written from the Sophie tab: ${settings.groundedTrial.sent} of ${settings.groundedTrial.needed} in a row so far. Only cards marked "Answer from your knowledge" count.`}
+                  : `First, send her answers as written from the ${agentLabel} tab: ${settings.groundedTrial.sent} of ${settings.groundedTrial.needed} in a row so far. Only cards marked "Answer from your knowledge" count.`}
               </span>
             ) : null}
           </span>
-          <input type="checkbox" role="switch" aria-label="Sophie answers general questions herself" checked={settings.groundedAutoSend === true}
+          <input type="checkbox" role="switch" aria-label={`${agentLabel} answers general questions herself`} checked={settings.groundedAutoSend === true}
             disabled={saving || (settings.groundedAutoSend !== true && (settings.groundedTrial?.eligible !== true || settings.pilotReady === false))} onChange={event => void save({ groundedAutoSend: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
@@ -252,14 +248,10 @@ export function EmailSophieSettings() {
       {settings.enabled && settings.conversationBookingAvailable && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
-            <span className="block text-sm font-semibold text-on-surface">Sophie books requests from conversations</span>
-            <span className="block text-xs text-on-surface-variant">
-              When a customer asks for a visit or a job, Sophie replies asking for anything missing (name, phone, the work, the address),
-              then saves the customer, adds a pending site inspection or job request and offers free times. She also answers &ldquo;when are you free?&rdquo; with your free times. You still confirm every visit, unless you allow Sophie to assign staff and confirm bookings under Booking authority: then she books a free, qualified technician.
-              Only for known customers or email that passed your mail provider&apos;s checks, at most 20 a day. Quote-only requests and complaints always come to you.
-            </span>
+            <span className="block text-sm font-semibold text-on-surface">{`${agentLabel} books requests from conversations`}</span>
+            <span className="block text-xs text-on-surface-variant">{`When a customer asks for a visit or a job, ${agentLabel} replies asking for anything missing (name, phone, the work, the address), then saves the customer, adds a pending site inspection or job request and offers free times. She also answers “when are you free?” with your free times. You still confirm every visit, unless you allow ${agentLabel} to assign staff and confirm bookings under Booking authority: then she books a free, qualified technician. Only for known customers or email that passed your mail provider's checks, at most 20 a day. Quote-only requests and complaints always come to you.`}</span>
           </span>
-          <input type="checkbox" role="switch" aria-label="Sophie books requests from conversations" checked={settings.conversationBooking === true}
+          <input type="checkbox" role="switch" aria-label={`${agentLabel} books requests from conversations`} checked={settings.conversationBooking === true}
             disabled={saving || (settings.conversationBooking !== true && settings.pilotReady === false)} onChange={event => void save({ conversationBooking: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
@@ -267,13 +259,13 @@ export function EmailSophieSettings() {
       {settings.enabled && settings.routineMailAvailable && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
-            <span className="block text-sm font-semibold text-on-surface">Sophie files routine mail herself</span>
+            <span className="block text-sm font-semibold text-on-surface">{`${agentLabel} files routine mail herself`}</span>
             <span className="block text-xs text-on-surface-variant">
               Promotions go to your Advertising folder and are marked read; supplier notices are marked read; automatic notices (bank statements, system emails)
               are left alone. Nothing is sent to anyone and nothing is added to your records. Anything that looks risky, and everything about a customer, still comes to you.
             </span>
           </span>
-          <input type="checkbox" role="switch" aria-label="Sophie files routine mail herself" checked={settings.routineMail === true}
+          <input type="checkbox" role="switch" aria-label={`${agentLabel} files routine mail herself`} checked={settings.routineMail === true}
             disabled={saving} onChange={event => void save({ routineMail: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
@@ -281,14 +273,10 @@ export function EmailSophieSettings() {
       {settings.enabled && settings.complaintAcknowledgeAvailable && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
-            <span className="block text-sm font-semibold text-on-surface">Sophie acknowledges complaints herself</span>
-            <span className="block text-xs text-on-surface-variant">
-              For a complaint about lateness, a missed visit, unfinished or repeated work, quality, or no update, Sophie sends the short
-              &quot;sorry to hear that, I&apos;ve passed it on, we&apos;ll get back to you by...&quot; reply, opens a complaint case from your records and tells you at once.
-              She never admits fault, offers a visit, a refund or a discount. Complaints about damage, conduct, billing or safety, and anything unclear, always come to you.
-            </span>
+            <span className="block text-sm font-semibold text-on-surface">{`${agentLabel} acknowledges complaints herself`}</span>
+            <span className="block text-xs text-on-surface-variant">{`For a complaint about lateness, a missed visit, unfinished or repeated work, quality, or no update, ${agentLabel} sends the short "sorry to hear that, I've passed it on, we'll get back to you by..." reply, opens a complaint case from your records and tells you at once. She never admits fault, offers a visit, a refund or a discount. Complaints about damage, conduct, billing or safety, and anything unclear, always come to you.`}</span>
           </span>
-          <input type="checkbox" role="switch" aria-label="Sophie acknowledges complaints herself" checked={settings.complaintAcknowledge === true}
+          <input type="checkbox" role="switch" aria-label={`${agentLabel} acknowledges complaints herself`} checked={settings.complaintAcknowledge === true}
             disabled={saving || (settings.complaintAcknowledge !== true && settings.pilotReady === false)} onChange={event => void save({ complaintAcknowledge: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
@@ -298,10 +286,10 @@ export function EmailSophieSettings() {
       {settings.enabled && (
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
-            <span className="block text-sm font-semibold text-on-surface">Pause Sophie&apos;s email actions</span>
-            <span className="block text-xs text-on-surface-variant">Stops everything Sophie hasn&apos;t done yet, straight away. She keeps sorting so nothing is missed.</span>
+            <span className="block text-sm font-semibold text-on-surface">{`Pause ${agentLabel}'s email actions`}</span>
+            <span className="block text-xs text-on-surface-variant">{`Stops everything ${agentLabel} hasn't done yet, straight away. She keeps sorting so nothing is missed.`}</span>
           </span>
-          <input type="checkbox" role="switch" aria-label="Pause Sophie's email actions" checked={settings.paused === true}
+          <input type="checkbox" role="switch" aria-label={`Pause ${agentLabel}'s email actions`} checked={settings.paused === true}
             disabled={saving} onChange={event => void save({ paused: event.target.checked })}
             className="h-4 w-4 shrink-0 accent-primary disabled:opacity-50" />
         </label>
@@ -310,7 +298,7 @@ export function EmailSophieSettings() {
         <label className="flex items-center justify-between gap-3 rounded-xl border border-outline-variant px-3 py-3">
           <span>
             <span className="block text-sm font-semibold text-on-surface">Daily email summary</span>
-            <span className="block text-xs text-on-surface-variant">A push and a page under Emails → Sophie, once a day in your business time zone.</span>
+            <span className="block text-xs text-on-surface-variant">{`A push and a page under Emails → ${agentLabel}, once a day in your business time zone.`}</span>
           </span>
           <select value={settings.summaryHour ?? 17} disabled={saving} aria-label="Daily email summary time"
             onChange={event => void save({ summaryHour: Number(event.target.value) })}
@@ -336,11 +324,9 @@ export function EmailSophieSettings() {
       )}
       {settings.enabled && settings.style && settings.styleSuggestion && (
         <div className="space-y-2 rounded-xl border border-teal-200 bg-teal-50/60 px-3 py-3">
-          <p className="text-sm font-semibold text-on-surface">Sophie noticed how you write</p>
+          <p className="text-sm font-semibold text-on-surface">{`${agentLabel} noticed how you write`}</p>
           <p className="text-xs text-on-surface-variant">
-            From your last {settings.styleSuggestion.samples} emails, you usually start with “{settings.styleSuggestion.greeting}” (or “{settings.styleSuggestion.greetingUnknown}” without a name) and sign off with “{settings.styleSuggestion.signOff}”.
-            Sophie only kept those two lines, nothing else from your email. Use them in her replies?
-          </p>
+            From your last {settings.styleSuggestion.samples} emails, you usually start with “{settings.styleSuggestion.greeting}” (or “{settings.styleSuggestion.greetingUnknown}” without a name) and sign off with “{settings.styleSuggestion.signOff}{`”. ${agentLabel} only kept those two lines, nothing else from your email. Use them in her replies?`}</p>
           <div className="flex gap-2">
             <button type="button" disabled={saving}
               onClick={() => void save({ style: { greeting: settings.styleSuggestion!.greeting, greetingUnknown: settings.styleSuggestion!.greetingUnknown, signOff: settings.styleSuggestion!.signOff } })}
@@ -356,10 +342,8 @@ export function EmailSophieSettings() {
       )}
       {settings.enabled && (
         <details className="rounded-xl border border-outline-variant px-3 py-3">
-          <summary className="cursor-pointer text-sm font-semibold text-on-surface">Email Sophie leaves alone</summary>
-          <p className="mt-1 text-xs text-on-surface-variant">
-            Ticked types stay in your inbox: Sophie doesn&apos;t ask about them or act on them. She still tells you if one looks like a complaint, a payment or something risky.
-          </p>
+          <summary className="cursor-pointer text-sm font-semibold text-on-surface">{`Email ${agentLabel} leaves alone`}</summary>
+          <p className="mt-1 text-xs text-on-surface-variant">{`Ticked types stay in your inbox: ${agentLabel} doesn't ask about them or act on them. She still tells you if one looks like a complaint, a payment or something risky.`}</p>
           <div className="mt-2 grid gap-1.5 sm:grid-cols-2">
             {OPTIONAL_KINDS.map(([kind, label]) => (
               <label key={kind} className="flex items-center gap-2 text-[13px] text-on-surface">
@@ -393,6 +377,7 @@ function SafetyReplyEditor({ safetyReply, preview, suggestion, saving, onSave }:
   saving: boolean;
   onSave: (patch: Patch) => Promise<void>;
 }) {
+  const agentLabel = useAgentName();
   const saved = safetyReply.body ?? "";
   // The parent remounts this with the saved version as its key, so a save starts a fresh draft.
   const [draft, setDraft] = useState(saved);
@@ -401,13 +386,10 @@ function SafetyReplyEditor({ safetyReply, preview, suggestion, saving, onSave }:
   return (
     <div className="space-y-2 rounded-xl border border-rose-200 px-3 py-3">
       <p className="text-sm font-semibold text-on-surface">Safety reply</p>
-      <p className="text-xs text-on-surface-variant">
-        When an email says something is dangerous right now (sparks, gas, water near electrics, someone hurt), Sophie tells you at once.
-        {safetyReply.approved
+      <p className="text-xs text-on-surface-variant">{`When an email says something is dangerous right now (sparks, gas, water near electrics, someone hurt), ${agentLabel} tells you at once.`}{safetyReply.approved
           ? " She also sends your reply below straight away, at any hour, because waiting could be dangerous."
           : " Write your reply and approve it, and she'll also send it straight away, at any hour. Until then she sends nothing."}
-        {" "}Write it in your own words: what to do right now, your local emergency number, and how to reach you. Sophie never says anything is safe.
-      </p>
+        {" "}{`Write it in your own words: what to do right now, your local emergency number, and how to reach you. ${agentLabel} never says anything is safe.`}</p>
       {suggestion && draft.trim() !== suggestion.trim() ? (
         <div className="flex flex-wrap items-center gap-2">
           <button type="button" disabled={saving} onClick={() => setDraft(suggestion)}
@@ -440,7 +422,7 @@ function SafetyReplyEditor({ safetyReply, preview, suggestion, saving, onSave }:
             className="inline-flex h-9 items-center rounded-lg border border-outline-variant px-3 text-[13px] font-semibold text-on-surface disabled:opacity-50">
             Cancel
           </button>
-          {safetyReply.approved ? <p className="w-full text-[11px] text-on-surface-variant">Saving new words stops Sophie sending it until you approve them.</p> : null}
+          {safetyReply.approved ? <p className="w-full text-[11px] text-on-surface-variant">{`Saving new words stops ${agentLabel} sending it until you approve them.`}</p> : null}
         </div>
       ) : saved ? (
         <>

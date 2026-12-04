@@ -5,6 +5,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { expenseRequest, type ExpenseOptions } from "@/lib/expenses/client";
 import { MAX_VEHICLES, type ExpenseSettings, type ExpenseVehicle } from "@/lib/expenses/types";
 import { useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const INPUT_CLASS =
   "h-10 w-full rounded-xl border border-outline-variant bg-surface-container-lowest px-3 font-body text-[14px] text-on-surface outline-none focus:border-primary focus:ring-1 focus:ring-primary";
@@ -18,6 +19,7 @@ export function ExpenseSettingsPanel({
   options: ExpenseOptions;
   onSaved: (settings: ExpenseSettings) => void;
 }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const initial = options.settings;
   const [limit, setLimit] = useState(initial.spendingLimitAud != null ? String(initial.spendingLimitAud) : "");
@@ -91,9 +93,7 @@ export function ExpenseSettingsPanel({
 
       <section className="rounded-2xl border border-outline-variant/60 bg-surface-container-lowest p-5">
         <h3 className="font-display text-[16px] font-semibold text-on-surface">Reports</h3>
-        <p className="mt-1 font-body text-[13px] text-on-surface-variant">
-          Sophie emails a summary and a spreadsheet of every expense to you, and to your accountant if you add their email.
-        </p>
+        <p className="mt-1 font-body text-[13px] text-on-surface-variant">{`${agentLabel} emails a summary and a spreadsheet of every expense to you, and to your accountant if you add their email.`}</p>
         <div className="mt-3 space-y-3">
           <label className="block max-w-md">
             <span className="mb-1 block font-body text-[12px] font-semibold text-on-surface-variant">Accountant email (optional)</span>
@@ -115,9 +115,7 @@ export function ExpenseSettingsPanel({
 
       <section className="rounded-2xl border border-outline-variant/60 bg-surface-container-lowest p-5">
         <h3 className="font-display text-[16px] font-semibold text-on-surface">Vehicles</h3>
-        <p className="mt-1 font-body text-[13px] text-on-surface-variant">
-          Fuel, parking and vehicle receipts are linked to the vehicle the team member usually drives, or to the rego Sophie reads on the receipt.
-        </p>
+        <p className="mt-1 font-body text-[13px] text-on-surface-variant">{`Fuel, parking and vehicle receipts are linked to the vehicle the team member usually drives, or to the rego ${agentLabel} reads on the receipt.`}</p>
         <div className="mt-3 space-y-2">
           {vehicles.map((vehicle) => (
             <div key={vehicle.key} className="grid grid-cols-1 gap-2 rounded-xl border border-outline-variant/50 p-2 sm:grid-cols-[1.4fr_0.8fr_1.4fr_auto]">

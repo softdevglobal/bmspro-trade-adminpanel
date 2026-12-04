@@ -14,6 +14,8 @@ import { resolveBusinessOwnerUid, sendOwnerMobilePush } from "@/lib/notification
 import { PLATFORM_TIME_ZONE, resolvePlatformTimeZone } from "@/lib/platform/timezone";
 import { Timestamp, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -121,7 +123,8 @@ export async function GET(request: Request) {
       if (!ownerUid) continue;
       await sendOwnerMobilePush({
         ownerUid,
-        ...summary.push,
+        body: summary.push.body,
+        title: withAgentName(summary.push.title, await agentNameFor(adminDb, businessId)),
         data: { type: "email_summary", link: EMAILS_SOPHIE_LINK },
       });
       result.sent++;

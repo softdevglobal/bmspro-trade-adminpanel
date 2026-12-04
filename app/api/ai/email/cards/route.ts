@@ -50,6 +50,6 @@ export async function GET(request: Request) {
       actions: PICKABLE_EXAMPLES.map((action) => ({ action, label: actionLabel(action) })),
     });
   } catch {
-    return json({ error: "Could not load Sophie's questions." }, 500);
+    return json({ error: "Could not load your assistant's questions." }, 500);
   }
 }

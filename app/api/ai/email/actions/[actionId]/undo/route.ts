@@ -19,7 +19,7 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const [triageId, kind] = (await params).actionId.split(".");
     const result = await undoDecisionAction(emailActionDeps(adminDb), {
       businessId: auth.businessId,

@@ -43,7 +43,7 @@ export async function PUT(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = putSchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Enter a return-visit rule or a compensation guide." }, 400);
     if (body.data.returnVisit !== undefined) {
@@ -65,7 +65,7 @@ export async function PATCH(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const body = patchSchema.safeParse(await request.json().catch(() => null));
     if (!body.success) return json({ error: "Choose what to do." }, 400);
     if (body.data.action === "approve") {

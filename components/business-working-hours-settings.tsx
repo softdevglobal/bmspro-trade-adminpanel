@@ -9,6 +9,7 @@ import {
   type BusinessWorkingHours,
 } from "@/lib/calendar/working-hours";
 import { useEffect, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Props = {
   workingHours: BusinessWorkingHours | null;
@@ -31,6 +32,7 @@ export function BusinessWorkingHoursSettings({
   loading = false,
   onSaved,
 }: Props) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [startTime, setStartTime] = useState(
     toTimeInputValue(workingHours?.startTime ?? DEFAULT_WORKING_HOURS.startTime),
@@ -166,8 +168,8 @@ export function BusinessWorkingHoursSettings({
         </div>
         <p className="mt-1.5 font-body text-[12px] text-on-surface-variant">
           {days.length === 0
-            ? "Not set yet. Until it is, Sophie asks you before answering “are you open?” emails."
-            : "Sophie uses these days, your hours and your closed dates to answer “are you open?” emails."}
+            ? `Not set yet. Until it is, ${agentLabel} asks you before answering “are you open?” emails.`
+            : `${agentLabel} uses these days, your hours and your closed dates to answer “are you open?” emails.`}
         </p>
       </fieldset>
 

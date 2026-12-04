@@ -42,6 +42,8 @@ import { resolveBusinessOwnerUid, sendOwnerMobilePush } from "@/lib/notification
 import { resolvePlatformTimeZone } from "@/lib/platform/timezone";
 
 import type { AgentHandlers } from "./agent";
+import { agentName } from "@/lib/ai/agent-identity";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 /**
  * The runner's handlers, wired to the real services (Firestore, the mailbox providers, OpenAI).
@@ -109,11 +111,40 @@ function emailTriageDeps(db: Firestore, ownerUid: string): TriageDeps {
   };
 }
 
+/** Enough of one earlier email, quoted history included, to find what its writer said. */
+const THREAD_MESSAGE_MAX_CHARS = 8_000;
+const THREAD_READ_BUDGET_MS = 8_000;
+
 /** The services an email action uses (lib/ai/email/actions). Also used by the undo route. */
 export function emailActionDeps(db: Firestore): ActionDeps {
   const memory = createEmailMemory(db);
   return {
     db,
+    async messageTexts(businessId, connectionId, providerMessageIds) {
+      const texts: (string | null)[] = providerMessageIds.map(() => null);
+      const record = await getEmailConnectionById(businessId, connectionId);
+      const adapter = record ? getMailboxAdapter(record.provider) : null;
+      if (!record || !adapter || record.status !== "active" || !record.capabilities.includes("read")) return texts;
+      const fresh = await freshCredentials(record);
+      if (!fresh.ok) return texts;
+      // One at a time: mail servers limit connections per account. Newest first, so a slow mailbox costs the oldest.
+      const deadline = Date.now() + THREAD_READ_BUDGET_MS;
+      for (let index = providerMessageIds.length - 1; index >= 0 && Date.now() < deadline; index--) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          const body = await Promise.race([
+            adapter.getBody(fresh.credentials, providerMessageIds[index], THREAD_MESSAGE_MAX_CHARS),
+            new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), Math.max(0, deadline - Date.now())); }),
+          ]);
+          texts[index] = body?.text ?? null;
+        } catch (error) {
+          console.error("[ai/email] thread message not read", (error as Error)?.name);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      return texts;
+    },
     async mailbox(businessId, connectionId) {
       const record = await getEmailConnectionById(businessId, connectionId);
       const adapter = record ? getMailboxAdapter(record.provider) : null;
@@ -163,6 +194,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
         name: text(business.businessName),
         phone: text(business.businessPhone),
         ownerFirstName: text(owner?.fullName)?.split(/\s+/)[0] ?? null,
+        agentName: agentName(business.sophieAgentName),
       };
     },
     async complaintJobs(businessId, email) {
@@ -230,7 +262,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
         note: `Return visit for ${displayBookingCode({ id: job.id, bookingCode: job.bookingCode })} (no charge). Booked from a complaint.`,
         assignedTo: job.assignedTo,
         requiredSkill: job.requiredSkill,
-      }, { actor: sophieActor(input.actorUid), source: "system" });
+      }, { actor: sophieActor(input.actorUid, await agentNameFor(db, input.businessId)), source: "system" });
       return created.ok
         ? { ok: true, jobId: created.booking.id, code: displayBookingCode({ id: created.booking.id, bookingCode: created.booking.bookingCode }) }
         : { ok: false, error: created.error };
@@ -361,7 +393,7 @@ export function emailActionDeps(db: Firestore): ActionDeps {
         await logAuditEvent({
           businessId: input.businessId, category: "customer", action: "customer.created",
           actor: sophieActor(input.actorUid), source: "system",
-          summary: "Customer saved by Sophie from an email, with details the owner confirmed.",
+          summary: `Customer saved by ${await agentNameFor(db, input.businessId)} from an email, with details the owner confirmed.`,
           targetId: account.uid, targetLabel: input.fullName,
         });
       }
@@ -398,10 +430,10 @@ export function emailActionDeps(db: Firestore): ActionDeps {
         const what = input.kind === "job_request" ? "Job request" : "Inspection request";
         await logAuditEvent({
           businessId: input.businessId, category: "inspection", action: "inspection.created",
-          actor: sophieActor(null), source: "system",
+          actor: sophieActor(null, await agentNameFor(db, input.businessId)), source: "system",
           summary: booked
-            ? `${what} ${request.requestCode || request.id} added and confirmed by Sophie from an email, under the owner's booking permission.`
-            : `${what} ${request.requestCode || request.id} added by Sophie from an email.`,
+            ? `${what} ${request.requestCode || request.id} added and confirmed by ${await agentNameFor(db, input.businessId)} from an email, under the owner's booking permission.`
+            : `${what} ${request.requestCode || request.id} added by ${await agentNameFor(db, input.businessId)} from an email.`,
           targetId: request.id, targetLabel: request.customRequest?.title ?? null,
         });
       }
@@ -422,8 +454,8 @@ export function emailActionDeps(db: Firestore): ActionDeps {
       const sophieBooked = data.status === "scheduled" && data.aiBookingConfirmedBy === "sophie";
       if (data.status !== "pending" && !sophieBooked) return { ok: false, reason: "That request has moved on. Change it under Requests." };
       const result = await applyOwnerAction(input.requestId, input.businessId,
-        { type: "cancel", note: "Added by Sophie from an email, then undone." },
-        { actor: sophieActor(input.actorUid), source: "system" });
+        { type: "cancel", note: `Added by ${await agentNameFor(db, input.businessId)} from an email, then undone.` },
+        { actor: sophieActor(input.actorUid, await agentNameFor(db, input.businessId)), source: "system" });
       return result.ok ? { ok: true } : { ok: false, reason: result.error };
     },
     async preferRequestSlot(input) {
@@ -456,8 +488,8 @@ export function emailActionDeps(db: Firestore): ActionDeps {
   };
 }
 
-function sophieActor(uid: string | null) {
-  return { uid, role: uid ? "owner" as const : "system" as const, name: "Sophie (email)", email: null };
+function sophieActor(uid: string | null, agent = "Sophie") {
+  return { uid, role: uid ? "owner" as const : "system" as const, name: `${agent} (email)`, email: null };
 }
 
 export const AGENT_HANDLERS: AgentHandlers = {

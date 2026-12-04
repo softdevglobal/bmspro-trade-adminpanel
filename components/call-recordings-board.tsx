@@ -8,6 +8,7 @@ import { ScheduledCallbacksBoard } from "@/components/scheduled-callbacks-board"
 import { formatTenantDate } from "@/lib/onboarding/tenant-display";
 import { platformTodayIso } from "@/lib/platform/timezone";
 import { useMissedCallsCount } from "@/lib/notifications/missed-calls-context";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type Recording = {
   id: string; rowKey: string; did: string; startedAt: number; duration: number; grant: string | null;
@@ -42,6 +43,7 @@ export function CallRecordingsBoard(props: InitialCallView) {
 }
 
 function Recordings({ user, businessId, initialView, initialDate, initialCallId, sophieCallbackEnabled }: InitialCallView & { user: User; businessId: string }) {
+  const agentLabel = useAgentName();
   const { unread, capped } = useMissedCallsCount();
   const [page, setPage] = useState(1);
   const [refresh, setRefresh] = useState(0);
@@ -131,7 +133,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
 
   async function callWithSophie(recording: Recording) {
     if (dialing || !recording.callbackGrant || !recording.callerNumber ||
-        !window.confirm(`Have Sophie return the missed call to ${recording.callerNumber}?`)) return;
+        !window.confirm(`Have ${agentLabel} return the missed call to ${recording.callerNumber}?`)) return;
     setDialing(recording.rowKey);
     setCallbackError("");
     try {
@@ -140,7 +142,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
         headers: { Authorization: `Bearer ${await user.getIdToken()}`, "x-callback-grant": recording.callbackGrant },
       });
       const result = await response.json().catch(() => null);
-      if (!response.ok) throw new Error(result?.error ?? "Sophie could not start the callback.");
+      if (!response.ok) throw new Error(result?.error ?? `${agentLabel} could not start the callback.`);
       const messages: Record<string, string> = {
         ANSWERED: "Phone answered", NO_ANSWER: "No answer", FAILED: "Call failed", UNKNOWN: "Call result unknown",
       };
@@ -149,7 +151,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
         ? ` (${result.code}${result.reason ? `, Asterisk reason ${result.reason}` : ""})` : "";
       setCallbackResults(current => ({ ...current, [recording.rowKey]: message + diagnostic }));
     } catch (reason) {
-      setCallbackError(reason instanceof Error ? reason.message : "Could not start Sophie’s callback.");
+      setCallbackError(reason instanceof Error ? reason.message : `Could not start ${agentLabel}’s callback.`);
     } finally {
       setDialing(null);
     }
@@ -177,7 +179,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
     if (!recording.callerNumber || !recording.callerKey || savingOptOut) return;
     const next = !callOptOuts[recording.callerKey];
     if (!window.confirm(next
-      ? `Block Sophie from calling ${recording.customerName ?? recording.callerNumber}?`
+      ? `Block ${agentLabel} from calling ${recording.customerName ?? recording.callerNumber}?`
       : `Only clear this block if the customer asked to receive calls again. Clear it for ${recording.callerNumber}?`)) return;
     setSavingOptOut(recording.callerKey);
     setCallbackError("");
@@ -237,7 +239,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
         <button key={option} type="button" aria-pressed={direction === option}
           className={controlClass + (direction === option ? " border-primary text-primary" : "")}
           onClick={() => { if (direction !== option) { setDirection(option); load(1); } }}>
-          {option === "inbound" ? "Inbound" : "Sophie outbound"}
+          {option === "inbound" ? "Inbound" : `${agentLabel} outbound`}
         </button>
       ))}
     </div>}
@@ -321,7 +323,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
                           {recording.callerNumber && recording.callerKey && <button type="button" className={controlClass}
                             disabled={savingOptOut !== null || typeof callOptOuts[recording.callerKey] !== "boolean"} onClick={() => void setCustomerOptOut(recording)}>
                             {savingOptOut === recording.callerKey ? "Saving…" : typeof callOptOuts[recording.callerKey] !== "boolean" ? "Checking…"
-                              : callOptOuts[recording.callerKey] ? "Allow Sophie calls" : "Block Sophie calls"}
+                              : callOptOuts[recording.callerKey] ? `Allow ${agentLabel} calls` : `Block ${agentLabel} calls`}
                           </button>}
                           {/^\+?\d{1,15}$/.test(callbackNumber) && <button type="button" className={controlClass}
                             aria-label={`Call back ${recording.customerName ?? callbackNumber}`}
@@ -340,7 +342,7 @@ function Recordings({ user, businessId, initialView, initialDate, initialCallId,
                               <button type="button" className={controlClass} disabled={dialing !== null || !!callbackResults[recording.rowKey] || callOptOuts[recording.callerKey ?? ""] !== false}
                                 onClick={() => void callWithSophie(recording)}>
                                 {dialing === recording.rowKey ? "Calling…" : callOptOuts[recording.callerKey ?? ""] === true ? "Customer opted out"
-                                  : callOptOuts[recording.callerKey ?? ""] === false ? "Call back with Sophie" : "Checking preference…"}
+                                  : callOptOuts[recording.callerKey ?? ""] === false ? `Call back with ${agentLabel}` : "Checking preference…"}
                               </button>
                           )}
                           {callbackResults[recording.rowKey] && <span role="status">{callbackResults[recording.rowKey]}</span>}

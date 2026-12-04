@@ -20,6 +20,7 @@ import { upcomingVisitSentence } from "../complaints/visit-check";
 import { loadApprovedTemplate, parseCustomTemplateRef } from "../reply-learning";
 import { composable, isCustomTemplate, renderReply, replySubject, templateTitle, type CustomTemplateRef, type ReplyFacts, type TemplateId } from "../templates";
 import { composeKey, composeReply, type ConversationTurn } from "../compose";
+import { latestText } from "../latest-text";
 import { needsSentence, threadDetails, type DetailNeed } from "../conversation";
 import type { EmailTriageResult, ExtractedDetails } from "../types";
 import { timeChoiceOf } from "./time-choice";
@@ -130,6 +131,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     unclearDate: unclear?.written ?? null,
     unclearReadings: unclear?.readings ?? null,
     businessName: look.businessName,
+    agentName: profile.agentName,
     businessPhone: look.businessPhone,
     ownerFirstName: profile.ownerFirstName,
     // A name from a record or the owner's confirmation only: never a guess from the email.
@@ -172,7 +174,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     intent: templateTitle(template),
     approved: rendered.approved,
     subject: facts.originalSubject,
-    conversation: await conversationTurns(context, connectionId, threadId),
+    ...(await conversationTurns(context, connectionId, threadId)),
     // Every question they asked is answered from a source or said to need checking; a follow-up is promised only
     // when the actions really tell the owner (compose.ts).
     questions: ((triage.result as { questions?: unknown } | null | undefined)?.questions as string[] | undefined) ?? [],
@@ -201,32 +203,58 @@ function followUpAssigned(context: Pick<ActionContext, "triage" | "decision">): 
 }
 
 /** The last few messages of the thread, oldest first, as snippets: never the full bodies. */
-async function conversationTurns(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message">, connectionId: string, threadId: string): Promise<ConversationTurn[]> {
+/**
+ * The thread so far, oldest first. `conversation` is the stored previews: stable, so it keys the saved draft.
+ * `readConversation` reads the same messages' full words from the mailbox, only when a draft has to be written.
+ */
+async function conversationTurns(context: Pick<ActionContext, "deps" | "businessId" | "triage" | "message">, connectionId: string, threadId: string): Promise<{ conversation: ConversationTurn[]; readConversation: () => Promise<ConversationTurn[]> }> {
   const latest = (data: { subject?: unknown; snippet?: unknown } | null | undefined): string => String(data?.snippet ?? "").trim();
   const sender = String(context.message?.fromAddress ?? "").trim().toLowerCase();
   if (!connectionId || !threadId) {
     const only = latest(context.message);
-    return only ? [{ from: "customer", text: only }] : [];
+    const conversation: ConversationTurn[] = only ? [{ from: "customer", text: only }] : [];
+    return { conversation, readConversation: async () => conversation };
   }
   const snap = await context.deps.db.collection(EMAIL_MESSAGES_COLLECTION)
     .where("businessId", "==", context.businessId)
     .where("threadId", "==", threadId)
     .limit(20)
     .get();
-  return snap.docs
+  const messages = snap.docs
     .map((doc) => doc.data())
     // Only this customer's own messages and ours: never another person's words in the same thread.
     .filter((data) => data.connectionId === connectionId && (data.folder === "inbox" || data.folder === "sent" || data.folder === "archive")
       && (data.folder === "sent" || !sender || String(data.fromAddress ?? "").trim().toLowerCase() === sender))
     .sort((a, b) => (toMillis(a.sentAt) ?? 0) - (toMillis(b.sentAt) ?? 0))
-    .slice(-6)
-    .map((data): ConversationTurn => ({ from: data.folder === "sent" ? "business" : "customer", text: latest(data) }))
-    .filter((turn) => turn.text);
+    .slice(-6);
+  const turn = (data: (typeof messages)[number], text: string): ConversationTurn => ({ from: data.folder === "sent" ? "business" : "customer", text });
+  return {
+    conversation: messages.map((data) => turn(data, latest(data))).filter((item) => item.text),
+    readConversation: async () => {
+      // Something we sent to someone else (a forward in the same thread) is never read in full.
+      const ids = messages.map((data) => {
+        const elsewhere = data.folder === "sent" && !!sender && !String(data.to ?? "").toLowerCase().includes(sender);
+        return elsewhere ? "" : String(data.providerMessageId ?? "");
+      });
+      const texts = await ownWords(context, connectionId, ids.filter(Boolean));
+      return messages.map((data, index) => turn(data, texts.get(ids[index]) || latest(data))).filter((item) => item.text);
+    },
+  };
+}
+
+/** What each writer said, without the earlier emails quoted underneath, by provider message id. Empty when unreadable. */
+async function ownWords(context: Pick<ActionContext, "deps" | "businessId">, connectionId: string, ids: string[]): Promise<Map<string, string>> {
+  if (!context.deps.messageTexts || ids.length === 0) return new Map();
+  const texts = await context.deps.messageTexts(context.businessId, connectionId, ids).catch((error) => {
+    console.error("[ai/email] thread not read", (error as Error)?.name);
+    return [] as (string | null)[];
+  });
+  return new Map(ids.map((id, index): [string, string] => [id, latestText(texts[index] ?? "")]));
 }
 
 async function composedBody(
   context: Pick<ActionContext, "deps" | "businessId"> & { triageId?: string },
-  input: Omit<Parameters<typeof composeReply>[1], "businessId">,
+  { readConversation, ...input }: Omit<Parameters<typeof composeReply>[1], "businessId"> & { readConversation: () => Promise<ConversationTurn[]> },
 ): Promise<string | null> {
   const { deps, businessId, triageId } = context;
   if (!deps.compose) return null;
@@ -234,7 +262,7 @@ async function composedBody(
   const ref = triageId ? deps.db.collection(EMAIL_TRIAGE_COLLECTION).doc(triageId) : null;
   const cached = ref ? ((await ref.get()).data()?.composedReplies as Record<string, { ok?: boolean; text?: string }> | undefined)?.[key] : undefined;
   if (cached) return cached.ok && typeof cached.text === "string" ? cached.text : null;
-  const result = await composeReply(deps.compose, { ...input, businessId });
+  const result = await composeReply(deps.compose, { ...input, conversation: await readConversation(), businessId });
   if (ref) {
     await ref.set({ composedReplies: { [key]: result.ok ? { ok: true, text: result.text, sources: result.sources, at: Timestamp.now() } : { ok: false, reason: result.reason, at: Timestamp.now() } } }, { merge: true });
   }

@@ -6,6 +6,7 @@ import { Timestamp, type Firestore } from "firebase-admin/firestore";
 import { moveCase, noteCase } from "./cases";
 import { addWorkingMinutes, nextWorkingMoment, type WorkingSchedule } from "./working-time";
 import type { ComplaintType } from "../types";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 
 /**
  * Asking the technician what happened (docs/sophie-email-learning-and-auto-reply.md §10.4 step 6,
@@ -48,9 +49,9 @@ const WHAT: Record<string, string> = {
 };
 
 /** The question, in neutral words: it never says "you were late" or what the customer said about a person. */
-export function questionText(type: ComplaintType, jobCode: string): { title: string; body: string } {
+export function questionText(type: ComplaintType, jobCode: string, agent = "Sophie"): { title: string; body: string } {
   return {
-    title: "Question from Sophie",
+    title: `Question from ${agent}`,
     body: `About job ${jobCode}. A customer has contacted us about ${WHAT[type] ?? "this job"}. Could you tell us what happened? Only your manager sees your answer.`,
   };
 }
@@ -127,7 +128,7 @@ export async function createStaffQuestion(
 
   const id = questionIdFor(input.businessId, input.caseId);
   const ref = db.collection(STAFF_QUESTIONS_COLLECTION).doc(id);
-  const text = questionText(input.type, input.jobCode);
+  const text = questionText(input.type, input.jobCode, await agentNameFor(db, input.businessId));
   return db.runTransaction(async (tx) => {
     if ((await tx.get(ref)).exists) return { outcome: "exists" as const, id };
     tx.set(ref, {
@@ -195,7 +196,7 @@ export async function scanStaffQuestions(db: Firestore, deps: ScanDeps, now: num
       result.expired++;
     } else if (question.remindedAt === null && question.reminderAt <= now) {
       try {
-        await deps.push(question.staffUid, { title: "Reminder: question from Sophie", body: `About job ${question.jobCode}. Tap to answer.`, data: { type: "staff_question", questionId: question.id } });
+        await deps.push(question.staffUid, { title: `Reminder: question from ${await agentNameFor(db, question.businessId)}`, body: `About job ${question.jobCode}. Tap to answer.`, data: { type: "staff_question", questionId: question.id } });
       } catch (error) {
         console.error("[complaints] staff reminder failed", (error as Error)?.name);
         continue;

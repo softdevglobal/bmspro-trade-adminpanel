@@ -11,6 +11,8 @@ import {
 import { useBusinessModuleSettings } from "@/lib/business/use-business-module-settings";
 import Link from "next/link";
 import { useEffect, useState } from "react";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const MODULE_ICONS: Record<Exclude<BusinessModuleKey, "requests">, string> = {
   quotations: "request_quote",
@@ -42,6 +44,7 @@ export function BusinessModuleSettings({
   loading = false,
   onSaved,
 }: Props) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const { applyModules } = useBusinessModuleSettings();
   const [modules, setModules] = useState<BusinessModuleSettings>({
@@ -178,7 +181,7 @@ export function BusinessModuleSettings({
                     </p>
                   </div>
                   <p className="mt-1 pl-7 font-body text-[12px] leading-relaxed text-on-surface-variant">
-                    {MODULE_DESCRIPTIONS[key]}
+                    {withAgentName(MODULE_DESCRIPTIONS[key], agentLabel)}
                   </p>
                 </div>
                 <div className="flex shrink-0 flex-col items-end gap-1.5 pt-0.5">

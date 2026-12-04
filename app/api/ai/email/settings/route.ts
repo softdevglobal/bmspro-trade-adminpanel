@@ -135,7 +135,7 @@ async function safetyReplyText(businessId: string, settings: EmailSettings): Pro
   // The trading name and phone replies really use (identity.ts).
   const look = effectiveIdentity(profile, settings.identity, await deps.timeZone(businessId));
   const rendered = renderReply("safety_holding", {
-    businessName: look.businessName, businessPhone: look.businessPhone, ownerFirstName: profile.ownerFirstName,
+    businessName: look.businessName, agentName: profile.agentName, businessPhone: look.businessPhone, ownerFirstName: profile.ownerFirstName,
     safetyBody: settings.safetyReplyBody, firstName: null, serviceName: null, suburb: null, originalSubject: "", firstInThread: true,
   }, settings.style);
   return rendered.ok ? rendered.body : null;
@@ -150,6 +150,7 @@ async function safetyReplySuggestion(businessId: string): Promise<string | null>
   const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
   return suggestSafetyReply({
     businessName: profile.name,
+    agentName: profile.agentName,
     phone: profile.phone,
     email: text(business.businessEmail),
     ownerFirstName: profile.ownerFirstName,
@@ -175,7 +176,7 @@ export async function GET(request: Request) {
     const pilot = await pilotItems(auth.businessId, settings);
     return json({ ...view(settings, pilot), safetyReplyText: safetyText, safetyReplySuggestion: safetySuggestion, styleSuggestion: suggestion, groundedTrial: trial });
   } catch {
-    return json({ error: "Could not load Sophie's email settings." }, 500);
+    return json({ error: "Could not load the email settings." }, 500);
   }
 }
 
@@ -184,7 +185,7 @@ export async function PATCH(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const patch = patchSchema.safeParse(await request.json().catch(() => null));
     if (!patch.success) return json({ error: "Enter valid email settings." }, 400);
     if (typeof patch.data.safetyReplyVersion === "number") {
@@ -203,7 +204,7 @@ export async function PATCH(request: Request) {
       const current = await getEmailSettings(adminDb, auth.businessId);
       const trial = await groundedTrial(adminDb, auth.businessId);
       if (!current.groundedAutoSend && !trial.eligible) {
-        return json({ error: `Send ${trial.needed} of Sophie's answers as written first (${trial.sent} so far), then you can let her answer herself.` }, 409);
+        return json({ error: `Send ${trial.needed} of your assistant's answers as written first (${trial.sent} so far), then you can let her answer herself.` }, 409);
       }
     }
     if (patch.data.identity) {
@@ -231,6 +232,6 @@ export async function PATCH(request: Request) {
     }
     return json(view(updated, pilot));
   } catch {
-    return json({ error: "Could not save Sophie's email settings." }, 500);
+    return json({ error: "Could not save the email settings." }, 500);
   }
 }

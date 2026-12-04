@@ -42,7 +42,7 @@ export async function POST(request: Request) {
   const config = recordingConfig();
   const secret = process.env.AI_VOICE_BRIDGE_SECRET?.trim() ?? "";
   if (process.env.AI_SOPHIE_CALLBACK_ENABLED !== "true" || !config || secret.length < 32) {
-    return json({ error: "Sophie callbacks are unavailable." }, 503);
+    return json({ error: "AI callbacks are unavailable." }, 503);
   }
   const claim = verifyCallbackGrant(config, auth.businessId, request.headers.get("x-callback-grant") ?? "");
   if (!claim) return json({ error: "Refresh Calls and select the missed call again." }, 404);
@@ -56,7 +56,7 @@ export async function POST(request: Request) {
       return json({ error: "This business number is unavailable for callbacks." }, 403);
     }
     if (await isCustomerCallOptedOut(auth.businessId, number)) {
-      return json({ error: "This customer has opted out of Sophie calls." }, 409);
+      return json({ error: "This customer has opted out of AI calls." }, 409);
     }
     if (!await consumeRateLimits([{ key: `sophie-callback:${auth.businessId}`, limit: 5, windowMs: 60_000 }])) {
       return json({ error: "Too many callback requests. Try again in a minute." }, 429);
@@ -85,7 +85,7 @@ export async function POST(request: Request) {
       if (response.status === 403) return json({ error: "This business number or mobile is outside the callback pilot." }, 403);
       if (response.status === 404) return json({ error: "The voice bridge callback pilot is disabled or its settings are invalid." }, 503);
       if (response.status === 429) return json({ error: "The voice bridge is busy. Try again shortly." }, 429);
-      if (!response.ok) return json({ error: "Sophie could not start the callback." }, 502);
+      if (!response.ok) return json({ error: "Your assistant could not start the callback." }, 502);
       const { status, code, reason } = await response.json();
       if (!["ANSWERED", "NO_ANSWER", "FAILED", "UNKNOWN"].includes(status)) {
         return json({ error: "The callback result could not be verified." }, 502);

@@ -3,6 +3,8 @@
 import { VOICE_DRAFT_BODY_MAX, VOICE_DRAFT_KINDS, VOICE_DRAFT_TITLE_MAX } from "@/lib/ai/owner-call/voice-draft";
 import { discardVoiceDraft, editVoiceDraft, saveVoiceDraft, useVoiceDraft } from "@/lib/ai/owner-call/voice-draft-store";
 import { useEffect, useRef } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 const KIND_LABEL = { faq: "FAQ", policy: "Policy", note: "Note" } as const;
 
@@ -20,6 +22,7 @@ const POLICY = [
  * draft, or discard it; Sophie can also save it after the owner says yes.
  */
 export function VoiceDraftCard({ onOpenSaved }: { onOpenSaved: (id: string) => void }) {
+  const agentLabel = useAgentName();
   const { draft, status, savedId, needsReview, error } = useVoiceDraft();
   const cardRef = useRef<HTMLElement>(null);
   const draftId = draft?.id;
@@ -49,14 +52,14 @@ export function VoiceDraftCard({ onOpenSaved }: { onOpenSaved: (id: string) => v
           </span>
           <div>
             <h2 id="voice-draft-title" className="font-display text-xl font-bold text-on-surface">
-              {saved ? "Saved as a draft" : "Draft from Talk to Sophie"}
+              {saved ? "Saved as a draft" : `Draft from Talk to ${agentLabel}`}
             </h2>
             <p className="font-body text-[13px] text-on-surface-variant">
               {saved
                 ? needsReview
                   ? "Held for review: it may contain contact details or AI-like instructions. Check it before publishing."
-                  : "Not published yet. Check it in the list below, then press Publish so Sophie can use it on calls."
-                : "Not saved yet. Check it, then say “yes” to Sophie or press Save as draft."}
+                  : `Not published yet. Check it in the list below, then press Publish so ${agentLabel} can use it on calls.`
+                : `Not saved yet. Check it, then say “yes” to ${agentLabel} or press Save as draft.`}
             </p>
           </div>
         </div>
@@ -83,9 +86,7 @@ export function VoiceDraftCard({ onOpenSaved }: { onOpenSaved: (id: string) => v
           </label>
         </div>
         <label className="block">
-          <span className="mb-1 flex justify-between font-body text-[13px] font-semibold text-on-surface">
-            What Sophie will know
-            <span className={`font-normal ${tooLong ? "text-error" : "text-on-surface-variant"}`}>
+          <span className="mb-1 flex justify-between font-body text-[13px] font-semibold text-on-surface">{`What ${agentLabel} will know`}<span className={`font-normal ${tooLong ? "text-error" : "text-on-surface-variant"}`}>
               {draft.body.trim().length.toLocaleString()} / {VOICE_DRAFT_BODY_MAX.toLocaleString()}
             </span>
           </span>
@@ -112,7 +113,7 @@ export function VoiceDraftCard({ onOpenSaved }: { onOpenSaved: (id: string) => v
         <div className="mt-4 rounded-xl border border-amber-300 bg-surface px-4 py-3">
           <p className="font-body text-[13px] font-bold text-on-surface">Before you save</p>
           <ul className="mt-1 list-disc space-y-0.5 pl-5 font-body text-[13px] text-on-surface-variant">
-            {POLICY.map(rule => <li key={rule}>{rule}</li>)}
+            {POLICY.map(rule => <li key={rule}>{withAgentName(rule, agentLabel)}</li>)}
           </ul>
         </div>
       ) : null}

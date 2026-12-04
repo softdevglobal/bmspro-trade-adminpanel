@@ -19,6 +19,7 @@ import {
   type ExpenseStatus,
 } from "@/lib/expenses/types";
 import { useEffect, useMemo, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type StoredReport = {
   id: string;
@@ -53,6 +54,7 @@ export function ExpenseReports({
   todayIso: string;
   onOpen: (expense: ExpenseRecord) => void;
 }) {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [kind, setKind] = useState<"week" | "month">("month");
   const [anchor, setAnchor] = useState(todayIso);
@@ -235,12 +237,8 @@ export function ExpenseReports({
 
       <section className="rounded-2xl border border-outline-variant/60 bg-surface-container-lowest p-4">
         <h3 className="flex items-center gap-1.5 font-display text-[15px] font-semibold text-on-surface">
-          <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>
-          Reports from Sophie
-        </h3>
-        <p className="font-body text-[13px] text-on-surface-variant">
-          Every Monday (last week) and on the 1st (last month), Sophie emails a summary with the spreadsheet to you and your accountant.
-        </p>
+          <span className="material-symbols-outlined text-[18px] text-primary">auto_awesome</span>{`Reports from ${agentLabel}`}</h3>
+        <p className="font-body text-[13px] text-on-surface-variant">{`Every Monday (last week) and on the 1st (last month), ${agentLabel} emails a summary with the spreadsheet to you and your accountant.`}</p>
         {reportsError ? <p className="mt-2 font-body text-[13px] text-error">{reportsError}</p> : null}
         {reports.length ? (
           <ul className="mt-3 divide-y divide-outline-variant/40">

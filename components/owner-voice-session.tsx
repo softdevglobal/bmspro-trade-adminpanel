@@ -31,6 +31,7 @@ import { createOwnerDeepgramAudio, type OwnerAudioChannel } from "@/lib/ai/owner
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 const KNOWLEDGE_PAGE = "/dashboard/ai/knowledge";
 /** Speech-to-text for the owner's side of the live transcript. Sophie's side comes with her audio. */
@@ -56,6 +57,7 @@ const todayCallsQuestion = "Summarize today's calls. Tell me what callers wanted
 type TranscriptLine = { id: string; speaker: "owner" | "sophie"; text: string; final: boolean };
 
 export function OwnerVoiceSession() {
+  const agentLabel = useAgentName();
   const profile = useBusinessProfile();
   const assistantName = agentName(profile?.sophieAgentName);
   const assistantVoice = AGENT_VOICES.find(voice => voice.id === agentVoice(profile?.sophieAgentVoice))!;
@@ -186,7 +188,7 @@ export function OwnerVoiceSession() {
       session.close();
       setMessage(text);
     };
-    timer = setTimeout(() => fail("Sophie took too long to connect. Try again."), 40_000);
+    timer = setTimeout(() => fail(`${agentLabel} took too long to connect. Try again.`), 40_000);
 
     /** Adds or updates one transcript line, keyed by the realtime conversation item. */
     const write = (id: string | undefined, speaker: TranscriptLine["speaker"], update: (text: string) => string, final: boolean) => {
@@ -251,7 +253,7 @@ export function OwnerVoiceSession() {
         status: "SAVED_AS_DRAFT", needsReview: saved.needsReview,
         message: saved.needsReview
           ? "Saved as a draft but held for review, because it may contain contact details or AI-like instructions. Tell the owner to check it on the AI knowledge page."
-          : "Saved as an unpublished draft. Tell the owner to check it and press Publish on the AI knowledge page. Sophie does not use it on calls until then.",
+          : `Saved as an unpublished draft. Tell the owner to check it and press Publish on the AI knowledge page. ${agentLabel} does not use it on calls until then.`,
       };
     }
 
@@ -259,7 +261,7 @@ export function OwnerVoiceSession() {
       let deepgram = false;
       if (!chatMode) {
         const settings = await fetch("/api/ai/owner-call", { headers: { Authorization: `Bearer ${await user.getIdToken()}` }, signal: controller.signal, cache: "no-store" });
-        if (!settings.ok) throw new Error("Could not check Sophie’s audio settings. Sign in again and retry.");
+        if (!settings.ok) throw new Error(`Could not check ${agentLabel}’s audio settings. Sign in again and retry.`);
         deepgram = (await settings.json()).provider === "deepgram";
       }
       if (!chatMode) {
@@ -279,7 +281,7 @@ export function OwnerVoiceSession() {
       if (deepgramAudio) {
         channel = deepgramAudio.channel;
       } else {
-        if (typeof RTCPeerConnection === "undefined") throw new Error("This browser does not support Sophie’s current audio connection.");
+        if (typeof RTCPeerConnection === "undefined") throw new Error(`This browser does not support ${agentLabel}’s current audio connection.`);
         peer = new RTCPeerConnection();
         if (stream) {
           for (const track of stream.getAudioTracks()) peer.addTrack(track, stream);
@@ -296,7 +298,7 @@ export function OwnerVoiceSession() {
         };
         peer.onconnectionstatechange = () => {
           if (peer?.connectionState === "failed" || peer?.connectionState === "closed") {
-            fail("The Sophie connection ended. Start a new session to continue.");
+            fail(`The ${agentLabel} connection ended. Start a new session to continue.`);
           }
         };
         channel = peer.createDataChannel("oai-events");
@@ -352,7 +354,7 @@ export function OwnerVoiceSession() {
         else send({ type: "response.create", response: { tool_choice: "none",
           instructions: `Say only: Hey, it’s ${assistantName}. What can I help you with today? Then wait for the owner.` } });
       };
-      channel.onclose = () => fail("The Sophie connection ended. Start a new session to continue.");
+      channel.onclose = () => fail(`The ${agentLabel} connection ended. Start a new session to continue.`);
       channel.onmessage = async ({ data }: { data: unknown }) => {
         if (typeof data !== "string" || controller.signal.aborted) return;
         let event: RealtimeEvent;
@@ -403,7 +405,7 @@ export function OwnerVoiceSession() {
         if (event.type === "error" && chatMode) {
           chatTurnPending = false;
           setWaiting(false);
-          setMessage("Sophie could not finish that response. Try asking again.");
+          setMessage(`${agentLabel} could not finish that response. Try asking again.`);
           return;
         }
         if (event.type !== "response.done") return;
@@ -412,7 +414,7 @@ export function OwnerVoiceSession() {
           if (!chatMode && event.response?.status !== "failed") return;
           chatTurnPending = false;
           setWaiting(false);
-          setMessage("Sophie could not finish that response. Try asking again.");
+          setMessage(`${agentLabel} could not finish that response. Try asking again.`);
           return;
         }
         const calls = (event.response.output ?? []).filter((item) =>
@@ -654,7 +656,7 @@ export function OwnerVoiceSession() {
                     const value = JSON.parse(text ?? "{}").diagnosticCode;
                     if (typeof value === "number" || (typeof value === "string" && /^[a-zA-Z0-9_-]{1,64}$/.test(value))) diagnostic = `, code ${value}`;
                   } catch { /* SDK validation errors must not expose raw arguments. */ }
-                  setMessage(`Sophie could not complete ${call.name} (${code}${diagnostic}). Please share this code with support.`);
+                  setMessage(`${agentLabel} could not complete ${call.name} (${code}${diagnostic}). Please share this code with support.`);
                 }
                 if (typeof text === "string" && !result.result?.isError) {
                   output = text;
@@ -727,13 +729,13 @@ export function OwnerVoiceSession() {
                 }
               } else {
                 setMessage(response.status === 429
-                  ? "Sophie has reached the request limit. Wait one minute before trying again (HTTP 429)."
-                  : `Sophie could not complete the request (HTTP ${response.status}). Please share this code with support.`);
+                  ? `${agentLabel} has reached the request limit. Wait one minute before trying again (HTTP 429).`
+                  : `${agentLabel} could not complete the request (HTTP ${response.status}). Please share this code with support.`);
               }
             } catch (error) {
               if (!controller.signal.aborted) {
                 const code = error instanceof Error && error.name === "TimeoutError" ? "TIMEOUT" : error instanceof SyntaxError ? "INVALID_RESPONSE" : "CONNECTION_ERROR";
-                setMessage(`Sophie could not complete the request (${code}). Please share this code with support.`);
+                setMessage(`${agentLabel} could not complete the request (${code}). Please share this code with support.`);
               }
               // Report a tool failure to Sophie so it can answer without guessing.
             }
@@ -748,7 +750,7 @@ export function OwnerVoiceSession() {
             (item.content ?? []).filter(part => part.type === "output_text" && typeof part.text === "string")
               .map(part => part.text)).join("\n").trim();
           if (text) setChat(messages => [...messages, { role: "sophie", text }]);
-          else setMessage("Sophie did not return an answer. Try asking again.");
+          else setMessage(`${agentLabel} did not return an answer. Try asking again.`);
           chatTurnPending = false;
           setWaiting(false);
         }
@@ -765,16 +767,16 @@ export function OwnerVoiceSession() {
       });
       if (!response.ok) {
         const body = await response.json().catch(() => null);
-        throw new Error(body?.error || "Could not connect to Sophie.");
+        throw new Error(body?.error || `Could not connect to ${agentLabel}.`);
       }
       const audioTicketResponse = response.headers.get("content-type")?.split(";")[0] === "application/json";
       if (audioTicketResponse) {
         const ticket = await response.json();
-        if (ticket.provider !== "deepgram") throw new Error("Sophie returned an unsupported audio connection. Refresh and retry.");
+        if (ticket.provider !== "deepgram") throw new Error(`${agentLabel} returned an unsupported audio connection. Refresh and retry.`);
         // The setting may change between transport discovery and session creation.
         // Treat the POST response as authoritative, never parse a ticket as SDP.
         if (!deepgramAudio) {
-          if (!stream) throw new Error("Microphone audio is required for Sophie’s voice connection.");
+          if (!stream) throw new Error(`Microphone audio is required for ${agentLabel}’s voice connection.`);
           const handlers = channel as unknown as OwnerAudioChannel;
           const callbacks = { onopen: handlers.onopen, onclose: handlers.onclose, onmessage: handlers.onmessage };
           channel.onclose = null;
@@ -787,15 +789,15 @@ export function OwnerVoiceSession() {
         }
         if (!controller.signal.aborted) deepgramAudio.connect(ticket.url, ticket.token);
       } else {
-        if (deepgramAudio) throw new Error("Sophie’s audio setting changed. Close this panel, refresh and reconnect.");
+        if (deepgramAudio) throw new Error(`${agentLabel}’s audio setting changed. Close this panel, refresh and reconnect.`);
         const sdp = await response.text();
-        if (!/^v=0\r?\n/.test(sdp)) throw new Error("Sophie returned an invalid voice connection. Refresh and retry.");
+        if (!/^v=0\r?\n/.test(sdp)) throw new Error(`${agentLabel} returned an invalid voice connection. Refresh and retry.`);
         if (!controller.signal.aborted) await peer?.setRemoteDescription({ type: "answer", sdp });
       }
     } catch (error) {
       fail(error instanceof DOMException && error.name === "NotAllowedError"
-        ? "Allow microphone access in your browser to talk to Sophie."
-        : error instanceof Error ? error.message : "Could not connect to Sophie.");
+        ? `Allow microphone access in your browser to talk to ${agentLabel}.`
+        : error instanceof Error ? error.message : `Could not connect to ${agentLabel}.`);
     }
   }
 
@@ -843,7 +845,7 @@ export function OwnerVoiceSession() {
     current.current?.close();
     setCallback(null);
     setCallbackBusy(true);
-    setCallbackStatus("Sophie is calling. This session is paused.");
+    setCallbackStatus(`${agentLabel} is calling. This session is paused.`);
     let summaryCallId: string | undefined;
     try {
       const response = await fetch("/api/business/sophie-callback", {
@@ -856,7 +858,7 @@ export function OwnerVoiceSession() {
       if (result.status === "ANSWERED" || result.status === "UNKNOWN") {
         if (!/^[a-f0-9]{64}$/.test(result.attemptId ?? "")) throw new Error("Check Calls for the callback outcome.");
         setCallbackStatus(result.status === "ANSWERED"
-          ? "Sophie is on the customer call. This session is paused."
+          ? `${agentLabel} is on the customer call. This session is paused.`
           : "Waiting for the callback outcome. This session is paused.");
         const deadline = Date.now() + 15 * 60_000;
         while (!controller.signal.aborted && Date.now() < deadline) {
@@ -991,7 +993,7 @@ export function OwnerVoiceSession() {
         </section>
       ) : null}
       {callback && <div className="space-y-2 rounded-xl border border-outline-variant p-3">
-        <p>Have Sophie call {callback.name ? `${callback.name} · ${callback.number}` : callback.number}?</p>
+        <p>{`Have ${agentLabel} call `}{callback.name ? `${callback.name} · ${callback.number}` : callback.number}?</p>
         <div className="flex gap-2">
           <button type="button" disabled={callbackBusy} onClick={() => void confirmCallback()}
             className="rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary disabled:opacity-50">Confirm callback</button>

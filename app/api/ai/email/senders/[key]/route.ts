@@ -14,7 +14,7 @@ export async function DELETE(request: Request, { params }: { params: Promise<{ k
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
-    if (!emailTriageAvailable()) return json({ error: "Sophie's email sorting isn't available yet." }, 404);
+    if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const list = new URL(request.url).searchParams.get("list");
     if (list !== "private" && list !== "blocked") return json({ error: "Choose the private or blocked list." }, 400);
     const { key } = await params;

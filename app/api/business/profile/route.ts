@@ -398,7 +398,7 @@ export async function PATCH(request: Request) {
   if ("sophieBookingAuthority" in raw) {
     if (typeof raw.sophieBookingAuthority !== "boolean") {
       return NextResponse.json(
-        { ok: false, error: "Sophie booking authority must be enabled or disabled." },
+        { ok: false, error: "Assistant booking authority must be enabled or disabled." },
         { status: 400 },
       );
     }
@@ -408,7 +408,7 @@ export async function PATCH(request: Request) {
   if ("sophieJobAuthority" in raw) {
     if (typeof raw.sophieJobAuthority !== "boolean") {
       return NextResponse.json(
-        { ok: false, error: "Sophie job authority must be enabled or disabled." },
+        { ok: false, error: "Assistant job authority must be enabled or disabled." },
         { status: 400 },
       );
     }

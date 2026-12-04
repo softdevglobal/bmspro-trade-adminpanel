@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import type { RuleView } from "@/lib/ai/email/rules";
+import { useAgentName } from "@/lib/business/use-agent-name";
+import { withAgentName } from "@/lib/ai/agent-identity";
 
 type User = NonNullable<ReturnType<typeof useAuth>["user"]>;
 type Rules = { offers: RuleView[]; rules: RuleView[] };
@@ -40,6 +42,7 @@ const BUTTON = "inline-flex h-9 items-center justify-center rounded-lg px-3 text
  * owner approves the exact version shown (by voice only with AI_OWNER_VOICE_EMAIL_APPROVALS_ENABLED).
  */
 export function EmailRuleOffers({ refreshKey }: { refreshKey: number }) {
+  const agentLabel = useAgentName();
   const { user, rules, reload } = useRules(refreshKey);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -81,11 +84,11 @@ export function EmailRuleOffers({ refreshKey }: { refreshKey: number }) {
     <ul className="space-y-3">
       {offers.map((rule) => (
         <li key={rule.id} className="space-y-2 rounded-2xl border border-teal-200 bg-teal-50/60 p-4">
-          <p className="font-body text-[12px] font-semibold text-teal-900">Sophie learnt something</p>
+          <p className="font-body text-[12px] font-semibold text-teal-900">{`${agentLabel} learnt something`}</p>
           <p className="text-[13px] text-on-surface">
             {rule.reason ?? `You've handled ${rule.basedOn} emails like this the same way.`} Want me to do this myself from now on?
           </p>
-          <p className="rounded-lg bg-white px-3 py-2 text-[13px] text-on-surface">{rule.sentence}</p>
+          <p className="rounded-lg bg-white px-3 py-2 text-[13px] text-on-surface">{withAgentName(rule.sentence, agentLabel)}</p>
           <p className="text-[12px] text-on-surface-variant">
             I&apos;ll still ask you if anything looks unusual, and you can undo anything I do. I&apos;ll check with you again in 90 days.
           </p>
@@ -135,6 +138,7 @@ const LEVEL_LABEL: Record<RuleView["level"], string> = { auto: "Sophie does it",
  * confirmation; moving it up to automatic only happens by approving one of her offers.
  */
 export function EmailRuleList() {
+  const agentLabel = useAgentName();
   const { user, rules, reload } = useRules(0);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -157,26 +161,26 @@ export function EmailRuleList() {
   const all = [...rules.offers, ...rules.rules];
   return (
     <div className="space-y-2 rounded-xl border border-outline-variant px-3 py-3">
-      <p className="text-sm font-semibold text-on-surface">What Sophie does by herself</p>
+      <p className="text-sm font-semibold text-on-surface">{`What ${agentLabel} does by herself`}</p>
       {all.length === 0 ? (
-        <p className="text-xs text-on-surface-variant">Nothing yet. When you answer emails like these the same way a few times, Sophie offers to do it herself, and you decide.</p>
+        <p className="text-xs text-on-surface-variant">{`Nothing yet. When you answer emails like these the same way a few times, ${agentLabel} offers to do it herself, and you decide.`}</p>
       ) : (
         <ul className="divide-y divide-outline-variant/50">
           {all.map((rule) => (
             <li key={rule.id} className="flex flex-wrap items-center justify-between gap-2 py-2">
               <span className="min-w-0 flex-1">
-                <span className="block text-[13px] text-on-surface">{rule.sentence}</span>
+                <span className="block text-[13px] text-on-surface">{withAgentName(rule.sentence, agentLabel)}</span>
                 <span className="block text-xs text-on-surface-variant">
-                  {rule.status === "offered" ? "Waiting for your answer under Emails → Sophie." : LEVEL_LABEL[rule.level]}
+                  {rule.status === "offered" ? `Waiting for your answer under Emails → ${agentLabel}.` : withAgentName(LEVEL_LABEL[rule.level], agentLabel)}
                   {rule.autoCount > 0 ? ` · done ${rule.autoCount} time${rule.autoCount === 1 ? "" : "s"}` : ""}
                   {rule.undoCount > 0 ? ` · undone ${rule.undoCount}` : ""}
                   {rule.reason && rule.status !== "offered" ? ` · ${rule.reason}` : ""}
                 </span>
               </span>
-              <select aria-label={`Level for: ${rule.sentence}`} value={rule.level} disabled={busyId === rule.id}
+              <select aria-label={`Level for: ${withAgentName(rule.sentence, agentLabel)}`} value={rule.level} disabled={busyId === rule.id}
                 onChange={(event) => void setLevel(rule, event.target.value === "off" ? "off" : "suggest")}
                 className="rounded-lg border border-outline-variant bg-surface px-2 py-1.5 text-xs text-on-surface">
-                {rule.level === "auto" ? <option value="auto" disabled>Sophie does it</option> : null}
+                {rule.level === "auto" ? <option value="auto" disabled>{`${agentLabel} does it`}</option> : null}
                 <option value="suggest">Ask me first</option>
                 <option value="off">Off</option>
               </select>

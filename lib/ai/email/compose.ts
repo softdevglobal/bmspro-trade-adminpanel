@@ -42,7 +42,7 @@ export type ComposeInput = {
   /** The template's rendered middle: everything that must be conveyed, and the limit of what may be said. */
   approved: string;
   subject: string;
-  /** Oldest first; the last one is the email being answered. Snippets only, never full bodies. */
+  /** Oldest first; the last one is the email being answered. Each writer's own words, read from the mailbox (or the stored preview). Never saved. */
   conversation: ConversationTurn[];
   /** Each separate question in the customer's newest message. Every one is answered from a source or said to need checking. */
   questions?: string[];
@@ -57,7 +57,9 @@ export type ComposeFailure = "ai_failed" | "unsupported" | "incomplete" | "unsaf
 
 const MAX_SENTENCES = 7;
 const SENTENCE_MAX_CHARS = 300;
-const TURN_MAX_CHARS = 600;
+/** The email being answered gets the most room; earlier messages are context. */
+const NEWEST_MAX_CHARS = 2_000;
+const TURN_MAX_CHARS = 800;
 const MAX_PASSAGES = 4;
 const PASSAGE_MAX_CHARS = 1_500;
 
@@ -180,8 +182,9 @@ export function composeKey(input: Pick<ComposeInput, "intent" | "approved" | "co
 
 export async function composeReply(deps: ComposeDeps, input: ComposeInput): Promise<ComposeResult> {
   const fail = (reason: ComposeFailure): ComposeResult => ({ ok: false, reason });
+  const newest = input.conversation.map((turn) => turn.from).lastIndexOf("customer");
   const conversation = input.conversation
-    .map((turn) => ({ from: turn.from, text: redactPersonalData(clean(turn.text, TURN_MAX_CHARS)) }))
+    .map((turn, index) => ({ from: turn.from, text: redactPersonalData(clean(turn.text, index === newest ? NEWEST_MAX_CHARS : TURN_MAX_CHARS)) }))
     .filter((turn) => turn.text);
   const latest = [...conversation].reverse().find((turn) => turn.from === "customer")?.text ?? "";
 

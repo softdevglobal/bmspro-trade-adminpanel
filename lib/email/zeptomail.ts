@@ -77,6 +77,8 @@ export type SendEmailInput = {
   toName?: string | null;
   subject: string;
   htmlBody: string;
+  /** Overrides the mailbox's display name, such as the business's agent name. */
+  fromName?: string | null;
   replyTo?: string | null;
   attachments?: EmailAttachment[];
 };
@@ -126,7 +128,7 @@ export async function sendEmail(input: SendEmailInput): Promise<boolean> {
           }))
         : null;
     await client.sendMail({
-      from: { address: config.fromAddress, name: config.fromName },
+      from: { address: config.fromAddress, name: input.fromName?.trim() || config.fromName },
       to: [
         {
           email_address: {

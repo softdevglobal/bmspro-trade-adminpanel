@@ -1,6 +1,8 @@
 "use client";
 
 import { BusinessNotificationBell } from "@/components/business-notification-bell";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 import { Sidebar } from "@/components/sidebar";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
@@ -40,6 +42,7 @@ function DashboardPageHeader({
   subtitle?: string;
   icon: string;
 }) {
+  const agentLabel = useAgentName();
   return (
     <div className="relative mb-4 min-w-0 overflow-hidden rounded-2xl bg-on-background shadow-[0_10px_28px_-12px_rgba(25,27,35,0.45)] sm:mb-6 sm:rounded-[20px]">
       <div
@@ -58,7 +61,7 @@ function DashboardPageHeader({
           </h2>
           {subtitle ? (
             <p className="mt-1 font-body text-[13px] leading-snug text-inverse-on-surface/75 sm:text-[15px]">
-              {subtitle}
+              {withAgentName(subtitle, agentLabel)}
             </p>
           ) : null}
         </div>

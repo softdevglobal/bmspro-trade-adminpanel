@@ -83,12 +83,17 @@ export type ActionDeps = {
     | { ok: false; error: string }
   >;
   /** The business's name and phone, and the owner's first name, for replies (step 8). */
-  businessProfile(businessId: string): Promise<{ name: string | null; phone: string | null; ownerFirstName: string | null }>;
+  businessProfile(businessId: string): Promise<{ name: string | null; phone: string | null; ownerFirstName: string | null; agentName?: string }>;
   /**
    * Null when the mailbox can't send now. `send` queues one reply in the outbox under the key, as
    * Sophie's own automatic mail, and returns its Message-ID. The same key and content is a no-op.
    */
   replyMailbox(businessId: string, connectionId: string): Promise<ReplyMailbox | null>;
+  /**
+   * Messages' full text, read live from the mailbox for writing a reply, in the order asked. Never stored or logged.
+   * Null for one that can't be read: its stored preview is used instead.
+   */
+  messageTexts?(businessId: string, connectionId: string, providerMessageIds: string[]): Promise<(string | null)[]>;
   /**
    * Hours replies (§8.6): the saved working hours (null when never saved), open weekdays (null until
    * set) and the closed dates between two YYYY-MM-DD dates. Never a closure's reason.

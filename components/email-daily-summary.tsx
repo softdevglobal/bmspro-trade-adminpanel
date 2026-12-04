@@ -6,9 +6,11 @@ import { EmailGroupAnswer } from "@/components/email-kinds";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { DailySummary } from "@/lib/ai/email/summary";
 import { summaryVoice, type VoiceDone } from "@/lib/ai/owner-call/owner-sophie-email";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 /** The latest daily summary (docs/sophie-email-learning-and-auto-reply.md §6.4), under Emails → Sophie. */
 export function EmailDailySummary() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
   const [summary, setSummary] = useState<DailySummary | null>(null);
   /** Spot checks answered on this page: triageId → what Sophie said back. */
@@ -73,7 +75,7 @@ export function EmailDailySummary() {
 
   return (
     <section className="space-y-3 rounded-2xl border border-outline-variant/70 bg-surface-container-lowest p-4">
-      <h3 className="font-display text-[15px] font-semibold text-on-surface">Sophie&apos;s email summary: {summary.dateLabel}</h3>
+      <h3 className="font-display text-[15px] font-semibold text-on-surface">{`${agentLabel}'s email summary: `}{summary.dateLabel}</h3>
       {(summary.openComplaints ?? []).length > 0 ? section(`Open complaints (${summary.openComplaints.length})`, summary.openComplaints.map((item) => `${item.line}${item.overdue ? " (overdue)" : ""}`)) : null}
       {section(`Handled for you (${summary.handledTotal})`, summary.handled.map((item) => item.label))}
       {section(`Waiting for you (${summary.waitingTotal})`, summary.waiting.map((item) => item.since ? `${item.line} (since ${item.since})` : item.line))}
@@ -110,7 +112,7 @@ export function EmailDailySummary() {
         </div>
       ) : null}
       {summary.privateCount > 0 ? (
-        <p className="text-[13px] text-on-surface-variant">Private: {summary.privateCount} email{summary.privateCount === 1 ? "" : "s"} kept private (Sophie did not read {summary.privateCount === 1 ? "it" : "them"}).</p>
+        <p className="text-[13px] text-on-surface-variant">Private: {summary.privateCount} email{summary.privateCount === 1 ? "" : "s"}{` kept private (${agentLabel} did not read `}{summary.privateCount === 1 ? "it" : "them"}).</p>
       ) : null}
     </section>
   );
