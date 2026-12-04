@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { agentLinkConfig, type AgentLinkConfig } from "../lib/ai/agent-link/config";
-import { backoffMs, OUTBOX_MAX_ATTEMPTS, runOutbox } from "../lib/ai/agent-link/outbox";
+import { backoffMs, describeOutboxEntry, isOutboxId, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox } from "../lib/ai/agent-link/outbox";
 import { reportMailboxEvent, sendAgentLinkEvent } from "../lib/ai/agent-link/report";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../lib/ai/agent-link/signing";
 import { handleAgentLinkTask, type AgentLinkTask, type ClaimResult, type TaskEffects, type TaskStore } from "../lib/ai/agent-link/tasks";
@@ -142,6 +142,47 @@ describe("outbox for mailbox reports", () => {
     assert.equal(kept.entries.size, 1, "another business's report is kept");
   });
 
+  it("a super admin sees failed messages without their bodies, sends one again or dismisses it", async () => {
+    const kept = memoryOutbox();
+    const now = new Date("2026-12-07T00:00:00.000Z");
+    await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+    await reportMailboxEvent({ ...report, businessId: "biz_other", type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+    const [first, second] = [...kept.entries.keys()];
+    for (const id of [first!, second!]) await kept.store.markFailed(id, { attempts: OUTBOX_MAX_ATTEMPTS, lastCode: "HTTP_503" });
+    await reportMailboxEvent({ ...report, businessId: "biz_waiting", type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+
+    const overview = await outboxOverview(kept.store);
+    assert.equal(overview.waiting, 1);
+    assert.deepEqual(overview.failed.map(entry => [entry.kind, entry.type, entry.businessId, entry.attempts, entry.lastCode]), [
+      ["agent-link-event", "mailbox.disconnected", "biz_test_1", OUTBOX_MAX_ATTEMPTS, "HTTP_503"],
+      ["agent-link-event", "mailbox.disconnected", "biz_other", OUTBOX_MAX_ATTEMPTS, "HTTP_503"],
+    ]);
+    assert.ok(overview.failed.every(entry => !("body" in entry)));
+    assert.ok(isOutboxId(first) && !isOutboxId("../x") && !isOutboxId("other_abc"));
+
+    // Still down: stays failed with the new code and one more attempt, for another try or a dismiss.
+    const still = scriptedFetch([400]);
+    const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: still.fetcher, now: () => now });
+    assert.deepEqual(await retryOutboxEntry(first!, { store: kept.store, send, now: () => now }), { result: "failed", code: "HTTP_400" });
+    assert.deepEqual([kept.entries.get(first!)!.status, kept.entries.get(first!)!.attempts, kept.entries.get(first!)!.lastCode], ["failed", OUTBOX_MAX_ATTEMPTS + 1, "HTTP_400"]);
+    // Fixed: sent with the same body, signed now, and removed.
+    const fixed = scriptedFetch([202]);
+    const sendFixed = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: fixed.fetcher, now: () => now });
+    assert.deepEqual(await retryOutboxEntry(first!, { store: kept.store, send: sendFixed, now: () => now }), { result: "sent" });
+    assert.equal(kept.entries.has(first!), false);
+    assert.equal(JSON.parse(String(fixed.calls[0]!.init.body)).businessId, "biz_test_1");
+    assert.deepEqual(await retryOutboxEntry(first!, { store: kept.store, send: sendFixed, now: () => now }), { result: "not_found" });
+    // A message still waiting for the cron is not the person's to send or dismiss.
+    const waiting = [...kept.entries.values()].find(entry => entry.status === "waiting")!;
+    assert.deepEqual(await retryOutboxEntry(waiting.id, { store: kept.store, send: sendFixed, now: () => now }), { result: "not_found" });
+    assert.equal(await kept.store.removeFailed(waiting.id), false);
+    assert.equal(await kept.store.removeFailed(second!), true);
+    assert.deepEqual((await outboxOverview(kept.store)).failed, []);
+    assert.equal(fixed.calls.length, 1);
+
+    assert.equal(describeOutboxEntry({ id: "link_x", kind: "sales-event", body: "not json", attempts: 8, lastCode: "HTTP_500", failedAt: null }).type, "unknown");
+  });
+
   it("reports a mailbox removed on purpose", async () => {
     const sent = scriptedFetch([202]);
     assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.removed" }, { config: enabled, fetcher: sent.fetcher, outbox: memoryOutbox().outbox }), "sent");
@@ -168,11 +209,18 @@ function memoryStore() {
 
 function effects(state: "needs_reconnect" | "connected" | "none" = "needs_reconnect", failNotify = false) {
   const notified: string[] = [];
+  const searches: { businessId: string; question: string }[] = [];
+  const knowledge: { answer: { title: string; text: string }[] | null | Error } = { answer: [] };
   const value: TaskEffects = {
     async mailboxState() { return state; },
     async notifyOwnerToReconnect(input) { if (failNotify) throw new Error("firestore down"); notified.push(input.actionId); },
+    async searchKnowledge(input) {
+      searches.push(input);
+      if (knowledge.answer instanceof Error) throw knowledge.answer;
+      return knowledge.answer;
+    },
   };
-  return { value, notified };
+  return { value, notified, searches, knowledge };
 }
 
 const task = (overrides: Record<string, unknown> = {}) => ({
@@ -220,5 +268,42 @@ describe("Super Agent tasks", () => {
     now = new Date(now.getTime() + 3 * 60_000);
     assert.deepEqual((await handleAgentLinkTask(input, { store, effects: fx.value, now: () => now })).body, { status: "done", code: "NOTIFIED" });
     assert.deepEqual(fx.notified, [input.actionId]);
+  });
+
+  it("answers a knowledge search from the business's published passages, read only and without storing the answer", async () => {
+    const { store, actions } = memoryStore();
+    const fx = effects();
+    fx.knowledge.answer = [{ title: "Reconnecting email", text: "Open Settings, then Email." }];
+    const input = task({ type: "business.knowledge_search", payload: { question: "  How do I reconnect Gmail?  " } });
+    assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), {
+      httpStatus: 200, body: { status: "done", code: "FOUND", passages: [{ title: "Reconnecting email", text: "Open Settings, then Email." }] },
+    });
+    assert.deepEqual(fx.searches, [{ businessId: "biz_test_1", question: "How do I reconnect Gmail?" }]);
+    assert.deepEqual([actions.get(input.actionId)!.status, actions.get(input.actionId)!.code], ["done", "FOUND"]);
+    assert.doesNotMatch(JSON.stringify([...actions.values()]), /Open Settings/);
+    assert.deepEqual(fx.notified, []);
+    // The same action id again does not search again.
+    assert.deepEqual((await handleAgentLinkTask(input, { store, effects: fx.value })).body, { status: "duplicate", code: "FOUND" });
+    assert.equal(fx.searches.length, 1);
+
+    fx.knowledge.answer = [];
+    assert.deepEqual((await handleAgentLinkTask(task({ type: "business.knowledge_search", payload: { question: "Opening hours?" } }), { store, effects: fx.value })).body,
+      { status: "done", code: "NO_MATCH", passages: [] });
+  });
+
+  it("refuses a knowledge search without a proper question, and says when search is not available", async () => {
+    const { store } = memoryStore();
+    const fx = effects();
+    for (const payload of [{}, { question: "hi" }, { question: "How?", connectionId: "c1" }, { question: "x".repeat(301) }]) {
+      assert.deepEqual(await handleAgentLinkTask(task({ type: "business.knowledge_search", payload }), { store, effects: fx.value }),
+        { httpStatus: 400, body: { status: "rejected", code: "INVALID_TASK" } });
+    }
+    assert.equal(fx.searches.length, 0);
+    fx.knowledge.answer = null;
+    assert.deepEqual(await handleAgentLinkTask(task({ type: "business.knowledge_search", payload: { question: "How do I reconnect?" } }), { store, effects: fx.value }),
+      { httpStatus: 503, body: { status: "unavailable", code: "KNOWLEDGE_NOT_CONFIGURED" } });
+    fx.knowledge.answer = new Error("vector index down");
+    assert.deepEqual(await handleAgentLinkTask(task({ type: "business.knowledge_search", payload: { question: "How do I reconnect?" } }), { store, effects: fx.value }),
+      { httpStatus: 503, body: { status: "unavailable", code: "SEARCH_FAILED" } });
   });
 });

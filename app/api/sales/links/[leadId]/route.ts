@@ -8,7 +8,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * The Trade business linked to a Sales lead (super admins only).
- * GET: the linked business, if any. PUT { businessId }: link and send what already happened.
+ * GET: the linked business, if any. PUT { businessId, replace? }: link and send what already happened.
+ * `replace: true` moves a business that is linked to another lead (the person confirmed it).
  * DELETE: unlink. Events already sent stay in Sales.
  */
 type Context = { params: Promise<{ leadId: string }> };
@@ -41,17 +42,21 @@ export async function PUT(request: Request, context: Context) {
   const auth = await authorise(request, context);
   if ("error" in auth) return auth.error;
   let businessId: unknown;
+  let replace = false;
   try {
     const body = await request.json() as Record<string, unknown>;
-    if (!body || typeof body !== "object" || Object.keys(body).some(key => key !== "businessId")) throw new Error("fields");
+    if (!body || typeof body !== "object" || Object.keys(body).some(key => key !== "businessId" && key !== "replace")) throw new Error("fields");
+    if (body.replace !== undefined && typeof body.replace !== "boolean") throw new Error("replace");
     businessId = typeof body.businessId === "string" ? body.businessId.trim() : null;
+    replace = body.replace === true;
   } catch {
-    return Response.json({ error: "Send { businessId }." }, { status: 400 });
+    return Response.json({ error: "Send { businessId } and optionally { replace: true }." }, { status: 400 });
   }
   if (!isBusinessId(businessId)) return Response.json({ error: "Enter a valid Trade business id." }, { status: 400 });
   try {
     await assertLeadExists(auth.leadId, request.headers.get("authorization")!);
-    const linked = await linkLeadToBusiness(auth.leadId, businessId, auth.uid);
+    const linked = await linkLeadToBusiness(auth.leadId, businessId, auth.uid, { replace });
+    if (linked.replacedLeadRef) console.info("[sales] A business was moved to another lead by a super admin");
     // Tell Sales what the business has already done: trial, first payment, first renewal. The link stands
     // even when this fails; linking again sends whatever is still missing.
     const events = await catchUpSalesEvents(businessId).catch(() => null);

@@ -14,6 +14,22 @@ export function memoryOutbox() {
     async reschedule(id, update) { Object.assign(entries.get(id)!, { attempts: update.attempts, nextAttemptAt: update.nextAttemptAt.getTime(), lastCode: update.lastCode }); },
     async markFailed(id, update) { Object.assign(entries.get(id)!, { attempts: update.attempts, nextAttemptAt: null, lastCode: update.lastCode, status: "failed" }); },
     async remove(id) { entries.delete(id); },
+    async listFailed(limit) {
+      return [...entries.values()].filter(entry => entry.status === "failed").slice(0, limit)
+        .map(({ id, kind, body, attempts, lastCode }) => ({ id, kind, body, attempts, lastCode, failedAt: null }));
+    },
+    async countWaiting() { return [...entries.values()].filter(entry => entry.status === "waiting").length; },
+    async claimFailed(id, now) {
+      const entry = entries.get(id);
+      if (!entry || entry.status !== "failed") return null;
+      Object.assign(entry, { status: "waiting", nextAttemptAt: now.getTime() + 120_000 });
+      return { id, kind: entry.kind, body: entry.body, attempts: entry.attempts };
+    },
+    async removeFailed(id) {
+      if (entries.get(id)?.status !== "failed") return false;
+      entries.delete(id);
+      return true;
+    },
   };
   return { store, entries, outbox: async () => store };
 }

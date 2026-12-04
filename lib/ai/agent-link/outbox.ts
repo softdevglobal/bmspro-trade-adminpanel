@@ -9,7 +9,8 @@
  * - A newer mailbox state replaces an older one still waiting (same supersede key), so a late retry
  *   never reopens an incident for a mailbox that was fixed in the meantime.
  * - Backoff doubles from two minutes, up to six hours. After MAX_ATTEMPTS the entry is marked failed
- *   and kept for a person to look at.
+ *   and kept for a person to look at. A super admin sees failed entries in Sales, and can send one again
+ *   now or dismiss it (app/api/ai/agent-link/outbox).
  *
  * Bodies hold ids, types, codes and times only: never addresses, names or message content.
  */
@@ -30,6 +31,12 @@ export type OutboxSender = (kind: OutboxKind, body: string) => Promise<SendOutco
 
 export type OutboxEntry = { id: string; kind: OutboxKind; body: string; attempts: number };
 
+/** A failed entry as a super admin sees it: what it was about, never the stored body itself. */
+export type FailedOutboxEntry = {
+  id: string; kind: OutboxKind; type: string; businessId: string | null; occurredAt: string | null;
+  attempts: number; lastCode: string; failedAt: string | null;
+};
+
 export type OutboxStore = {
   /** Creates or replaces a waiting entry. */
   put(entry: OutboxEntry & { supersedeKey: string | null; nextAttemptAt: Date; lastCode: string }): Promise<void>;
@@ -40,6 +47,13 @@ export type OutboxStore = {
   reschedule(id: string, update: { attempts: number; nextAttemptAt: Date; lastCode: string }): Promise<void>;
   markFailed(id: string, update: { attempts: number; lastCode: string }): Promise<void>;
   remove(id: string): Promise<void>;
+  /** Failed entries, newest first. */
+  listFailed(limit: number): Promise<(OutboxEntry & { lastCode: string; failedAt: Date | null })[]>;
+  countWaiting(): Promise<number>;
+  /** Takes one failed entry for a send now (it is leased as waiting meanwhile). Null when it is not failed. */
+  claimFailed(id: string, now: Date): Promise<OutboxEntry | null>;
+  /** Deletes the entry only while it is failed. */
+  removeFailed(id: string): Promise<boolean>;
 };
 
 /** What to do with an HTTP status from Command Center. */
@@ -122,4 +136,43 @@ export async function runOutbox(deps: { store: OutboxStore; send: OutboxSender; 
     }
   }
   return counts;
+}
+
+const ID_PATTERN = /^(link|sales)_[A-Za-z0-9_.:-]{1,145}$/;
+export const isOutboxId = (value: unknown): value is string => typeof value === "string" && ID_PATTERN.test(value);
+
+/** What a stored body is about: its type, business and time. Bodies hold ids, types and times only. */
+export function describeOutboxEntry(entry: OutboxEntry & { lastCode: string; failedAt: Date | null }): FailedOutboxEntry {
+  let body: Record<string, unknown> = {};
+  try { body = JSON.parse(entry.body) as Record<string, unknown>; } catch { /* shown as unknown */ }
+  const text = (value: unknown, max: number) => (typeof value === "string" ? value.slice(0, max) : null);
+  return {
+    id: entry.id, kind: entry.kind, type: text(body.type, 60) ?? "unknown",
+    businessId: text(body.businessRef, 128) ?? text(body.businessId, 128), occurredAt: text(body.occurredAt, 40),
+    attempts: entry.attempts, lastCode: entry.lastCode.slice(0, 64), failedAt: entry.failedAt?.toISOString() ?? null,
+  };
+}
+
+/** The Sales tab's panel: how many messages wait for a retry, and the failed ones. */
+export async function outboxOverview(store: OutboxStore, limit = 50): Promise<{ waiting: number; failed: FailedOutboxEntry[] }> {
+  const [waiting, failed] = await Promise.all([store.countWaiting(), store.listFailed(limit)]);
+  return { waiting, failed: failed.map(describeOutboxEntry) };
+}
+
+export type RetryResult = { result: "sent" } | { result: "failed"; code: string } | { result: "not_found" };
+
+/**
+ * A super admin sends one failed message again now, for example after fixing a secret. Sent: removed.
+ * Not sent: stays failed with the new code, so it can be tried again or dismissed. Never throws on a send.
+ */
+export async function retryOutboxEntry(id: string, deps: { store: OutboxStore; send: OutboxSender; now?: () => Date }): Promise<RetryResult> {
+  const entry = await deps.store.claimFailed(id, deps.now?.() ?? new Date());
+  if (!entry) return { result: "not_found" };
+  const outcome = await deps.send(entry.kind, entry.body);
+  if (outcome.result === "sent") {
+    await deps.store.remove(entry.id);
+    return { result: "sent" };
+  }
+  await deps.store.markFailed(entry.id, { attempts: entry.attempts + 1, lastCode: outcome.code });
+  return { result: "failed", code: outcome.code };
 }

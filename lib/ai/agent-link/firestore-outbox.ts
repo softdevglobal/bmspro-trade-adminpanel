@@ -61,4 +61,40 @@ export const firestoreOutboxStore: OutboxStore = {
   async remove(id) {
     await collection().doc(id).delete();
   },
+  async listFailed(limit) {
+    // Equality on one field only, so no composite index; sorted here.
+    const snap = await collection().where("status", "==", "failed").limit(200).get();
+    return snap.docs
+      .map(doc => ({ doc, data: doc.data() }))
+      .filter(({ data }) => KINDS.includes(data.kind) && typeof data.body === "string")
+      .map(({ doc, data }) => ({
+        id: doc.id, kind: data.kind as OutboxKind, body: data.body as string, attempts: typeof data.attempts === "number" ? data.attempts : 0,
+        lastCode: typeof data.lastCode === "string" ? data.lastCode : "", failedAt: data.failedAt instanceof Timestamp ? data.failedAt.toDate() : null,
+      }))
+      .sort((a, b) => (b.failedAt?.getTime() ?? 0) - (a.failedAt?.getTime() ?? 0))
+      .slice(0, limit);
+  },
+  async countWaiting() {
+    const snap = await collection().where("status", "==", "waiting").count().get();
+    return snap.data().count;
+  },
+  async claimFailed(id, now) {
+    const ref = collection().doc(id);
+    return adminDb.runTransaction(async (tx) => {
+      const data = (await tx.get(ref)).data();
+      if (!data || data.status !== "failed" || !KINDS.includes(data.kind) || typeof data.body !== "string") return null;
+      // Waiting with a lease while it is sent, so two clicks do not send it twice; markFailed or remove ends it.
+      tx.update(ref, { status: "waiting", nextAttemptAt: Timestamp.fromMillis(now.getTime() + OUTBOX_LEASE_MS), updatedAt: FieldValue.serverTimestamp() });
+      return { id, kind: data.kind as OutboxKind, body: data.body, attempts: typeof data.attempts === "number" ? data.attempts : 0 };
+    });
+  },
+  async removeFailed(id) {
+    const ref = collection().doc(id);
+    return adminDb.runTransaction(async (tx) => {
+      const data = (await tx.get(ref)).data();
+      if (!data || data.status !== "failed") return false;
+      tx.delete(ref);
+      return true;
+    });
+  },
 };

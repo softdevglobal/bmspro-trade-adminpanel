@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
 import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
+import { TradeSalesSyncPanel } from "./trade-sales-sync-panel";
 
 type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
@@ -29,7 +30,8 @@ const ACTIVITY_LABELS: Record<string, string> = {
   "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Test call dialled", "call_plan.stopped": "Test call stopped by a safety check",
   "qualification.saved": "Answers saved on a call", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
   "contact.suppressed": "Asked not to be called again", "task.reminder": "Follow-up became due", "task.done": "Follow-up marked done",
-  "product_event": "Trade account update",
+  "task.reminder_email": "Follow-up reminder emailed to the Sales team",
+  "product_event": "Trade account update", "product_event.superseded": "Earlier unmatched account update settled",
 };
 const OUTCOME_LABELS: Record<string, string> = {
   interested: "Interested", not_interested: "Not interested", call_back_later: "Call back later", wrong_person: "Wrong person",
@@ -170,11 +172,13 @@ export function TradeSalesBoard() {
     catch (cause) { setLinkError(cause instanceof Error ? cause.message : "Could not search businesses."); }
     finally { setLinkBusy(false); }
   }
-  async function linkBusiness(choice: { id: string; businessName: string }) {
+  async function linkBusiness(choice: { id: string; businessName: string; linked?: boolean }) {
     if (!selected || linkBusy) return;
+    // A business linked to another lead moves only when the person confirms it. That lead keeps its stage.
+    if (choice.linked && !window.confirm(`${choice.businessName} is linked to another lead. Move it to ${selected.businessName}? The other lead keeps the stage it reached.`)) return;
     setLinkBusy(true); setLinkError("");
     try {
-      const body = await linkRequest(`/${selected.id}`, { method: "PUT", body: JSON.stringify({ businessId: choice.id }) });
+      const body = await linkRequest(`/${selected.id}`, { method: "PUT", body: JSON.stringify({ businessId: choice.id, ...(choice.linked ? { replace: true } : {}) }) });
       setLink(previous => ({ business: body.business, eventsEnabled: previous?.eventsEnabled ?? false })); setLinkChoices(null); setLinkSearch("");
       setMessage(body.changed ? `${choice.businessName} linked to this lead.` : `Account events checked again for ${choice.businessName}.`);
       await Promise.all([load(), loadTimeline(selected.id)]);
@@ -293,6 +297,7 @@ export function TradeSalesBoard() {
         </li>;
       })}</ul>}
     </section>
+    <TradeSalesSyncPanel leads={leads} onChanged={text => { setMessage(text); void load(); }} />
     {error && <div role="alert" className="rounded-xl border border-error/30 bg-error-container px-4 py-3 text-sm text-on-error-container">{error} <button className="ml-2 underline" disabled={loading} onClick={() => void load()}>Retry loading</button></div>}
     <p role="status" aria-live="polite" className="text-sm text-primary">{message}</p>
     {selected && !editing && <section aria-labelledby="selected-lead-heading" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
@@ -338,7 +343,7 @@ export function TradeSalesBoard() {
           {linkChoices && linkChoices.length === 0 && <p className="mt-2 text-on-surface-variant">No business matches. The newest 200 businesses are searched by name; paste the business id to find an older one.</p>}
           {linkChoices && linkChoices.length > 0 && <ul className="mt-2 space-y-2">{linkChoices.map(choice => <li key={choice.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-outline-variant p-3">
             <span><strong>{choice.businessName}</strong> · {choice.status || "unknown status"}<br /><span className="text-xs text-on-surface-variant">Business id {choice.id}{choice.linked ? " · already linked to a lead" : ""}</span></span>
-            <button type="button" className={buttonClass} disabled={linkBusy || choice.linked} onClick={() => void linkBusiness(choice)}>Link to this lead</button>
+            <button type="button" className={buttonClass} disabled={linkBusy} onClick={() => void linkBusiness(choice)}>{choice.linked ? "Move to this lead" : "Link to this lead"}</button>
           </li>)}</ul>}
         </>}
       </div>

@@ -2,6 +2,10 @@ import "server-only";
 
 import { Timestamp, FieldValue } from "firebase-admin/firestore";
 
+import { createQueryEmbedder } from "@/lib/ai/rag/embeddings";
+import { nearMissDistance, packagePassages, searchPassages } from "@/lib/ai/rag/retriever";
+import { knowledgeSettings } from "@/lib/ai/rag/settings";
+import { createVectorStore } from "@/lib/ai/rag/vector-store";
 import { getBusinessEmailConnection } from "@/lib/email-integration/connections";
 import { adminDb } from "@/lib/firebase/admin";
 import { notifyBusinessAdminsOfMailboxReconnect } from "@/lib/notifications/server";
@@ -51,5 +55,18 @@ export const firestoreTaskEffects: TaskEffects = {
   },
   async notifyOwnerToReconnect(input) {
     await notifyBusinessAdminsOfMailboxReconnect(input);
+  },
+  async searchKnowledge(input) {
+    // The same search Sophie uses on calls: this business's published entries only.
+    const settings = knowledgeSettings();
+    if (!settings.apiKey) return null;
+    const store = createVectorStore(adminDb);
+    const { hits } = await searchPassages({
+      embed: createQueryEmbedder(settings),
+      nearest: (id, vector) => store.nearest(id, vector, settings.topK, nearMissDistance(settings.maxDistance)),
+      maxDistance: settings.maxDistance,
+      keywordCandidates: (id, terms) => store.keywordCandidates(id, terms),
+    }, input.businessId, input.question);
+    return packagePassages(hits).passages;
   },
 };

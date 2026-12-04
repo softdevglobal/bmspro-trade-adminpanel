@@ -81,22 +81,29 @@ export async function assertLeadExists(leadId: string, authorization: string): P
   throw new LeadLinkError(503, "SALES_UNAVAILABLE", "Command Center could not check the lead. Try again.");
 }
 
-/** Links a business to a lead. Linking the same pair again changes nothing. */
-export async function linkLeadToBusiness(leadId: string, businessId: string, actorUid: string): Promise<{ changed: boolean; business: LinkedBusiness }> {
+/**
+ * Links a business to a lead. Linking the same pair again changes nothing. With `replace`, a business linked
+ * to another lead moves to this one (a super admin confirmed it, for example from an unmatched sales event);
+ * the old lead keeps the stages it already reached, because a lead never moves back.
+ */
+export async function linkLeadToBusiness(
+  leadId: string, businessId: string, actorUid: string, options: { replace?: boolean } = {},
+): Promise<{ changed: boolean; replacedLeadRef: string | null; business: LinkedBusiness }> {
   const ref = businesses().doc(businessId);
   return adminDb.runTransaction(async (tx) => {
     const [snap, linked] = await Promise.all([tx.get(ref), tx.get(businesses().where("salesLeadRef", "==", leadId).limit(2))]);
     if (!snap.exists) throw new LeadLinkError(404, "BUSINESS_NOT_FOUND", "No Trade business has that id.");
     const data = snap.data() ?? {};
     if (linked.docs.some(doc => doc.id !== businessId)) throw new LeadLinkError(409, "LEAD_ALREADY_LINKED", "This lead is already linked to another business. Unlink it first.");
-    if (data.salesLeadRef === leadId) return { changed: false, business: summary(snap.id, data) };
-    if (typeof data.salesLeadRef === "string" && data.salesLeadRef) {
-      throw new LeadLinkError(409, "BUSINESS_ALREADY_LINKED", "This business is already linked to another lead. Unlink it there first.");
+    if (data.salesLeadRef === leadId) return { changed: false, replacedLeadRef: null, business: summary(snap.id, data) };
+    const previous = typeof data.salesLeadRef === "string" && data.salesLeadRef ? data.salesLeadRef : null;
+    if (previous && !options.replace) {
+      throw new LeadLinkError(409, "BUSINESS_ALREADY_LINKED", "This business is already linked to another lead. Unlink it there first, or confirm to move it to this lead.");
     }
     const now = Timestamp.now();
     // A new link starts with no events sent: the event ids include the lead, so the catch-up sends them fresh.
     tx.update(ref, { salesLeadRef: leadId, salesLeadLinkSource: "manual", salesLeadLinkedAt: now, salesLeadLinkedBy: actorUid, salesEvents: FieldValue.delete() });
-    return { changed: true, business: summary(snap.id, { ...data, salesLeadRef: leadId, salesLeadLinkSource: "manual", salesLeadLinkedAt: now, salesEvents: {} }) };
+    return { changed: true, replacedLeadRef: previous, business: summary(snap.id, { ...data, salesLeadRef: leadId, salesLeadLinkSource: "manual", salesLeadLinkedAt: now, salesEvents: {} }) };
   });
 }
 
@@ -134,4 +141,18 @@ export async function searchBusinessesForLink(search: string): Promise<{ id: str
     .filter(({ data }) => !needle || text(data.businessName).toLowerCase().includes(needle))
     .slice(0, 20)
     .map(({ id, data }) => ({ id, businessName: text(data.businessName) || "Unnamed business", status: text(data.status), linked: !!text(data.salesLeadRef) }));
+}
+
+/** Names of Trade businesses for the unmatched sales events list, and whether each is linked to a lead. */
+export async function businessesById(ids: string[]): Promise<Map<string, { businessName: string; linkedLeadRef: string | null }>> {
+  const unique = [...new Set(ids.filter(isBusinessId))].slice(0, 100);
+  const found = new Map<string, { businessName: string; linkedLeadRef: string | null }>();
+  if (!unique.length) return found;
+  const snaps = await adminDb.getAll(...unique.map(id => businesses().doc(id)));
+  for (const snap of snaps) {
+    if (!snap.exists) continue;
+    const data = snap.data() ?? {};
+    found.set(snap.id, { businessName: text(data.businessName) || "Unnamed business", linkedLeadRef: text(data.salesLeadRef) || null });
+  }
+  return found;
 }
