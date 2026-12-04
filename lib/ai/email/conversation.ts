@@ -1,6 +1,6 @@
 import type { Firestore } from "firebase-admin/firestore";
 
-import { EMAIL_TRIAGE_COLLECTION } from "./collections";
+import { EMAIL_DECISIONS_COLLECTION, EMAIL_TRIAGE_COLLECTION } from "./collections";
 import type { EmailAction, EmailTriageResult, ExtractedDetails } from "./types";
 
 /**
@@ -136,6 +136,34 @@ export async function threadPendingRequest(db: Firestore, input: ThreadOwner): P
     .filter((slot): slot is { date: string; timeRange: string } => typeof slot.date === "string" && typeof slot.timeRange === "string");
   return { id: newest.id, slots, offered: newestOffer && newestOffer.slots.length > 0 ? newestOffer : null };
 }
+
+export type OpenQuestion = { kind: "inspection_request" | "job_request"; needs: DetailNeed[] };
+
+/**
+ * What Sophie is still waiting for from THIS CUSTOMER in this thread: the missing details her newest request
+ * conversation asked for. A reply that only gives them ("I'm in Ryde, 0400 000 000") is sorted as an ordinary
+ * question, so this is how it is recognised as the next turn. Null when nothing is outstanding.
+ */
+export async function threadOpenQuestion(db: Firestore, input: ThreadOwner): Promise<OpenQuestion | null> {
+  if (!input.threadId) return null;
+  const rows = await db.collection(EMAIL_TRIAGE_COLLECTION).where("businessId", "==", input.businessId).where("threadId", "==", input.threadId).limit(20).get();
+  const decisions = await Promise.all(rows.docs
+    .filter((doc) => sameCustomer(doc.data(), input))
+    .map((doc) => db.collection(EMAIL_DECISIONS_COLLECTION).doc(doc.id).get()));
+  const newest = decisions
+    .map((snap) => snap.data())
+    .filter((data) => data?.businessId === input.businessId && data.via === "conversation"
+      && (data.confirmedKind === "inspection_request" || data.confirmedKind === "job_request"))
+    .sort((a, b) => (b!.decidedAt?.toMillis?.() ?? 0) - (a!.decidedAt?.toMillis?.() ?? 0))[0];
+  const needs = Array.isArray(newest?.missingDetails) ? (newest.missingDetails as DetailNeed[]) : [];
+  return newest && needs.length > 0 ? { kind: newest.confirmedKind as OpenQuestion["kind"], needs } : null;
+}
+
+/** "When are you free?" with no knowledge answer: Sophie lists the calendar's free times herself. Nothing is booked. */
+export const AVAILABILITY_ACTIONS: EmailAction[] = [
+  { kind: "reply", template: "availability_answer" },
+  { kind: "notify_owner", urgency: "routine" },
+];
 
 /** The actions for the customer picking an offered time. */
 export const TIME_CHOICE_ACTIONS: EmailAction[] = [

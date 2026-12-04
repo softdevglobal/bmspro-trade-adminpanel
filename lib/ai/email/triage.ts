@@ -25,7 +25,7 @@ import { askedDay, asksMoreThanHours } from "./hours";
 import { defaultActions } from "./action-list";
 import type { GroundedDraft, GroundedInput } from "./grounded-draft";
 import { recordGroundedDecision } from "./grounded-auto";
-import { conversationActions, missingDetails, threadDetails, threadHasOtherSenders, threadPendingRequest, TIME_CHOICE_ACTIONS } from "./conversation";
+import { AVAILABILITY_ACTIONS, conversationActions, missingDetails, threadDetails, threadHasOtherSenders, threadOpenQuestion, threadPendingRequest, TIME_CHOICE_ACTIONS } from "./conversation";
 import { splitQuoted } from "./latest-text";
 import { contentKeyOf, isDuplicateContent } from "./duplicates";
 import { chooseOffered } from "./time-choice";
@@ -35,7 +35,7 @@ import { approvedTemplateForKind, customTemplateRef, withLearnedReply } from "./
 import { isSafetyEmail } from "./safety";
 import { matchRule, recordRuleDecision } from "./rules";
 import { lookupSender, senderKey } from "./senders";
-import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailComplaintsEnabled, emailGroundedDraftsEnabled, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
+import { emailAutoEnabled, emailAutoReplyEnabled, emailGroundedAutoSendEnabled, emailComplaintsEnabled, emailGroundedDraftsEnabled, emailOfferTimesInReply, emailTriageAvailable, emailTriageDryRun, getEmailSettings, triageCutoff } from "./settings";
 import type { EmailAction, EmailTriageResult, EmailUrgency, ExampleHit } from "./types";
 
 /**
@@ -464,22 +464,32 @@ export async function triageEmail(
 
   // Booking from a conversation (conversation.ts): the owner let Sophie collect the details and add a pending
   // request herself. Only a trusted sender, nothing flagged, no rule already acting, and never a quote-only request.
-  const conversational = !!result && status === "new" && !timeChoice && (result.kind === "inspection_request" || result.kind === "job_request")
+  const mayConverse = !!result && status === "new" && !timeChoice
     && !shadow && !settings.paused && settings.conversationBooking && emailAutoEnabled(env) && emailAutoReplyEnabled(env)
     && !safety && !check.neverReply && command === null && result.flags.length === 0 && flags.length === 0
     && (identity.level !== "none" || identity.auth === "pass");
+  // The next turn of a conversation Sophie started: the reply gives something she asked for ("I'm in Ryde, 0400…")
+  // and asks nothing new. Anything else ("never mind", a question) stays with the owner.
+  let continuing: "inspection_request" | "job_request" | null = null;
+  if (result && mayConverse && (result.questions ?? []).length === 0 && ["customer_question", "customer_enquiry"].includes(result.kind)) {
+    const open = await threadOpenQuestion(db, owner).catch(() => null);
+    const stillMissing = missingDetails(result.extracted, null);
+    if (open && open.needs.some((need) => !stillMissing.includes(need))) continuing = open.kind;
+  }
+  const requestKind = continuing ?? (result?.kind === "inspection_request" || result?.kind === "job_request" ? result.kind : null);
+  const conversational = mayConverse && requestKind !== null;
   // Two people writing in one thread: whose job it is isn't clear, so Sophie adds nothing herself. The owner decides.
   const shared = conversational ? await threadHasOtherSenders(db, owner).catch(() => true) : false;
   if (conversational && shared) {
     ruleFields = { ...ruleFields, ruleReason: "More than one person has written in this thread, so I haven't added a request. Check whose job this is." };
     code = "conversation:other_senders";
   }
-  if (result && conversational && !shared && (result.kind === "inspection_request" || result.kind === "job_request")) {
+  if (result && conversational && !shared && requestKind) {
     const collected = await threadDetails(db, { ...owner, current: result });
     const knownName = identity.customerName ?? message.fromName ?? null;
     const needs = missingDetails(collected, knownName);
     if (!collected.customerName && knownName) collected.customerName = knownName;
-    const actions = conversationActions(result.kind, needs, identity.level !== "none");
+    const actions = conversationActions(requestKind, needs, identity.level !== "none");
     const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(ref.id);
     await db.runTransaction(async (tx) => {
       if ((await tx.get(decisionRef)).exists) return;
@@ -487,7 +497,7 @@ export async function triageEmail(
         businessId: event.businessId,
         triageId: ref.id,
         messageId: event.entityId,
-        confirmedKind: result.kind,
+        confirmedKind: requestKind,
         guessedKind: result.kind,
         actions,
         actionsKey: actions.map((action) => action.kind).join("|"),
@@ -506,7 +516,7 @@ export async function triageEmail(
     await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
     ruleFields = { ...ruleFields, decisionId: ref.id };
     status = "auto_done";
-    code = needs.length > 0 ? `conversation:ask:${needs.join(",")}` : `conversation:request:${result.kind}`;
+    code = needs.length > 0 ? `conversation:ask:${needs.join(",")}` : `conversation:request:${requestKind}`;
   }
 
   // "Are you open on Saturday?": the day asked about, read now because the body isn't kept (§8.6).
@@ -574,6 +584,30 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     ruleFields = { ...ruleFields, decisionId: ref.id };
     status = "auto_done";
     code = "auto:grounded_answer";
+  }
+  // "Any appointments next week?" with no knowledge answer: under the same switch as booking from conversations,
+  // Sophie sends the free times herself. One question only, so she never sends half an answer. With no free times
+  // to list, the action hands it back to the owner (actions/index.ts).
+  if (
+    result && result.kind === "customer_enquiry" && mayConverse && status === "new" && emailOfferTimesInReply(env) && (result.questions ?? []).length <= 1
+    && suggestedActions?.some((action) => action.kind === "reply" && action.template === "availability_answer")
+  ) {
+    const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(ref.id);
+    await db.runTransaction(async (tx) => {
+      if ((await tx.get(decisionRef)).exists) return;
+      tx.set(decisionRef, {
+        businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
+        confirmedKind: result.kind, guessedKind: result.kind,
+        actions: AVAILABILITY_ACTIONS, actionsKey: AVAILABILITY_ACTIONS.map((action) => action.kind).join("|"),
+        replyEdited: false, matchedSuggestion: true, senderKey: senderKey(event.businessId, message.fromAddress),
+        decidedBy: "sophie", via: "conversation", actionsStatus: "pending", spotCheck: false,
+        decidedAt: Timestamp.fromMillis(now),
+      });
+    });
+    await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
+    ruleFields = { ...ruleFields, decisionId: ref.id };
+    status = "auto_done";
+    code = "conversation:availability";
   }
   // A complaint about timing, unfinished work, quality or no update, when the owner let Sophie acknowledge them (complaint-ack.ts):
   // the fixed "passed on" reply, a case and a notice. Never for damage, conduct, billing or safety, a flagged or automatic email,
