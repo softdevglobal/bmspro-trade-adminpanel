@@ -501,6 +501,13 @@
   ],
   "fieldOverrides": [
     {
+      "collectionGroup": "outbound_call_plans",
+      "fieldPath": "state",
+      "indexes": [
+        { "order": "ASCENDING", "queryScope": "COLLECTION_GROUP" }
+      ]
+    },
+    {
       "collectionGroup": "ai_agent_events",
       "fieldPath": "expireAt",
       "ttl": true,

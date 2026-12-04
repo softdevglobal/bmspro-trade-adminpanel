@@ -127,13 +127,10 @@ export function DidMappingsBoard() {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="font-display text-2xl font-semibold text-on-surface">DID mappings</h1>
-          <p className="mt-1 max-w-2xl text-sm text-on-surface-variant">{`Connect each reception phone number to the Trade business ${agentLabel} should answer for.`}</p>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <p className="text-sm text-on-surface-variant">{loading ? "Loading mappings…" : `${mappings.length} phone ${mappings.length === 1 ? "number" : "numbers"} mapped`}</p>
         <button type="button" disabled={saving || loading} onClick={() => { setForm(emptyForm); setEditing(null); setShowForm(true); setError(""); setMessage(""); }}
-          className="inline-flex items-center gap-2 rounded-xl bg-primary px-4 py-2.5 text-sm font-semibold text-on-primary disabled:opacity-50">
+          className="inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 text-[13px] font-semibold text-on-primary shadow-md shadow-primary/20 transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
           <span className="material-symbols-outlined text-[20px]" aria-hidden="true">add</span>Add mapping
         </button>
       </div>
@@ -141,7 +138,7 @@ export function DidMappingsBoard() {
       {error && <div role="alert" className="rounded-xl border border-error/30 bg-error-container px-4 py-3 text-sm text-on-error-container">{error}</div>}
       {message && <div role="status" className="rounded-xl border border-primary/20 bg-primary-fixed px-4 py-3 text-sm text-on-primary-fixed-variant">{message}</div>}
 
-      {showForm && <form onSubmit={save} className="space-y-4 rounded-2xl border border-outline-variant bg-surface-container-lowest p-5">
+      {showForm && <form onSubmit={save} className="space-y-4 rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
         <h2 className="font-display text-lg font-semibold text-on-surface">{editing ? "Edit mapping" : "Add a phone number"}</h2>
         <div className="grid gap-4 md:grid-cols-2">
           <div>
@@ -202,7 +199,7 @@ export function DidMappingsBoard() {
         </div>
       </form>}
 
-      <section aria-label="Phone mappings" className="overflow-hidden rounded-2xl border border-outline-variant bg-surface-container-lowest">
+      <section aria-label="Phone mappings" className="overflow-hidden rounded-xl border border-outline-variant bg-surface-container-lowest shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-outline-variant p-4">
           <label className="min-w-0 flex-1 sm:max-w-sm"><span className="sr-only">Search phone numbers or businesses</span>
             <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search number or business" className={inputClass} />

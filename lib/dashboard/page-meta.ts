@@ -143,6 +143,16 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
       "Businesses onboarded onto BMS Pro Trade. View active and suspended tenants or onboard a new business directly.",
     icon: "domain",
   },
+  "/dashboard/sales": {
+    title: "Sales",
+    subtitle: "Manage Trade prospects and their next actions.",
+    icon: "handshake",
+  },
+  "/dashboard/did-mappings": {
+    title: "DID mappings",
+    subtitle: "Connect reception numbers to the Trade businesses Sophie answers for.",
+    icon: "phone_forwarded",
+  },
   "/dashboard/careplus": {
     title: "CarePlus records",
     subtitle:

@@ -10,7 +10,7 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
   if (!access.isSuperAdmin) return Response.json({ error: "Super-admin access required." }, { status: 403 });
   const { path = [] } = await context.params;
   if (path.length > 1 || (path.length === 1 && !/^[a-f0-9]{64}$/.test(path[0]))) return Response.json({ error: "Invalid lead path." }, { status: 400 });
-  if ((request.method === "PATCH") !== (path.length === 1)) return Response.json({ error: "Unsupported sales action." }, { status: 405 });
+  if ((["PATCH", "DELETE"].includes(request.method)) !== (path.length === 1)) return Response.json({ error: "Unsupported sales action." }, { status: 405 });
   try {
     const base = commandCentreBackendUrl(process.env.COMMAND_CENTRE_BACKEND_URL ?? process.env.NEXT_PUBLIC_COMMAND_CENTRE_BACKEND_URL, process.env.NODE_ENV !== "production");
     const url = new URL(`${base}/sales/trade/leads${path.length ? `/${path[0]}` : ""}`);
@@ -33,3 +33,4 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
 export const GET = proxy;
 export const POST = proxy;
 export const PATCH = proxy;
+export const DELETE = proxy;
