@@ -537,7 +537,7 @@ service cloud.firestore {
     }
 
     function isAdminSdkOnlyCollection() {
-      return request.path[3] in ['internal_trade_sales_leads', 'internal_sales_suppression', 'internal_sales_outbound_leases']
+      return request.path[3] in ['internal_trade_sales_leads', 'internal_sales_suppression', 'internal_sales_outbound_leases', 'ai_agent_link_actions']
         || isCareplusCollection()
         || isEmailIntegrationCollection()
         || isSophieServerCollection()

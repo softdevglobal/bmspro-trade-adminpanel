@@ -111,6 +111,10 @@ export function BusinessNotificationBell() {
       router.push("/dashboard/expenses?tab=reports");
       return;
     }
+    if (note.type === "mailbox_reconnect_needed") {
+      router.push("/dashboard/emails");
+      return;
+    }
     router.push(`/dashboard/requests?request=${note.requestId}`);
     window.dispatchEvent(
       new CustomEvent("bmspt:open-inspection-request", {

@@ -23,6 +23,7 @@ import type {
   EmailProvider,
 } from "@/lib/email-integration/types";
 import { purgeSophieData } from "@/lib/ai/email/retention";
+import { reportMailboxEvent } from "@/lib/ai/agent-link/report";
 import { adminDb } from "@/lib/firebase/admin";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -282,6 +283,10 @@ export async function saveConnectedAccount(input: {
     connectionId: id,
     actorId: uid,
   });
+  // Lets the Super Agent close its "mailbox needs reconnecting" incident. Off unless AGENT_LINK_ENABLED.
+  if (wasKnown) {
+    await reportMailboxEvent({ type: "mailbox.reconnected", businessId, connectionId: id, provider });
+  }
 
   const saved = await getEmailConnectionById(businessId, id);
   if (!saved) {
@@ -324,12 +329,12 @@ export async function markConnectionNeedsReconnect(
   code: string,
 ): Promise<void> {
   const ref = adminDb.collection(EMAIL_CONNECTIONS_COLLECTION).doc(connection.id);
-  await adminDb.runTransaction(async (tx) => {
+  const becameDisconnected = await adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     const current = snap.exists ? mapConnectionDoc(snap.id, snap.data() ?? {}) : null;
     if (!current || current.businessId !== connection.businessId ||
         current.status === "disconnected" || current.generation !== connection.generation ||
-        current.providerAccountId !== connection.providerAccountId) return;
+        current.providerAccountId !== connection.providerAccountId) return false;
     tx.update(ref, {
       status: "needs_reconnect",
       lastErrorCode: code,
@@ -341,7 +346,18 @@ export async function markConnectionNeedsReconnect(
       connectionId: connection.id,
       safeErrorDetail: code,
     }, tx);
+    return current.status === "active";
   });
+  // Reported once, when a working mailbox first needs reconnecting. Off unless AGENT_LINK_ENABLED.
+  if (becameDisconnected) {
+    await reportMailboxEvent({
+      type: "mailbox.disconnected",
+      businessId: connection.businessId,
+      connectionId: connection.id,
+      provider: connection.provider,
+      code,
+    });
+  }
 }
 
 /** Deletes every synced message and the sync cursor for a mailbox. */
