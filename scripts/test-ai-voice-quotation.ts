@@ -5,6 +5,7 @@ import {
   draftFromTranscript,
   draftUserMessage,
   isPromptEcho,
+  resolveCustomer,
   resolveDraft,
   transcribeVoiceNote,
   VoiceDraftError,
@@ -92,6 +93,35 @@ test("unknown service, unknown item ids and unmatched items are made safe", () =
   assert.match(draft.checks.at(-1)!, /2 items have no price/);
 });
 
+test("spoken customer details fill their own fields and are cleaned", () => {
+  const draft = resolveDraft({
+    serviceId: "svc-hws", title: "Replace hot water unit", scopeOfWork: "The unit is leaking. Replace it.",
+    customer: {
+      fullName: "  Sam   Lee ", email: " Sam.Lee@Example.COM ", phone: "+61 400 000 000",
+      street: "12 High Street", suburb: "Richmond", state: "Victoria", postcode: "3121",
+    },
+    lines: [], checks: [],
+  }, "transcript", services, items);
+  assert.deepEqual(draft.customer, {
+    fullName: "Sam Lee", email: "sam.lee@example.com", phone: "0400000000",
+    street: "12 High Street", suburb: "Richmond", state: "VIC", postcode: "3121",
+  });
+  assert.match(draft.checks.at(-1)!, /customer's details/);
+});
+
+test("doubtful customer details are dropped, not guessed", () => {
+  assert.deepEqual(resolveCustomer({
+    fullName: "S", email: "sam at example", phone: "12 34", street: "   ", suburb: null, state: "Atlantis", postcode: "31",
+  }), null);
+  assert.equal(resolveCustomer(undefined), null);
+  assert.equal(resolveCustomer("Sam Lee"), null);
+  const partial = resolveCustomer({ fullName: "Sam Lee", email: null, phone: "03 9000 0000", state: "n.s.w." });
+  assert.deepEqual(partial, { fullName: "Sam Lee", email: null, phone: "0390000000", street: null, suburb: null, state: "NSW", postcode: null });
+  const noCustomer = resolveDraft({ serviceId: null, title: "Job", scopeOfWork: "Work.", lines: [], checks: [] }, "t", services, items);
+  assert.equal(noCustomer.customer, null);
+  assert.deepEqual(noCustomer.checks, []);
+});
+
 test("prompts carry the catalog and context, and stay within limits", () => {
   const vocab = vocabularyPrompt(services, items);
   assert.match(vocab, /Rheem 250L/);
@@ -152,6 +182,7 @@ test("step 2 drafts from the confirmed (edited) text with strict JSON schema", a
   assert.equal(calls[0].url, "https://llm.test/v1/chat/completions");
   const body = JSON.parse(String(calls[0].init.body));
   assert.equal(body.response_format.json_schema.strict, true);
+  assert.ok(body.response_format.json_schema.schema.required.includes("customer"));
   assert.equal(body.model, "gpt-4.1-mini");
   assert.equal(JSON.parse(body.messages[1].content).transcript, edited);
 });

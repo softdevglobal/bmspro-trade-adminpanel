@@ -6,7 +6,9 @@
  *   1. transcribes the recording (any OpenAI-compatible speech-to-text API:
  *      OpenAI, or a self-hosted VoiceStudio server),
  *   2. asks a language model to pick the service and catalog items it heard,
- *   3. checks every answer against the business's own services and item list.
+ *      and the customer's name, contact details and address if they were said,
+ *   3. checks every answer against the business's own services and item list,
+ *      and keeps only customer details that look valid.
  *
  * Prices always come from the item catalog. The model never sets a price: an
  * item it cannot match is returned with no price and flagged for the staff
@@ -41,6 +43,20 @@ export type VoiceDraftLine = {
   note: string | null;
 };
 
+/** Customer details the technician said out loud. Each is null when not said or not valid. */
+export type VoiceDraftCustomer = {
+  fullName: string | null;
+  email: string | null;
+  /** Digits only; +61 becomes a leading 0. */
+  phone: string | null;
+  street: string | null;
+  suburb: string | null;
+  /** Australian state or territory abbreviation, e.g. VIC. */
+  state: string | null;
+  /** Four digits. */
+  postcode: string | null;
+};
+
 export type VoiceQuotationDraft = {
   transcript: string;
   requestType: "existing_service" | "custom_quote";
@@ -48,6 +64,8 @@ export type VoiceQuotationDraft = {
   serviceName: string | null;
   title: string;
   scopeOfWork: string;
+  /** Null when the technician said no customer details. */
+  customer: VoiceDraftCustomer | null;
   lineItems: VoiceDraftLine[];
   /** Short notes for the staff member: unclear quantities, unpriced items, safety issues. */
   checks: string[];
@@ -159,14 +177,22 @@ export async function transcribeAudio(
   return typeof body?.text === "string" ? body.text.trim() : "";
 }
 
+const CUSTOMER_FIELDS = ["fullName", "email", "phone", "street", "suburb", "state", "postcode"] as const;
+
 const DRAFT_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["serviceId", "title", "scopeOfWork", "lines", "checks"],
+  required: ["serviceId", "title", "scopeOfWork", "customer", "lines", "checks"],
   properties: {
     serviceId: { type: ["string", "null"] },
     title: { type: "string" },
     scopeOfWork: { type: "string" },
+    customer: {
+      type: "object",
+      additionalProperties: false,
+      required: [...CUSTOMER_FIELDS],
+      properties: Object.fromEntries(CUSTOMER_FIELDS.map((field) => [field, { type: ["string", "null"] }])),
+    },
     lines: {
       type: "array",
       items: {
@@ -197,7 +223,12 @@ const SYSTEM_PROMPT = [
   "- Add labour only if the technician mentions labour or time on site, or the catalog has a labour item that clearly applies.",
   "- note: a few words on why the line is needed.",
   "title: a short job title (under 8 words).",
-  "scopeOfWork: 2 to 5 plain-English sentences for the customer describing the problem found and the work to be done. No prices.",
+  "scopeOfWork: 2 to 5 plain-English sentences for the customer describing the problem found and the work to be done. No prices. No customer name, phone, email or address.",
+  "customer: the customer's details, only as the technician says them. Use null for anything not said; never guess or invent.",
+  "- fullName: the customer's name. phone: their mobile or phone number. email: their email address.",
+  "- street: house or unit number and street. suburb, state, postcode: the rest of the job or customer address.",
+  "- Write spoken details normally: \"john dot smith at gmail dot com\" is john.smith@gmail.com; \"oh four one two\" is 0412; \"Victoria\" is VIC.",
+  "- Put these details here, not in title or scopeOfWork.",
   "checks: short notes for the technician to confirm before sending: guessed quantities, items not in the catalog, unclear details, safety issues mentioned. Empty if none.",
 ].join("\n");
 
@@ -264,6 +295,52 @@ export async function requestDraft(
   } catch {
     throw new VoiceDraftError(502, "We couldn't prepare the quotation. Try again.");
   }
+}
+
+const AU_STATES: Record<string, string> = {
+  nsw: "NSW", "new south wales": "NSW",
+  vic: "VIC", victoria: "VIC",
+  qld: "QLD", queensland: "QLD",
+  sa: "SA", "south australia": "SA",
+  wa: "WA", "western australia": "WA",
+  tas: "TAS", tasmania: "TAS",
+  nt: "NT", "northern territory": "NT",
+  act: "ACT", "australian capital territory": "ACT",
+};
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const oneLine = (value: unknown, max: number) => clip(value, max * 2).replace(/\s+/g, " ").slice(0, max) || null;
+
+function readPhone(value: unknown): string | null {
+  let digits = typeof value === "string" ? value.replace(/\D/g, "") : "";
+  if (digits.length === 11 && digits.startsWith("61")) digits = `0${digits.slice(2)}`;
+  return digits.length >= 8 && digits.length <= 15 ? digits : null;
+}
+
+function readEmail(value: unknown): string | null {
+  const email = typeof value === "string" ? value.trim().replace(/^mailto:/i, "").replace(/\s+/g, "").toLowerCase() : "";
+  return email.length <= 254 && EMAIL_PATTERN.test(email) ? email : null;
+}
+
+/**
+ * Keeps only customer details that look valid. Anything doubtful is dropped
+ * rather than guessed, so the staff member types it in.
+ */
+export function resolveCustomer(raw: unknown): VoiceDraftCustomer | null {
+  const data = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  const fullName = oneLine(data.fullName, 120);
+  const postcode = typeof data.postcode === "string" ? data.postcode.replace(/\D/g, "") : "";
+  const state = typeof data.state === "string" ? data.state.trim().toLowerCase().replace(/\./g, "").replace(/\s+/g, " ") : "";
+  const customer: VoiceDraftCustomer = {
+    fullName: fullName && fullName.length >= 2 ? fullName : null,
+    email: readEmail(data.email),
+    phone: readPhone(data.phone),
+    street: oneLine(data.street, 160),
+    suburb: oneLine(data.suburb, 80),
+    state: AU_STATES[state] ?? null,
+    postcode: postcode.length === 4 ? postcode : null,
+  };
+  return Object.values(customer).some((value) => value !== null) ? customer : null;
 }
 
 function readQuantity(value: unknown): number {
@@ -338,6 +415,8 @@ export function resolveDraft(
         : `${unpriced} items have no price in your item list. Add prices before sending.`,
     );
   }
+  const customer = resolveCustomer(data.customer);
+  if (customer) checks.push("Check the customer's details. Spoken names, emails and phone numbers are easy to mishear.");
 
   return {
     transcript,
@@ -346,6 +425,7 @@ export function resolveDraft(
     serviceName: service?.name ?? null,
     title: clip(data.title, 120) || service?.name || "Site inspection quotation",
     scopeOfWork: clip(data.scopeOfWork, 2000),
+    customer,
     lineItems: lines,
     checks,
   };
