@@ -25,6 +25,22 @@ export type ConfirmedDetails = {
   description: string;
 };
 
+const PERSON_NAME = /^\p{L}[\p{L}'’.\- ]*$/u;
+const nameOf = (value: unknown) => (typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "");
+
+/** A name that looks like a person's: letters only, no address or digits, at least two characters. */
+export const looksLikeName = (value: unknown): boolean => { const name = nameOf(value); return name.length >= 2 && name.length <= 120 && PERSON_NAME.test(name); };
+
+/**
+ * The name a customer is first registered under: the name they gave in the email, else the name their mail account
+ * shows. Only something that looks like a person's name counts (not an address, a number or a phrase). Once a
+ * name is registered it stays (conversation.ts, triage.ts): a later email never renames them or asks again.
+ */
+export function pickCustomerName(extractedName: unknown, senderName: unknown): string {
+  if (looksLikeName(extractedName)) return nameOf(extractedName);
+  return looksLikeName(senderName) ? nameOf(senderName) : "";
+}
+
 /** What the form starts with: the sender, and what the AI read in the email. The owner checks it all. */
 export function detailsPrefill(input: {
   sender: { name: string | null; address: string };
@@ -34,7 +50,7 @@ export function detailsPrefill(input: {
   const extracted = input.result?.extracted ?? {};
   return {
     email: input.sender.address,
-    fullName: (extracted.customerName || input.sender.name || "").slice(0, 120),
+    fullName: (pickCustomerName(extracted.customerName, input.sender.name) || extracted.customerName || input.sender.name || "").slice(0, 120),
     phone: (extracted.phone ?? "").slice(0, 40),
     address: { street: (extracted.address ?? "").slice(0, 200), suburb: (extracted.suburb ?? "").slice(0, 80), state: "", postcode: "" },
     preferredSlots: [],

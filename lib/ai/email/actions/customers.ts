@@ -27,9 +27,11 @@ export const saveCustomer: ActionHandler = {
   async run(context) {
     const confirmed = details(context);
     const email = sender(context);
-    // Sophie registering a stranger on her own (an answer she sent herself, or an approved rule): no invite email,
-    // and the owner is told when she can't.
+    // Sophie registering a stranger on her own (an answer she sent herself, or an approved rule): the owner is told
+    // when she can't. The welcome email with the activation link goes only when the provider's own authentication
+    // (SPF/DKIM/DMARC aligned with the From domain) passed for this email, so a spoofed From never gets a link mailed to it.
     const auto = context.decision.via === "grounded" || context.decision.via === "rule" || context.decision.via === "conversation";
+    const senderVerified = (context.triage as { authResult?: string }).authResult === "pass";
     if (!confirmed || !email) {
       return {
         status: "needs_details",
@@ -41,10 +43,10 @@ export const saveCustomer: ActionHandler = {
     try {
       const account = await context.deps.ensureCustomer({
         businessId: context.businessId, email, fullName: confirmed.fullName, phone: confirmed.phone, actorUid: context.actorUid,
-        ...(auto ? { sendInvite: false } : {}),
+        ...(auto ? { sendInvite: senderVerified } : {}),
       });
-      if (auto && account.created) {
-        return { status: "done", summary: `Registered ${confirmed.fullName} as a customer. No invite was sent: send one under Customers if you want them to activate an account.` };
+      if (auto && account.created && !senderVerified) {
+        return { status: "done", summary: `Registered ${confirmed.fullName} as a customer. No invite was sent because I couldn't verify the email came from them: send one under Customers if you want them to activate an account.` };
       }
       return account.created
         ? {

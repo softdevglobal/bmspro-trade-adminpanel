@@ -42,7 +42,8 @@ export function mergeDetails(oldestFirst: readonly (ExtractedDetails | null | un
     if (!extracted) continue;
     for (const key of ["customerName", "phone", "address", "suburb", "service"] as const) {
       const value = text(extracted[key]);
-      if (value) merged[key] = value;
+      // The name they were first registered under stays: a later email never renames them (the rest: later emails win).
+      if (value && !(key === "customerName" && merged.customerName)) merged[key] = value;
     }
     if (Array.isArray(extracted.preferredTimes) && extracted.preferredTimes.length > 0) merged.preferredTimes = extracted.preferredTimes;
   }
@@ -78,7 +79,11 @@ export async function threadDetails(db: Firestore, input: ThreadOwner & { curren
     .map((doc) => doc.data())
     .filter((data) => sameCustomer(data, input) && data.result)
     .sort((a, b) => (a.updatedAt?.toMillis?.() ?? 0) - (b.updatedAt?.toMillis?.() ?? 0))
-    .map((data) => (data.result as EmailTriageResult).extracted);
+    // `threadName` is the name Sophie used for them at that email (the sender's own when the email gave none).
+    .map((data) => {
+      const extracted = ((data.result as EmailTriageResult).extracted ?? {}) as ExtractedDetails;
+      return typeof data.threadName === "string" && data.threadName ? { ...extracted, customerName: data.threadName } : extracted;
+    });
   return mergeDetails([...earlier, input.current.extracted]);
 }
 
