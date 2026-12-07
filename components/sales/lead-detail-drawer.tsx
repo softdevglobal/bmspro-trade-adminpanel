@@ -44,8 +44,10 @@ function Row({ icon, children }: { icon: string; children: React.ReactNode }) {
   return <p className="flex min-w-0 items-start gap-2 font-body text-[13px] text-on-surface"><Icon name={icon} className="mt-0.5 shrink-0 text-[16px] text-on-surface-variant" /><span className="min-w-0 break-words">{children}</span></p>;
 }
 
-export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, onLeadChanged, onMessage }: {
+export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, onEdit, onDelete, onLeadChanged, onMessage }: {
   lead: Lead; api: SalesApi; now: number;
+  /** Command Center lets a super admin approve calls to any Australian number, not only test numbers. */
+  anyNumber?: boolean;
   onClose: () => void; onEdit: (lead: Lead) => void; onDelete: (lead: Lead) => void;
   /** Reload the leads list (and pass the updated lead when this panel has it). */
   onLeadChanged: (lead?: Lead) => Promise<void> | void;
@@ -55,6 +57,7 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
   const [callPlans, setCallPlans] = useState<CallPlan[] | null>(null), [planError, setPlanError] = useState(""), [planBusy, setPlanBusy] = useState(false);
   const [planDate, setPlanDate] = useState(""), [planTime, setPlanTime] = useState(""), [planReason, setPlanReason] = useState("");
   const [testContactConfirmed, setTestContactConfirmed] = useState(false);
+  const callWord = anyNumber ? "Call" : "Test call";
   const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
   const [timeline, setTimeline] = useState<Timeline | null>(null), [timelineError, setTimelineError] = useState("");
   const [stageDraft, setStageDraft] = useState(""), [stageReason, setStageReason] = useState(""), [stageBusy, setStageBusy] = useState(false), [stageError, setStageError] = useState("");
@@ -132,7 +135,7 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
     finally { setPlanBusy(false); }
   }
   const approvePlan = (plan: CallPlan) => planAction(`/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) },
-    "Test call approved. The worker checks eligibility again when it is due.", "Could not approve the test call.").then(ok => { if (ok) setTestContactConfirmed(false); });
+    `${callWord} approved. The worker checks eligibility again when it is due.`, `Could not approve the ${callWord.toLowerCase()}.`).then(ok => { if (ok) setTestContactConfirmed(false); });
   const cancelPlan = (plan: CallPlan) => planAction(`/${plan.id}/cancel`, { method: "POST" }, "Call plan cancelled.", "Could not cancel the call plan.");
   const setPlanOutcome = (plan: CallPlan, outcome: string) => planAction(`/${plan.id}/outcome`, { method: "POST", body: JSON.stringify({ outcome, confirmed: true }) },
     `Call result set to ${PLAN_STATE_LABELS[outcome as CallPlan["state"]] ?? outcome}.`, "Could not set the call result.");
@@ -254,10 +257,12 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
 
         <section className={sectionClass} aria-labelledby="lead-calls-title">
           <div className="flex items-center justify-between gap-2">
-            <h3 id="lead-calls-title" className={sectionTitleClass}><Icon name="phone_in_talk" className="text-[18px] text-primary" />Test call</h3>
+            <h3 id="lead-calls-title" className={sectionTitleClass}><Icon name="phone_in_talk" className="text-[18px] text-primary" />{callWord}</h3>
             <button type="button" className="rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-surface-container-low" aria-label="Refresh call plans" disabled={planBusy} onClick={() => void Promise.all([onLeadChanged(), loadPlans()])}><Icon name="refresh" /></button>
           </div>
-          <p className="mt-1 font-body text-[12px] text-on-surface-variant">A plan asks for a test call. The Sales Agent calls only after a super admin approves it for an authorised test number.</p>
+          <p className="mt-1 font-body text-[12px] text-on-surface-variant">{anyNumber
+            ? "A plan asks for a call. The Sales Agent calls only after a super admin approves it, only Australian numbers within calling hours, and never a number that opted out."
+            : "A plan asks for a test call. The Sales Agent calls only after a super admin approves it for an authorised test number."}</p>
           {planError ? <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">{planError}</p> : null}
           {callPlans === null && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">Loading call plans…</p> : null}
           {callPlans && callPlans.length > 0 ? <ul className="mt-3 space-y-2">{callPlans.map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant/60 p-3">
@@ -266,18 +271,20 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
                 <PlanStatePill state={plan.state} />
                 <p className="mt-1.5 font-body text-[13px] font-semibold text-on-surface">{formatDateTime(plan.dueAt, plan.timezone)} <span className="font-normal text-on-surface-variant">({plan.timezone.replaceAll("_", " ")})</span></p>
                 <p className="font-body text-[13px] text-on-surface-variant">{plan.reason}</p>
-                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
+                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : anyNumber ? "Approved" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan)}>Approve test call</button> : null}
+                {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan)}>Approve {callWord.toLowerCase()}</button> : null}
                 {["PENDING_REVIEW", "APPROVED"].includes(plan.state) ? <button type="button" className={secondaryButtonClass} disabled={planBusy} onClick={() => void cancelPlan(plan)}>Cancel</button> : null}
                 {!plan.dialled && !["DIAL_REQUESTED", "UNKNOWN"].includes(plan.state) ? <button type="button" className={dangerButtonClass} disabled={planBusy} onClick={() => deletePlan(plan)} aria-label="Delete call plan"><Icon name="delete" className="text-[16px]" /></button> : null}
               </div>
             </div>
             {plan.state === "PENDING_REVIEW" ? <label className="mt-3 flex items-start gap-2 rounded-lg bg-surface-container-low px-3 py-2 font-body text-[12px] text-on-surface-variant">
-              <input type="checkbox" className="mt-0.5" checked={testContactConfirmed} onChange={event => setTestContactConfirmed(event.target.checked)} />I confirm this is my authorised test contact and the planned time is suitable.</label> : null}
+              <input type="checkbox" className="mt-0.5" checked={testContactConfirmed} onChange={event => setTestContactConfirmed(event.target.checked)} />{anyNumber
+                ? "I confirm we may call this business (they asked to be contacted, or the number was checked against the Do Not Call Register) and the planned time is suitable."
+                : "I confirm this is my authorised test contact and the planned time is suitable."}</label> : null}
             {plan.state === "UNKNOWN" ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
-              <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. Ask the test contact what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
+              <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. {anyNumber ? "Check the phone system or ask the contact" : "Ask the test contact"} what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor={`outcome-${plan.id}`}>What happened on this call</label>
                 <select id={`outcome-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-56`} style={selectArrowStyle} disabled={planBusy} value={outcomeDraft[plan.id] ?? ""}

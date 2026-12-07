@@ -16,7 +16,11 @@ export type Timeline = {
   tasks: { id: string; type: string; dueAt: string; status: string; notes: string; createdBy: string }[];
   activity: { at: string; action: string; by: string }[];
 };
-export type AgentSettings = { paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean };
+export type AgentSettings = {
+  paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean;
+  /** Calls may be approved for any Australian number, not only test numbers. Missing from older Command Center versions. */
+  anyNumber?: boolean;
+};
 export type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string };
 export type LinkedBusiness = { id: string; businessName: string; status: string; billingStatus: string; linkSource: "signup_link" | "manual" | "unknown"; linkedAt: string | null; events: Partial<Record<"trial" | "paid" | "active", "sent" | "queued">> };
 export type LinkState = { business: LinkedBusiness | null; eventsEnabled: boolean };
@@ -30,8 +34,8 @@ export const STAGE_LABELS: Record<string, string> = { screen: "Screen", qualify:
 export const BY_LABELS: Record<string, string> = { human: "staff", ai: "Sales Agent", product_event: "Trade account", system: "system" };
 export const ACTIVITY_LABELS: Record<string, string> = {
   "lead.created": "Lead added", "lead.updated": "Lead edited", "lead.deleted": "Lead deleted",
-  "call_plan.created": "Call plan saved for review", "call_plan.approved": "Test call approved", "call_plan.cancelled": "Call plan cancelled",
-  "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Test call dialled", "call_plan.stopped": "Test call stopped by a safety check",
+  "call_plan.created": "Call plan saved for review", "call_plan.approved": "Call approved", "call_plan.cancelled": "Call plan cancelled",
+  "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Call dialled", "call_plan.stopped": "Call stopped by a safety check",
   "call_plan.outcome_set": "Unknown call result set by a super admin",
   "qualification.saved": "Answers saved on a call", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
   "contact.suppressed": "Asked not to be called again", "task.reminder": "Follow-up became due", "task.done": "Follow-up marked done",

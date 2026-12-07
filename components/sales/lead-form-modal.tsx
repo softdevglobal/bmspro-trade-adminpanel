@@ -96,7 +96,7 @@ function Chip({ active, icon, label, onClick, disabled }: { active: boolean; ico
  * new key each time), so it starts from the lead, or blank. Due times use this device's time; the business time zone
  * is stored separately.
  */
-export function LeadFormModal({ lead, api, onClose, onSaved }: { lead: Lead | null; api: SalesApi; onClose: () => void; onSaved: (lead: Lead) => void }) {
+export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }: { lead: Lead | null; api: SalesApi; anyNumber?: boolean; onClose: () => void; onSaved: (lead: Lead) => void }) {
   usePageScrollLock();
   const [draft, setDraft] = useState<LeadInput>(() => draftFrom(lead));
   const [otherTrade, setOtherTrade] = useState(() => Boolean(lead && lead.tradeType && !TRADE_IDS.includes(lead.tradeType)));
@@ -238,7 +238,9 @@ export function LeadFormModal({ lead, api, onClose, onSaved }: { lead: Lead | nu
                 </div>
                 <p className="mt-4 flex items-start gap-2 rounded-lg bg-primary-fixed/40 px-3 py-2.5 font-body text-[12px] leading-relaxed text-on-surface-variant">
                   <Icon name="info" className="mt-px text-[16px] text-primary" />
-                  <span>Write phone numbers in the international format, starting with <strong className="text-on-surface">+</strong>. The Sales Agent can only call authorised Australian test numbers.</span>
+                  <span>Write phone numbers in the international format, starting with <strong className="text-on-surface">+</strong>. {anyNumber
+                    ? "The Sales Agent calls only Australian numbers, and only after a super admin approves each call."
+                    : "The Sales Agent can only call authorised Australian test numbers."}</span>
                 </p>
               </Section>
             </> : null}

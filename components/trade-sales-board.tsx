@@ -59,7 +59,9 @@ export function TradeSalesBoard() {
   const [message, setMessage] = useState("");
   const [selected, setSelected] = useState<Lead | null>(null), [drawerToken, setDrawerToken] = useState(0);
   const [form, setForm] = useState<{ lead: Lead | null; key: number } | null>(null);
-  const [agent, setAgent] = useState<AgentSettings | null>(null), [dueTasks, setDueTasks] = useState<DueTask[]>([]), [agentError, setAgentError] = useState(""), [agentBusy, setAgentBusy] = useState(false), [agentLoadedAt, setAgentLoadedAt] = useState(0);
+  const [agent, setAgent] = useState<AgentSettings | null>(null);
+  const anyNumber = agent?.anyNumber === true;
+  const [dueTasks, setDueTasks] = useState<DueTask[]>([]), [agentError, setAgentError] = useState(""), [agentBusy, setAgentBusy] = useState(false), [agentLoadedAt, setAgentLoadedAt] = useState(0);
   const [tab, setTab] = useState<Tab>("all"), [search, setSearch] = useState("");
   const [confirm, setConfirm] = useState<Confirm | null>(null), [confirmBusy, setConfirmBusy] = useState(false);
 
@@ -116,7 +118,7 @@ export function TradeSalesBoard() {
   function togglePaused() {
     if (!agent || agentBusy) return;
     if (agent.paused) { void setPaused(false); return; }
-    setConfirm({ title: "Pause the Sales Agent?", description: "Test calls and AI updates stop until you resume. Opt-outs are still honoured.", confirmLabel: "Pause", run: () => setPaused(true) });
+    setConfirm({ title: "Pause the Sales Agent?", description: "Calls and AI updates stop until you resume. Opt-outs are still honoured.", confirmLabel: "Pause", run: () => setPaused(true) });
   }
   async function completeTask(task: DueTask) {
     if (agentBusy) return;
@@ -166,7 +168,7 @@ export function TradeSalesBoard() {
 
     <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard icon="smart_toy" label="Sales Agent" value={agentStatus} tone={agent?.paused ? "amber" : "default"}
-        detail={agent ? `Test calls ${agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · ${agent.testNumbersConfigured} test ${agent.testNumbersConfigured === 1 ? "number" : "numbers"} · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
+        detail={agent ? `${anyNumber ? "Calls" : "Test calls"} ${agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · ${anyNumber ? "any Australian number" : `${agent.testNumbersConfigured} test ${agent.testNumbersConfigured === 1 ? "number" : "numbers"}`} · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
         {agent ? <button type="button" className={`${agent.paused ? primaryButtonClass : secondaryButtonClass} mt-1 !py-1.5`} disabled={agentBusy} onClick={togglePaused}><Icon name={agent.paused ? "play_arrow" : "pause"} className="text-[16px]" />{agent.paused ? "Resume" : "Pause"}</button> : null}
       </StatCard>
       <StatCard icon="notifications_active" label="Follow-ups due" value={String(dueCount)} tone={dueCount > 0 ? "amber" : "default"} detail={dueTasks.length > dueCount ? `${dueTasks.length - dueCount} upcoming` : "Booked by the Sales Agent on calls"} />
@@ -175,7 +177,9 @@ export function TradeSalesBoard() {
     </div>
 
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
-      <Icon name="info" className="mt-px text-[16px] text-primary" />Test calls are a controlled feature: a super admin approves each call for an authorised test number, and nothing is dialled otherwise. Campaigns are not available.
+      <Icon name="info" className="mt-px text-[16px] text-primary" />{anyNumber
+        ? "Calls are a controlled feature: a super admin approves each call, only Australian numbers are dialled within calling hours, and opt-outs are always honoured. Campaigns are not available."
+        : "Test calls are a controlled feature: a super admin approves each call for an authorised test number, and nothing is dialled otherwise. Campaigns are not available."}
     </p>
 
     {agentError && agent ? <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-body text-[13px] text-rose-700">{agentError}</div> : null}
@@ -237,11 +241,11 @@ export function TradeSalesBoard() {
     <div className="mt-6"><TradeSalesSyncPanel leads={leads} onChanged={text => { setMessage(text); void load(); }} /></div>
 
     <AnimatePresence>
-      {selected ? <LeadDetailDrawer key={`${selected.id}:${drawerToken}`} lead={selected} api={api} now={loadedAt} onClose={closeDrawer}
+      {selected ? <LeadDetailDrawer key={`${selected.id}:${drawerToken}`} lead={selected} api={api} now={loadedAt} anyNumber={anyNumber} onClose={closeDrawer}
         onEdit={lead => openForm(lead)} onDelete={deleteLead} onLeadChanged={leadChanged} onMessage={setMessage} /> : null}
     </AnimatePresence>
 
-    {form ? <LeadFormModal key={form.key} lead={form.lead} api={api} onClose={() => setForm(null)}
+    {form ? <LeadFormModal key={form.key} lead={form.lead} api={api} anyNumber={anyNumber} onClose={() => setForm(null)}
       onSaved={lead => { setForm(null); inspect(lead); setMessage(`${lead.businessName} saved.`); void load(); }} /> : null}
 
     <DeleteConfirmModal stacked open={!!confirm} title={confirm?.title ?? ""} description={confirm?.description ?? ""} confirmLabel={confirm?.confirmLabel} cancelLabel="Keep it"
