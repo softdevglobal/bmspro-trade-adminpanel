@@ -2,7 +2,7 @@ import type { OutboxEntry, OutboxStore } from "../../lib/ai/agent-link/outbox";
 
 /** An in-memory outbox that follows the Firestore store's rules (lease on claim, failed entries never due). */
 export function memoryOutbox() {
-  const entries = new Map<string, OutboxEntry & { supersedeKey: string | null; nextAttemptAt: number | null; lastCode: string; status: "waiting" | "failed" }>();
+  const entries = new Map<string, OutboxEntry & { supersedeKey: string | null; nextAttemptAt: number | null; lastCode: string; status: "waiting" | "failed"; alerted?: boolean }>();
   const store: OutboxStore = {
     async put(entry) { entries.set(entry.id, { ...entry, nextAttemptAt: entry.nextAttemptAt.getTime(), status: "waiting" }); },
     async removeSuperseded(key) { for (const [id, entry] of entries) if (entry.supersedeKey === key) entries.delete(id); },
@@ -19,6 +19,11 @@ export function memoryOutbox() {
       return [...entries.values()].filter(entry => entry.status === "failed").slice(0, limit)
         .map(({ id, kind, body, attempts, lastCode }) => ({ id, kind, body, attempts, lastCode, failedAt: null }));
     },
+    async listUnalerted(limit) {
+      return [...entries.values()].filter(entry => entry.status === "failed" && !entry.alerted).slice(0, limit)
+        .map(({ id, kind, body, attempts, lastCode }) => ({ id, kind, body, attempts, lastCode, failedAt: null }));
+    },
+    async markAlerted(ids) { for (const id of ids) { const entry = entries.get(id); if (entry) entry.alerted = true; } },
     async countWaiting() { return [...entries.values()].filter(entry => entry.status === "waiting").length; },
     async claimFailed(id, now) {
       const entry = entries.get(id);

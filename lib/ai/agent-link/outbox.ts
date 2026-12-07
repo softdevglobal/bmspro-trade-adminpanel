@@ -68,6 +68,10 @@ export type OutboxStore = {
   claimFailed(id: string, now: Date): Promise<OutboxEntry | null>;
   /** Deletes the entry only while it is failed. */
   removeFailed(id: string): Promise<boolean>;
+  /** Failed entries no alert was sent for yet. */
+  listUnalerted(limit: number): Promise<(OutboxEntry & { lastCode: string; failedAt: Date | null })[]>;
+  /** Records that an alert was sent for these entries, so each failure is alerted once. */
+  markAlerted(ids: string[]): Promise<void>;
 };
 
 /** Statuses that mean the link is not set up (secret, clock, feature off or not deployed), not a bad message. */
@@ -185,6 +189,57 @@ export function describeOutboxEntry(entry: OutboxEntry & { lastCode: string; fai
 export async function outboxOverview(store: OutboxStore, limit = 50): Promise<{ waiting: number; failed: FailedOutboxEntry[] }> {
   const [waiting, failed] = await Promise.all([store.countWaiting(), store.listFailed(limit)]);
   return { waiting, failed: failed.map(describeOutboxEntry) };
+}
+
+export type OutboxAlert = { total: number; byReason: Record<FailedReason, number>; byType: Record<string, number> };
+
+/**
+ * Tells a person once about messages that newly failed (refused, a setup problem or never delivered), so nobody
+ * has to watch the Sales panel to notice lost sign-up, payment or mailbox events. Runs after each outbox pass.
+ * Off while notify is null (no alert address). Counts, reasons and event types only: never business ids or
+ * bodies. When the alert cannot be sent nothing is marked, so the next pass tries again.
+ */
+export async function alertNewFailures(deps: { store: OutboxStore; notify: ((alert: OutboxAlert) => Promise<boolean>) | null; limit?: number }): Promise<{ alerted: number }> {
+  if (!deps.notify) return { alerted: 0 };
+  const entries = await deps.store.listUnalerted(deps.limit ?? 100);
+  if (!entries.length) return { alerted: 0 };
+  const alert: OutboxAlert = { total: entries.length, byReason: { setup: 0, refused: 0, unreachable: 0 }, byType: {} };
+  for (const entry of entries.map(describeOutboxEntry)) {
+    alert.byReason[entry.reason]++;
+    alert.byType[entry.type] = (alert.byType[entry.type] ?? 0) + 1;
+  }
+  console.error("[agent-link] Messages to Command Center failed", { count: alert.total, byReason: alert.byReason });
+  if (!(await deps.notify(alert))) return { alerted: 0 };
+  await deps.store.markAlerted(entries.map(entry => entry.id));
+  return { alerted: entries.length };
+}
+
+const ALERT_TYPE_LABELS: Record<string, string> = {
+  "trial.started": "Trial started", "subscription.paid": "First payment", "account.active": "First renewal paid",
+  "mailbox.disconnected": "Mailbox disconnected", "mailbox.reconnected": "Mailbox reconnected", "mailbox.removed": "Mailbox removed",
+};
+const ALERT_REASONS: Record<FailedReason, string> = {
+  setup: "Setup problem: check the shared secret, the server clock and that the feature is on in Command Center",
+  refused: "Refused by Command Center: check the event, then dismiss it",
+  unreachable: "Not delivered: Command Center could not be reached on any retry",
+};
+const escapeHtml = (value: string) => value.replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+
+/** The alert email: counts, reasons and types, and where to act. */
+export function outboxAlertEmail(alert: OutboxAlert, salesUrl: string | null): { subject: string; htmlBody: string } {
+  const plural = alert.total === 1 ? "message" : "messages";
+  const reasons = (Object.keys(ALERT_REASONS) as FailedReason[]).filter(reason => alert.byReason[reason] > 0)
+    .map(reason => `<li>${alert.byReason[reason]} × ${escapeHtml(ALERT_REASONS[reason])}</li>`).join("");
+  const types = Object.entries(alert.byType).map(([type, count]) => `<li>${count} × ${escapeHtml(ALERT_TYPE_LABELS[type] ?? type)}</li>`).join("");
+  const where = salesUrl
+    ? `<p>Open <a href="${escapeHtml(salesUrl)}">Sales</a> → Trade account events → Messages to Command Center to send them again or dismiss them.</p>`
+    : "<p>Open Sales → Trade account events → Messages to Command Center to send them again or dismiss them.</p>";
+  return {
+    subject: `BMS Pro Trade: ${alert.total} ${plural} to Command Center failed`,
+    htmlBody: `<p>${alert.total} ${plural} from Trade to Command Center failed and ${alert.total === 1 ? "is" : "are"} kept for a person to look at.</p>`
+      + `<p><strong>Why</strong></p><ul>${reasons}</ul><p><strong>What</strong></p><ul>${types}</ul>${where}`
+      + "<p>Sign-up, payment and mailbox events in failed messages have not reached Command Center yet.</p>",
+  };
 }
 
 export type RetryResult = { result: "sent" } | { result: "failed"; code: string } | { result: "not_found" };

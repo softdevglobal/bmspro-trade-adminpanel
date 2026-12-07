@@ -9,7 +9,7 @@ import { formatClockTime } from "@/lib/inspection/types";
 
 export type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 export type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
-export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean };
+export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null };
 export type Timeline = {
   stageChanges: { at: string; from: string; to: string; by: string; reason: string }[];
   callOutcomes: { at: string; outcome: string; summary: string }[];
@@ -32,6 +32,7 @@ export const ACTIVITY_LABELS: Record<string, string> = {
   "lead.created": "Lead added", "lead.updated": "Lead edited", "lead.deleted": "Lead deleted",
   "call_plan.created": "Call plan saved for review", "call_plan.approved": "Test call approved", "call_plan.cancelled": "Call plan cancelled",
   "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Test call dialled", "call_plan.stopped": "Test call stopped by a safety check",
+  "call_plan.outcome_set": "Unknown call result set by a super admin",
   "qualification.saved": "Answers saved on a call", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
   "contact.suppressed": "Asked not to be called again", "task.reminder": "Follow-up became due", "task.done": "Follow-up marked done",
   "task.reminder_email": "Follow-up reminder emailed to the Sales team",

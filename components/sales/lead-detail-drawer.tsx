@@ -4,13 +4,22 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import {
-  ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, STAGE_LABELS, STAFF_STAGES,
+  ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   DateTimeFields, Icon, PlanStatePill, StagePill, callingTimeOptions, dangerButtonClass, formatDateTime, inputClass, labelClass, nowIn,
   primaryButtonClass, secondaryButtonClass, selectArrowStyle, selectClass, usePageScrollLock,
   type BusinessChoice, type CallPlan, type Lead, type LinkState, type SalesApi, type Timeline,
 } from "./sales-shared";
 
 const panelTransition = { type: "spring" as const, damping: 32, stiffness: 340 };
+
+/** Why a call's result is unknown, from the code Command Center keeps on the plan. */
+function unknownReason(code: string | null | undefined): string {
+  if (code === "BRIDGE_RESTARTED_DURING_DIAL") return "The voice bridge restarted while this call was being placed.";
+  if (code === "BRIDGE_UNREACHABLE") return "Command Center could not reach the voice bridge to confirm this call.";
+  if (code?.startsWith("AMI_")) return "The phone system did not report how this call ended.";
+  return "The voice bridge did not confirm how this call ended.";
+}
+const OUTCOME_CHOICES = ["ANSWERED", "NO_ANSWER", "FAILED"] as const;
 const sectionClass = "rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-4";
 const sectionTitleClass = "flex items-center gap-2 font-display text-[15px] font-semibold text-on-surface";
 
@@ -46,6 +55,7 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
   const [callPlans, setCallPlans] = useState<CallPlan[] | null>(null), [planError, setPlanError] = useState(""), [planBusy, setPlanBusy] = useState(false);
   const [planDate, setPlanDate] = useState(""), [planTime, setPlanTime] = useState(""), [planReason, setPlanReason] = useState("");
   const [testContactConfirmed, setTestContactConfirmed] = useState(false);
+  const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
   const [timeline, setTimeline] = useState<Timeline | null>(null), [timelineError, setTimelineError] = useState("");
   const [stageDraft, setStageDraft] = useState(""), [stageReason, setStageReason] = useState(""), [stageBusy, setStageBusy] = useState(false), [stageError, setStageError] = useState("");
   const [link, setLink] = useState<LinkState | null>(null), [linkError, setLinkError] = useState(""), [linkBusy, setLinkBusy] = useState(false);
@@ -124,6 +134,8 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
   const approvePlan = (plan: CallPlan) => planAction(`/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) },
     "Test call approved. The worker checks eligibility again when it is due.", "Could not approve the test call.").then(ok => { if (ok) setTestContactConfirmed(false); });
   const cancelPlan = (plan: CallPlan) => planAction(`/${plan.id}/cancel`, { method: "POST" }, "Call plan cancelled.", "Could not cancel the call plan.");
+  const setPlanOutcome = (plan: CallPlan, outcome: string) => planAction(`/${plan.id}/outcome`, { method: "POST", body: JSON.stringify({ outcome, confirmed: true }) },
+    `Call result set to ${PLAN_STATE_LABELS[outcome as CallPlan["state"]] ?? outcome}.`, "Could not set the call result.");
   const deletePlan = (plan: CallPlan) => setConfirm({ title: "Delete this call plan?", description: "It is removed from the Sales tab. The lead's history keeps a record.", confirmLabel: "Delete plan",
     run: async () => { await planAction(`/${plan.id}`, { method: "DELETE" }, "Call plan deleted.", "Could not delete the call plan."); } });
 
@@ -254,7 +266,7 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
                 <PlanStatePill state={plan.state} />
                 <p className="mt-1.5 font-body text-[13px] font-semibold text-on-surface">{formatDateTime(plan.dueAt, plan.timezone)} <span className="font-normal text-on-surface-variant">({plan.timezone.replaceAll("_", " ")})</span></p>
                 <p className="font-body text-[13px] text-on-surface-variant">{plan.reason}</p>
-                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}</p>
+                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan)}>Approve test call</button> : null}
@@ -264,6 +276,18 @@ export function LeadDetailDrawer({ lead, api, now, onClose, onEdit, onDelete, on
             </div>
             {plan.state === "PENDING_REVIEW" ? <label className="mt-3 flex items-start gap-2 rounded-lg bg-surface-container-low px-3 py-2 font-body text-[12px] text-on-surface-variant">
               <input type="checkbox" className="mt-0.5" checked={testContactConfirmed} onChange={event => setTestContactConfirmed(event.target.checked)} />I confirm this is my authorised test contact and the planned time is suitable.</label> : null}
+            {plan.state === "UNKNOWN" ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+              <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. Ask the test contact what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="sr-only" htmlFor={`outcome-${plan.id}`}>What happened on this call</label>
+                <select id={`outcome-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-56`} style={selectArrowStyle} disabled={planBusy} value={outcomeDraft[plan.id] ?? ""}
+                  onChange={event => setOutcomeDraft(previous => ({ ...previous, [plan.id]: event.target.value }))}>
+                  <option value="">Choose what happened</option>
+                  {OUTCOME_CHOICES.map(outcome => <option key={outcome} value={outcome}>{PLAN_STATE_LABELS[outcome]}</option>)}
+                </select>
+                <button type="button" className={secondaryButtonClass} disabled={planBusy || !outcomeDraft[plan.id]} onClick={() => void setPlanOutcome(plan, outcomeDraft[plan.id]!)}>Set result</button>
+              </div>
+            </div> : null}
           </li>)}</ul> : null}
           {callPlans && callPlans.length === 0 && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">No call plans yet.</p> : null}
 

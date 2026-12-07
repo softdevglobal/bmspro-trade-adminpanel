@@ -9,7 +9,9 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { agentLinkConfig, type AgentLinkConfig } from "../lib/ai/agent-link/config";
-import { backoffMs, describeOutboxEntry, failedReason, isOutboxId, outcomeForStatus, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox } from "../lib/ai/agent-link/outbox";
+import { alertNewFailures, backoffMs, describeOutboxEntry, failedReason, isOutboxId, outboxAlertEmail, outcomeForStatus, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox, type OutboxAlert } from "../lib/ai/agent-link/outbox";
+import { outboxAlertAddress, outboxAlertNotifier } from "../lib/ai/agent-link/outbox-alert";
+import { reportSalesEvent } from "../lib/sales/product-events";
 import { reportMailboxEvent, sendAgentLinkEvent } from "../lib/ai/agent-link/report";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../lib/ai/agent-link/signing";
 import { handleAgentLinkTask, type AgentLinkTask, type ClaimResult, type TaskEffects, type TaskStore } from "../lib/ai/agent-link/tasks";
@@ -207,6 +209,43 @@ describe("outbox for mailbox reports", () => {
     assert.equal(fixed.calls.length, 1);
 
     assert.equal(describeOutboxEntry({ id: "link_x", kind: "sales-event", body: "not json", attempts: 8, lastCode: "HTTP_500", failedAt: null }).type, "unknown");
+  });
+
+  it("alerts once about newly failed messages, with counts and reasons only, and tries again when the alert fails", async () => {
+    const kept = memoryOutbox();
+    const now = new Date("2026-12-07T00:00:00.000Z");
+    // One refused mailbox report, one sales event that failed every retry, and one still waiting.
+    await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([422]).fetcher, now: () => now, outbox: kept.outbox });
+    const lead = "a".repeat(64);
+    const sales = { enabled: true, secret: "sales-events-secret-for-tests-only-0123456", commandCenterUrl: "https://command.example.test/api" };
+    await reportSalesEvent({ type: "subscription.paid", businessId: "biz_paid", leadRef: lead, occurredAt: now }, { config: sales, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+    const paid = [...kept.entries.values()].find(entry => entry.kind === "sales-event")!;
+    await kept.store.markFailed(paid.id, { attempts: OUTBOX_MAX_ATTEMPTS, lastCode: "HTTP_503" });
+    await reportMailboxEvent({ ...report, businessId: "biz_waiting", type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify: null }), { alerted: 0 }, "off without an alert address");
+    const sent: OutboxAlert[] = [];
+    let deliver = false;
+    const notify = async (alert: OutboxAlert) => { sent.push(alert); return deliver; };
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 0 }, "not marked when the email fails");
+    deliver = true;
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 2 });
+    assert.deepEqual(sent[1], { total: 2, byReason: { setup: 0, refused: 1, unreachable: 1 }, byType: { "mailbox.disconnected": 1, "subscription.paid": 1 } });
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 0 }, "each failure is alerted once");
+    assert.equal(sent.length, 2);
+
+    const email = outboxAlertEmail(sent[1]!, "https://trade.example.test/dashboard/sales");
+    assert.equal(email.subject, "BMS Pro Trade: 2 messages to Command Center failed");
+    assert.match(email.htmlBody, /1 × Refused by Command Center/);
+    assert.match(email.htmlBody, /1 × First payment/);
+    assert.match(email.htmlBody, /href="https:\/\/trade\.example\.test\/dashboard\/sales"/);
+    for (const value of ["biz_test_1", "biz_paid", lead]) assert.equal(email.htmlBody.includes(value), false, "no business or lead ids");
+    assert.match(outboxAlertEmail({ total: 1, byReason: { setup: 1, refused: 0, unreachable: 0 }, byType: { "<b>x</b>": 1 } }, null).htmlBody, /&lt;b&gt;x&lt;\/b&gt;/);
+
+    assert.equal(outboxAlertAddress({}), null);
+    assert.equal(outboxAlertAddress({ AGENT_LINK_ALERT_EMAIL: "not an address" }), null);
+    assert.equal(outboxAlertAddress({ AGENT_LINK_ALERT_EMAIL: " ops@example.test " }), "ops@example.test");
+    assert.equal(outboxAlertNotifier({}), null);
   });
 
   it("reports a mailbox removed on purpose", async () => {
