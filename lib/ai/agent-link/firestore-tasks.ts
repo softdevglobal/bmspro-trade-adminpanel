@@ -54,7 +54,8 @@ export const firestoreTaskEffects: TaskEffects = {
     return connection.status === "needs_reconnect" ? "needs_reconnect" : "connected";
   },
   async notifyOwnerToReconnect(input) {
-    await notifyBusinessAdminsOfMailboxReconnect(input);
+    const { push } = await notifyBusinessAdminsOfMailboxReconnect(input);
+    return { pushed: push === "sent" || push === "already_sent" };
   },
   async searchKnowledge(input) {
     // The same search Sophie uses on calls: this business's published entries only.

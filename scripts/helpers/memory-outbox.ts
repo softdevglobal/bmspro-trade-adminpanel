@@ -13,6 +13,7 @@ export function memoryOutbox() {
     },
     async reschedule(id, update) { Object.assign(entries.get(id)!, { attempts: update.attempts, nextAttemptAt: update.nextAttemptAt.getTime(), lastCode: update.lastCode }); },
     async markFailed(id, update) { Object.assign(entries.get(id)!, { attempts: update.attempts, nextAttemptAt: null, lastCode: update.lastCode, status: "failed" }); },
+    async keepFailed(entry) { entries.set(entry.id, { ...entry, nextAttemptAt: null, status: "failed" }); },
     async remove(id) { entries.delete(id); },
     async listFailed(limit) {
       return [...entries.values()].filter(entry => entry.status === "failed").slice(0, limit)

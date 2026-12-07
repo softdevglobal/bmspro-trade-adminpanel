@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { agentLinkConfig, type AgentLinkConfig } from "../lib/ai/agent-link/config";
-import { backoffMs, describeOutboxEntry, isOutboxId, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox } from "../lib/ai/agent-link/outbox";
+import { backoffMs, describeOutboxEntry, failedReason, isOutboxId, outcomeForStatus, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox } from "../lib/ai/agent-link/outbox";
 import { reportMailboxEvent, sendAgentLinkEvent } from "../lib/ai/agent-link/report";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../lib/ai/agent-link/signing";
 import { handleAgentLinkTask, type AgentLinkTask, type ClaimResult, type TaskEffects, type TaskStore } from "../lib/ai/agent-link/tasks";
@@ -97,7 +97,7 @@ describe("outbox for mailbox reports", () => {
     assert.equal(stored.nextAttemptAt, now.getTime() + backoffMs(1));
     const retry = scriptedFetch([202]);
     const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: retry.fetcher, now: () => now });
-    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => now }), { claimed: 0, sent: 0, retried: 0, failed: 0, dropped: 0 });
+    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => now }), { claimed: 0, sent: 0, retried: 0, failed: 0, rejected: 0 });
     now = new Date(now.getTime() + 10 * 60_000);
     assert.equal((await runOutbox({ store: kept.store, send, now: () => now })).sent, 1);
     assert.equal(kept.entries.size, 0);
@@ -107,12 +107,17 @@ describe("outbox for mailbox reports", () => {
     assert.equal(verifyLinkRequest({ secret: EVENTS_SECRET, rawBody: body, timestamp: headers.get("x-bmspro-link-timestamp"), signature: headers.get("x-bmspro-link-signature"), now }), true);
   });
 
-  it("drops a refused report, backs off on repeated failures and gives up after the last attempt", async () => {
+  it("keeps a refused report as failed, backs off on repeated failures and gives up after the last attempt", async () => {
     const kept = memoryOutbox();
     const now = new Date("2026-12-07T00:00:00.000Z");
     assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([400]).fetcher, outbox: kept.outbox }), "failed");
-    assert.equal(kept.entries.size, 0, "a 4xx is never retried");
+    const refused = [...kept.entries.values()][0]!;
+    assert.deepEqual([kept.entries.size, refused.status, refused.nextAttemptAt, refused.lastCode], [1, "failed", null, "HTTP_400"], "kept, never retried");
+    assert.deepEqual((await outboxOverview(kept.store)).failed.map(entry => entry.reason), ["refused"]);
+    assert.equal((await runOutbox({ store: kept.store, send: async () => ({ result: "sent" }), now: () => new Date(now.getTime() + 24 * 60 * 60_000) })).claimed, 0);
+    // A newer state for the same mailbox replaces it, like a waiting one.
     await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([new Error("offline")]).fetcher, now: () => now, outbox: kept.outbox });
+    assert.equal(kept.entries.has(refused.id), false);
     let clock = now.getTime();
     const down = scriptedFetch(Array.from({ length: OUTBOX_MAX_ATTEMPTS }, () => 500));
     const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: down.fetcher });
@@ -128,6 +133,27 @@ describe("outbox for mailbox reports", () => {
     assert.equal(failed.lastCode, "HTTP_500");
     assert.equal((await runOutbox({ store: kept.store, send, now: () => new Date(clock + 24 * 60 * 60_000) })).claimed, 0);
     assert.equal(backoffMs(20), 6 * 60 * 60_000, "backoff is capped at six hours");
+  });
+
+  it("retries setup problems (401, 403, 404), keeps a retried message Command Center refuses, and names each reason", async () => {
+    for (const status of [401, 403, 404, 429, 500, 503]) assert.deepEqual(outcomeForStatus(status), { result: "retry", code: `HTTP_${status}` }, String(status));
+    for (const status of [400, 409, 413, 422]) assert.deepEqual(outcomeForStatus(status), { result: "rejected", code: `HTTP_${status}` }, String(status));
+    assert.deepEqual(["HTTP_401", "HTTP_403", "HTTP_404", "DISABLED", "HTTP_400", "HTTP_422", "HTTP_429", "HTTP_503", "NETWORK", ""].map(failedReason),
+      ["setup", "setup", "setup", "setup", "refused", "refused", "unreachable", "unreachable", "unreachable", "unreachable"]);
+
+    const kept = memoryOutbox();
+    let clock = new Date("2026-12-07T00:00:00.000Z").getTime();
+    // Command Center's Super Agent is off or not deployed yet: the report waits instead of being lost.
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([404]).fetcher, now: () => new Date(clock), outbox: kept.outbox }), "queued");
+    const id = [...kept.entries.keys()][0]!;
+    clock += 10 * 60_000;
+    const refusing = scriptedFetch([422]);
+    const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: refusing.fetcher, now: () => new Date(clock) });
+    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => new Date(clock) }), { claimed: 1, sent: 0, retried: 0, failed: 0, rejected: 1 });
+    assert.deepEqual([kept.entries.get(id)!.status, kept.entries.get(id)!.attempts, kept.entries.get(id)!.lastCode], ["failed", 2, "HTTP_422"]);
+    // A setup problem that outlasts every retry is kept as failed with the setup reason.
+    kept.entries.get(id)!.lastCode = "HTTP_401";
+    assert.deepEqual((await outboxOverview(kept.store)).failed.map(entry => [entry.reason, entry.lastCode]), [["setup", "HTTP_401"]]);
   });
 
   it("a newer mailbox state replaces an older one still waiting, so a late retry cannot reopen an incident", async () => {
@@ -209,18 +235,19 @@ function memoryStore() {
 
 function effects(state: "needs_reconnect" | "connected" | "none" = "needs_reconnect", failNotify = false) {
   const notified: string[] = [];
+  const push = { reached: true };
   const searches: { businessId: string; question: string }[] = [];
   const knowledge: { answer: { title: string; text: string }[] | null | Error } = { answer: [] };
   const value: TaskEffects = {
     async mailboxState() { return state; },
-    async notifyOwnerToReconnect(input) { if (failNotify) throw new Error("firestore down"); notified.push(input.actionId); },
+    async notifyOwnerToReconnect(input) { if (failNotify) throw new Error("firestore down"); notified.push(input.actionId); return { pushed: push.reached }; },
     async searchKnowledge(input) {
       searches.push(input);
       if (knowledge.answer instanceof Error) throw knowledge.answer;
       return knowledge.answer;
     },
   };
-  return { value, notified, searches, knowledge };
+  return { value, notified, searches, knowledge, push };
 }
 
 const task = (overrides: Record<string, unknown> = {}) => ({
@@ -235,6 +262,17 @@ describe("Super Agent tasks", () => {
     const input = task();
     assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "done", code: "NOTIFIED" } });
     assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "duplicate", code: "NOTIFIED" } });
+    assert.deepEqual(fx.notified, [input.actionId]);
+  });
+
+  it("tells Command Center when the notification was stored but no phone push reached anyone", async () => {
+    const { store, actions } = memoryStore();
+    const fx = effects();
+    fx.push.reached = false;
+    const input = task();
+    assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "done", code: "NOTIFIED_NO_PUSH" } });
+    assert.equal(actions.get(input.actionId)!.code, "NOTIFIED_NO_PUSH");
+    assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "duplicate", code: "NOTIFIED_NO_PUSH" } });
     assert.deepEqual(fx.notified, [input.actionId]);
   });
 

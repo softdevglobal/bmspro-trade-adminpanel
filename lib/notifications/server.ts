@@ -33,6 +33,7 @@ import {
 import type { EmailDetailRow } from "@/lib/email/layout";
 import { sendInspectionCustomerNotificationEmail } from "@/lib/email/templates/inspection-customer-notification";
 import {
+  type PushReceipt,
   resolveBusinessOwnerUid,
   sendBusinessAdminMobilePush,
   sendOwnerMobilePush,
@@ -392,39 +393,67 @@ export async function notifyBusinessAdminsOfExpense(input: {
   }
 }
 
+/** What happened to the phone push for one mailbox reconnect request. */
+export type ReconnectPush = "sent" | "already_sent" | "no_device" | "failed";
+
 /**
  * Asks a business's owners and admins to reconnect the mailbox. Sent by the Super Agent's
  * owner.notify_mailbox_reconnect task (lib/ai/agent-link). One notification per action id; unlike other
  * alerts this one throws when the notification cannot be stored, so the task is retried.
+ *
+ * The phone push is tracked apart from the stored notification: its result (counts and a time only) is kept
+ * on the notification as pushReceipt and returned, so Command Center sees whether a phone was reached. A
+ * retry of the same action keeps the stored notification as it is (and whether it was read), and pushes
+ * again only when no earlier push reached a phone.
  */
 export async function notifyBusinessAdminsOfMailboxReconnect(input: {
   businessId: string;
   actionId: string;
-}): Promise<void> {
+}): Promise<{ push: ReconnectPush }> {
   const agent = await agentNameFor(adminDb, input.businessId);
   const title = "Reconnect your business mailbox";
   const body = `${agent} can't read or send email for your business until the mailbox is reconnected. Open Emails and choose Reconnect.`;
-  await createNotification({
-    docId: `agent-link-${input.actionId}`,
-    audience: "business",
-    businessId: input.businessId,
-    customerId: null,
-    requestId: input.actionId,
-    status: "awaiting_decision",
-    type: "mailbox_reconnect_needed",
-    title,
-    body,
-    portalOnly: true,
-  });
+  const docId = `agent-link-${input.actionId}`;
+  const ref = adminDb.collection(notificationCollectionFor("business")).doc(docId);
+  const existing = (await ref.get()).data();
+  if (existing?.pushReceipt?.status === "sent") return { push: "already_sent" };
+  if (!existing) {
+    await createNotification({
+      docId,
+      audience: "business",
+      businessId: input.businessId,
+      customerId: null,
+      requestId: input.actionId,
+      status: "awaiting_decision",
+      type: "mailbox_reconnect_needed",
+      title,
+      body,
+      portalOnly: true,
+    });
+  }
+  let receipt: PushReceipt | null = null;
   try {
-    await sendBusinessAdminMobilePush(input.businessId, {
+    receipt = await sendBusinessAdminMobilePush(input.businessId, {
       title,
       body,
       data: { type: "mailbox_reconnect_needed", requestId: input.actionId, audience: "owner" },
     });
   } catch {
-    /* the stored notification is enough; push is best-effort */
+    receipt = null;
   }
+  const push: ReconnectPush = !receipt ? "failed" : receipt.sent > 0 ? "sent" : receipt.failed > 0 ? "failed" : "no_device";
+  if (push !== "sent") console.warn("[notifications] Mailbox reconnect push not delivered", { push });
+  try {
+    await ref.update({
+      pushReceipt: {
+        status: push, admins: receipt?.admins ?? 0, sent: receipt?.sent ?? 0, noDevice: receipt?.noDevice ?? 0,
+        failed: receipt?.failed ?? 0, at: FieldValue.serverTimestamp(),
+      },
+    });
+  } catch {
+    /* the result is still returned to Command Center */
+  }
+  return { push };
 }
 
 /** Warn admins when assigning staff who has leave on the scheduled day. */

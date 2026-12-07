@@ -58,6 +58,13 @@ export const firestoreOutboxStore: OutboxStore = {
       failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     });
   },
+  async keepFailed(entry) {
+    await collection().doc(entry.id).set({
+      kind: entry.kind, body: entry.body, attempts: entry.attempts, supersedeKey: entry.supersedeKey, status: "failed",
+      nextAttemptAt: null, lastCode: entry.lastCode,
+      createdAt: FieldValue.serverTimestamp(), failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    });
+  },
   async remove(id) {
     await collection().doc(id).delete();
   },
