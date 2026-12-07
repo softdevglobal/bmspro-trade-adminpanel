@@ -9,10 +9,13 @@ import { formatClockTime } from "@/lib/inspection/types";
 
 export type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 export type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
-export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null };
+export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null;
+  /** How the call went, saved by the Sales Agent during the call or by staff afterwards. Null when not saved; missing from older Command Center versions. */
+  callResult?: { outcome: string; summary: string; at: string } | null };
 export type Timeline = {
   stageChanges: { at: string; from: string; to: string; by: string; reason: string }[];
-  callOutcomes: { at: string; outcome: string; summary: string }[];
+  /** by: "ai" (the Sales Agent) or "human" (saved by staff); missing from older Command Center versions. */
+  callOutcomes: { at: string; outcome: string; summary: string; by?: string }[];
   tasks: { id: string; type: string; dueAt: string; status: string; notes: string; createdBy: string }[];
   activity: { at: string; action: string; by: string }[];
 };
