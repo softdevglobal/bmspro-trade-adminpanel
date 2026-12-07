@@ -22,7 +22,9 @@ in the normal quotation form, then saves or sends it.
    text, the business's active services and its item list. Prices are not sent.
    It returns:
    - a title;
-   - a customer-facing scope of work;
+   - a customer-facing scope of work, without the customer's contact details;
+   - the customer's name, email, phone, street, suburb, state and postcode,
+     each only if it was said;
    - lines, each either a catalog item id or a new item name, with a quantity;
    - checks for the staff member.
 5. **Safety pass** (`resolveDraft`):
@@ -30,7 +32,18 @@ in the normal quotation form, then saves or sends it.
    - Catalog lines take the catalog's name, code and price.
    - Duplicates are merged.
    - Anything not in the catalog is marked **Price needed**, with a $0 rate.
+   - Customer details that don't look valid are dropped, not guessed
+     (`resolveCustomer`):
+     - Emails must have a valid format.
+     - Phone numbers are kept as digits, and +61 becomes a leading 0.
+     - Postcodes must be 4 digits.
+     - States become the abbreviation, for example VIC.
+   - When customer details were said, a check asks the staff member to confirm
+     them, because names, emails and phone numbers are easy to mishear.
 6. **Fill the form (mobile):** The form fills in the title, scope and line items.
+   - Spoken customer details go into the **Client** fields, but only into
+     empty ones. Details from a site inspection or a picked customer are never
+     overwritten.
    - Unpriced lines are shown in orange.
    - Saving with a $0 unpriced line asks for confirmation.
    - When the staff member prices a new item, the existing form adds it to the item list.

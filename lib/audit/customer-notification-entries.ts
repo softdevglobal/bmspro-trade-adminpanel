@@ -36,6 +36,7 @@ export const CUSTOMER_NOTIFICATION_TYPE_LABELS: Record<NotificationType, string>
     schedule_reminder: "Schedule reminder",
     expense_approval_needed: "Expense approval",
     expense_report_ready: "Expense report",
+    mailbox_reconnect_needed: "Mailbox reconnect",
     system_message: "System message",
   };
 

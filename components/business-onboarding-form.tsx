@@ -62,6 +62,8 @@ type Props = {
   getRequestHeaders?: () => Promise<Record<string, string> | null>;
   /** Pre-select a plan from `/onboard?planId=...`. */
   initialPlanId?: string;
+  /** Sales lead id from `/onboard?salesRef=...`, sent with a self sign-up. */
+  salesRef?: string;
 };
 
 type FormState = {
@@ -214,6 +216,7 @@ export const BusinessOnboardingForm = forwardRef<
     onSubmittingChange,
     getRequestHeaders,
     initialPlanId,
+    salesRef,
   },
   ref,
 ) {
@@ -484,7 +487,7 @@ export const BusinessOnboardingForm = forwardRef<
         serviceAreas: normaliseServiceAreas(rest.serviceAreas),
       };
       const body = requirePassword
-        ? { ...cleanedRest, password, confirmPassword }
+        ? { ...cleanedRest, password, confirmPassword, ...(salesRef ? { salesRef } : {}) }
         : cleanedRest;
 
       const response = await fetch(endpoint, {

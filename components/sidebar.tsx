@@ -8,6 +8,7 @@ import { countPendingInspectionRequests } from "@/lib/inspection/request-counts"
 import { useInspectionRequests } from "@/lib/inspection/use-inspection-requests";
 import { useLeaveRequests } from "@/lib/leave/leave-requests-context";
 import { useMissedCallsCount } from "@/lib/notifications/missed-calls-context";
+import { useDueSalesFollowUps } from "@/lib/sales/use-due-follow-ups";
 import { useSmsBalance } from "@/lib/sms/sms-balance-context";
 import { useTenantSubscription } from "@/lib/subscription/tenant-subscription-context";
 import Link from "next/link";
@@ -320,6 +321,7 @@ export function Sidebar({
     [requests],
   );
   const { pendingCount: pendingLeaveCount } = useLeaveRequests();
+  const dueSalesFollowUps = useDueSalesFollowUps(role === "super_admin");
   const { balance: smsBalance, remaining: smsRemaining, isLow: smsIsLow } =
     useSmsBalance();
   const { accessBlocked: subscriptionAccessBlocked } = useTenantSubscription();
@@ -494,7 +496,9 @@ export function Sidebar({
                 ? pendingRequestCount
                 : item.href === "/dashboard/team"
                   ? pendingLeaveCount
-                  : 0;
+                  : item.href === "/dashboard/sales"
+                    ? dueSalesFollowUps
+                    : 0;
             const showPendingBadge = badgeCount > 0;
             const isSmsNav =
               item.label === "SMS" && role === "business_owner";
@@ -567,7 +571,9 @@ export function Sidebar({
                       ? "Overview"
                       : item.label}
                     {showPendingBadge
-                      ? `, ${badgeCount} pending${badgeCount === 1 ? "" : ""}`
+                      ? item.href === "/dashboard/sales"
+                        ? `, ${badgeCount} follow-up${badgeCount === 1 ? "" : "s"} due`
+                        : `, ${badgeCount} pending${badgeCount === 1 ? "" : ""}`
                       : ""}
                     {showSmsLowDot ? ", low SMS balance" : ""}
                     {showSmsCount && smsCountLabel

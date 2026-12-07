@@ -168,6 +168,8 @@ async function createTenantWithOwnerAccount(
     source: TenantSource;
     createdByUid?: string | null;
     createdByEmail?: string | null;
+    /** A Sales lead id from the sign-up link (64 hex characters, already checked). */
+    salesLeadRef?: string | null;
   }
 ): Promise<CreateTenantResult> {
   try {
@@ -226,19 +228,23 @@ async function createTenantWithOwnerAccount(
           subscriptionValidityDays: selectedPlan.validityDays,
         })
       : {};
+    const salesLeadRef = await unclaimedSalesLeadRef(options.salesLeadRef);
     const batch = adminDb.batch();
     batch.set(
       businessRef,
-      businessDocument(businessRef, value, selectedPlan, {
-        status: options.status,
-        source: options.source,
-        ownerUid: uid,
-        bookingSlug,
-        createdByUid: options.createdByUid ?? null,
-        createdByEmail: options.createdByEmail ?? null,
-        tenantNumber,
-        subscriptionFields: { ...subscriptionFields.business, ...smsFields },
-      })
+      {
+        ...businessDocument(businessRef, value, selectedPlan, {
+          status: options.status,
+          source: options.source,
+          ownerUid: uid,
+          bookingSlug,
+          createdByUid: options.createdByUid ?? null,
+          createdByEmail: options.createdByEmail ?? null,
+          tenantNumber,
+          subscriptionFields: { ...subscriptionFields.business, ...smsFields },
+        }),
+        ...(salesLeadRef ? { salesLeadRef, salesLeadLinkSource: "signup_link", salesLeadLinkedAt: now } : {}),
+      }
     );
     batch.set(adminDb.collection("users").doc(uid), {
       uid,
@@ -895,8 +901,23 @@ export async function resolveAuditLogAccess(
   }
 }
 
+/**
+ * A lead id from a Sales sign-up link, kept only while no other business is linked to that lead.
+ * One lead links to one business; a second sign-up with the same link is created without the link.
+ */
+async function unclaimedSalesLeadRef(leadRef: string | null | undefined): Promise<string | null> {
+  if (!leadRef) return null;
+  try {
+    const taken = await adminDb.collection("businesses").where("salesLeadRef", "==", leadRef).limit(1).get();
+    return taken.empty ? leadRef : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function registerSelfSignupTenant(
-  raw: Partial<OnboardingPayload>
+  raw: Partial<OnboardingPayload>,
+  extras: { salesLeadRef?: string | null } = {},
 ): Promise<CreateTenantResult> {
   const validated = validateOnboardingPayload(raw, { requirePassword: true });
   if (!validated.ok) {
@@ -916,5 +937,6 @@ export async function registerSelfSignupTenant(
     password,
     status: "pending_review",
     source: "self_signup",
+    salesLeadRef: extras.salesLeadRef ?? null,
   });
 }

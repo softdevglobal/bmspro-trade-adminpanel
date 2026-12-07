@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { FieldValue, Timestamp } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
 import { resolveAppBaseUrl } from "@/lib/config/base-url";
+import { salesEventOnOwnerActivated } from "@/lib/sales/business-events";
 
 /**
  * A customer's invitation never expires (the customer may read their email days later). It still works once: it is
@@ -63,6 +64,8 @@ export async function completeAccountActivation(uid: string) {
         tx.update(business, { emailVerificationPending: false, status: "active", isActive: true });
       }
     });
+    // A business on a free trial that came from a Sales lead: the lead moves to trial. Never throws.
+    await salesEventOnOwnerActivated(data.businessId);
   }
   const batch = adminDb.batch();
   for (const snap of [user, customer]) {
