@@ -1,0 +1,177 @@
+"use client";
+
+import { useCallback, useEffect, useMemo } from "react";
+import { MonthCalendarField } from "@/components/month-calendar-field";
+import { useAuth } from "@/lib/auth/auth-context";
+import { formatClockTime } from "@/lib/inspection/types";
+
+/** Shared types, labels, styles and fields for the super-admin Sales page. */
+
+export type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
+export type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
+export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean };
+export type Timeline = {
+  stageChanges: { at: string; from: string; to: string; by: string; reason: string }[];
+  callOutcomes: { at: string; outcome: string; summary: string }[];
+  tasks: { id: string; type: string; dueAt: string; status: string; notes: string; createdBy: string }[];
+  activity: { at: string; action: string; by: string }[];
+};
+export type AgentSettings = { paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean };
+export type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string };
+export type LinkedBusiness = { id: string; businessName: string; status: string; billingStatus: string; linkSource: "signup_link" | "manual" | "unknown"; linkedAt: string | null; events: Partial<Record<"trial" | "paid" | "active", "sent" | "queued">> };
+export type LinkState = { business: LinkedBusiness | null; eventsEnabled: boolean };
+export type BusinessChoice = { id: string; businessName: string; status: string; linked: boolean };
+
+export const EVENT_LABELS = { trial: "Trial", paid: "Paid", active: "Active" } as const;
+/** Stages a person can set. Paid and active come only from signed Trade account events. */
+export const STAFF_STAGES = ["screen", "qualify", "demo", "trial", "lost"] as const;
+export const ALL_STAGES = ["screen", "qualify", "demo", "trial", "paid", "active", "lost"] as const;
+export const STAGE_LABELS: Record<string, string> = { screen: "Screen", qualify: "Qualify", demo: "Demo", trial: "Trial", paid: "Paid", active: "Active", lost: "Lost" };
+export const BY_LABELS: Record<string, string> = { human: "staff", ai: "Sales Agent", product_event: "Trade account", system: "system" };
+export const ACTIVITY_LABELS: Record<string, string> = {
+  "lead.created": "Lead added", "lead.updated": "Lead edited", "lead.deleted": "Lead deleted",
+  "call_plan.created": "Call plan saved for review", "call_plan.approved": "Test call approved", "call_plan.cancelled": "Call plan cancelled",
+  "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Test call dialled", "call_plan.stopped": "Test call stopped by a safety check",
+  "qualification.saved": "Answers saved on a call", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
+  "contact.suppressed": "Asked not to be called again", "task.reminder": "Follow-up became due", "task.done": "Follow-up marked done",
+  "task.reminder_email": "Follow-up reminder emailed to the Sales team",
+  "product_event": "Trade account update", "product_event.superseded": "Earlier unmatched account update settled",
+};
+export const OUTCOME_LABELS: Record<string, string> = {
+  interested: "Interested", not_interested: "Not interested", call_back_later: "Call back later", wrong_person: "Wrong person",
+  no_decision: "No decision yet", voicemail: "Voicemail", other: "Other",
+};
+export const PLAN_STATE_LABELS: Record<CallPlan["state"], string> = {
+  PENDING_REVIEW: "Waiting for approval", APPROVED: "Approved", DIAL_REQUESTED: "Dialling", ANSWERED: "Answered",
+  NO_ANSWER: "No answer", FAILED: "Failed", UNKNOWN: "Result unknown", CANCELLED: "Cancelled",
+};
+
+const STAGE_PILL: Record<string, string> = {
+  screen: "border-outline-variant/60 bg-surface-container-low text-on-surface-variant",
+  qualify: "border-primary/25 bg-primary/10 text-primary",
+  demo: "border-sky-200 bg-sky-50 text-sky-800",
+  trial: "border-amber-200 bg-amber-50 text-amber-800",
+  paid: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  active: "border-emerald-300 bg-emerald-100 text-emerald-900",
+  lost: "border-rose-200 bg-rose-50 text-rose-700",
+};
+const PLAN_PILL: Record<CallPlan["state"], string> = {
+  PENDING_REVIEW: "border-amber-200 bg-amber-50 text-amber-800", APPROVED: "border-primary/25 bg-primary/10 text-primary",
+  DIAL_REQUESTED: "border-sky-200 bg-sky-50 text-sky-800", ANSWERED: "border-emerald-200 bg-emerald-50 text-emerald-800",
+  NO_ANSWER: "border-outline-variant/60 bg-surface-container-low text-on-surface-variant", FAILED: "border-rose-200 bg-rose-50 text-rose-700",
+  UNKNOWN: "border-outline-variant/60 bg-surface-container-low text-on-surface-variant", CANCELLED: "border-outline-variant/60 bg-surface-container-low text-on-surface-variant",
+};
+
+const PILL = "inline-flex items-center rounded-full border px-2.5 py-1 font-body text-[11px] font-bold uppercase tracking-wider";
+export function StagePill({ stage }: { stage: string }) {
+  return <span className={`${PILL} ${STAGE_PILL[stage] ?? STAGE_PILL.screen}`}>{STAGE_LABELS[stage] ?? "New"}</span>;
+}
+export function PlanStatePill({ state }: { state: CallPlan["state"] }) {
+  return <span className={`${PILL} ${PLAN_PILL[state]}`}>{PLAN_STATE_LABELS[state] ?? state.replaceAll("_", " ")}</span>;
+}
+
+export const labelClass = "font-body text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant";
+export const inputClass = "mt-1 w-full rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-3 py-2.5 font-body text-[14px] text-on-surface placeholder:text-on-surface-variant/55 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/10 disabled:opacity-60";
+/** A drop-down with Trade's own arrow, set in from the edge like the time pickers. Use with `selectArrowStyle`. */
+export const selectClass = "mt-1 w-full min-w-0 appearance-none rounded-xl border border-outline-variant/60 bg-surface-container-lowest bg-[length:1.25rem] bg-[right_0.95rem_center] bg-no-repeat py-2.5 pl-3 pr-10 font-body text-[14px] text-on-surface focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/10 disabled:opacity-60";
+const SELECT_ARROW = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23191b23' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E\")";
+export const selectArrowStyle = { backgroundImage: SELECT_ARROW };
+export const primaryButtonClass = "inline-flex items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2.5 font-body text-[13px] font-semibold text-on-primary shadow-sm transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+export const secondaryButtonClass = "inline-flex items-center justify-center gap-1.5 rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-2.5 font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container-low disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+export const dangerButtonClass = "inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-2.5 font-body text-[13px] font-semibold text-error transition-colors hover:bg-error/10 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+export const cardClass = "rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-4 shadow-sm sm:p-5";
+
+let scrollLocks = 0;
+/**
+ * Stops the page behind a pop-up or side panel from scrolling while it is open. It locks the root element, not the
+ * body, so Trade's other dialogs (which set and clear the body's overflow) cannot undo it; nested locks are counted.
+ */
+export function usePageScrollLock() {
+  useEffect(() => {
+    if (scrollLocks++ === 0) document.documentElement.style.overflow = "hidden";
+    return () => { if (--scrollLocks === 0) document.documentElement.style.overflow = ""; };
+  }, []);
+}
+
+export function Icon({ name, className = "text-[18px]" }: { name: string; className?: string }) {
+  return <span className={`material-symbols-outlined leading-none ${className}`} aria-hidden="true">{name}</span>;
+}
+
+export function formatDateTime(value: string, timeZone?: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-AU", { timeZone, weekday: "short", day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }).format(date);
+}
+
+/** Today's date (YYYY-MM-DD) and the time now (minutes after midnight) in a time zone, or on this device. */
+export function nowIn(timeZone?: string): { date: string; minutes: number } {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).map(part => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute) };
+}
+
+const pad = (value: number) => String(value).padStart(2, "0");
+const clock = (minutes: number) => `${pad(Math.floor(minutes / 60))}:${pad(minutes % 60)}`;
+const minutesOf = (value: string) => { const [hour, minute] = value.split(":").map(Number); return hour * 60 + minute; };
+
+export type TimeOption = { value: string; label: string };
+export function timeOptions(fromMinutes: number, toMinutesExclusive: number, step = 15): TimeOption[] {
+  const options: TimeOption[] = [];
+  for (let minutes = fromMinutes; minutes < toMinutesExclusive; minutes += step) {
+    const value = clock(minutes);
+    options.push({ value, label: formatClockTime(value) ?? value });
+  }
+  return options;
+}
+
+/** Call plan times the backend accepts: weekdays 9am to 8pm, Saturday 9am to 5pm, business time; never Sunday. */
+export function callingTimeOptions(dateIso: string, timeZone: string): { options: TimeOption[]; note: string | null } {
+  if (!dateIso) return { options: [], note: null };
+  const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
+  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday or Saturday." };
+  const all = timeOptions(9 * 60, (weekday === 6 ? 17 : 20) * 60);
+  const now = nowIn(timeZone);
+  // A plan must be at least 5 minutes ahead; drop times that have already passed today.
+  const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;
+  return { options, note: options.length === 0 ? "No calling time is left on this day. Choose another day." : null };
+}
+
+export function TimeSelect({ value, onChange, options, disabled, ariaLabel, placeholder = "Select time" }: { value: string; onChange: (value: string) => void; options: TimeOption[]; disabled?: boolean; ariaLabel: string; placeholder?: string }) {
+  const withCurrent = value && !options.some(option => option.value === value) ? [{ value, label: formatClockTime(value) ?? value }, ...options] : options;
+  return <select value={value} disabled={disabled} aria-label={ariaLabel} onChange={event => onChange(event.target.value)} className={selectClass.replace("mt-1 ", "mt-0.5 ")} style={selectArrowStyle}>
+    <option value="" disabled>{placeholder}</option>
+    {withCurrent.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+  </select>;
+}
+
+/** Date (calendar pop-up, as elsewhere in Trade) and time (drop-down) fields side by side. */
+export function DateTimeFields({ label, hint, date, time, onDateChange, onTimeChange, minDate, allowPast, timeOptions: options, timeNote, disabled }: {
+  label: string; hint?: string; date: string; time: string; onDateChange: (value: string) => void; onTimeChange: (value: string) => void;
+  minDate: string; allowPast?: boolean; timeOptions: TimeOption[]; timeNote?: string | null; disabled?: boolean;
+}) {
+  return <div>
+    <span className={labelClass}>{label}</span>
+    <div className="mt-1 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)]">
+      <MonthCalendarField selectedIso={date} minDate={minDate} allowPast={allowPast} onSelect={onDateChange} size="comfortable" disabled={disabled} />
+      <TimeSelect value={time} onChange={onTimeChange} options={options} disabled={disabled || !date || options.length === 0} ariaLabel={`${label} time`} placeholder={date ? "Select time" : "Pick a date first"} />
+    </div>
+    {timeNote ? <p className="mt-1.5 font-body text-[12px] text-amber-800">{timeNote}</p> : hint ? <p className="mt-1.5 font-body text-[12px] text-on-surface-variant">{hint}</p> : null}
+  </div>;
+}
+
+/** Authorised requests to the super-admin Sales routes. Each throws the route's error message. */
+export function useSalesApi() {
+  const { user } = useAuth();
+  const call = useCallback(async (url: string, options?: RequestInit) => {
+    if (!user) throw new Error("Sign in again to access sales.");
+    const response = await fetch(url, { ...options, cache: "no-store", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` } });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(body.error || "Sales request failed.");
+    return body;
+  }, [user]);
+  const leads = useCallback((path: string, options?: RequestInit) => call(`/api/sales/leads${path}`, options), [call]);
+  const callPlans = useCallback((leadId: string, path = "", options?: RequestInit) => call(`/api/sales/call-plans/${leadId}${path}`, options), [call]);
+  const agent = useCallback((path: string, options?: RequestInit) => call(`/api/sales/agent/${path}`, options), [call]);
+  const links = useCallback((path: string, options?: RequestInit) => call(`/api/sales/links${path}`, options), [call]);
+  return useMemo(() => ({ leads, callPlans, agent, links }), [leads, callPlans, agent, links]);
+}
+export type SalesApi = ReturnType<typeof useSalesApi>;

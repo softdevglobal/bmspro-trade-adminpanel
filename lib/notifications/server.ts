@@ -43,6 +43,7 @@ import {
 } from "@/lib/platform/timezone";
 import { zonedDateTimeToUtcMs } from "@/lib/platform/zoned-datetime";
 import type { ScheduleReminderKind } from "@/lib/scheduling/types";
+import { agentNameFor } from "@/lib/ai/agent-name-for";
 import { FieldValue } from "firebase-admin/firestore";
 import {
   notifyBusinessNotificationsChanged,
@@ -52,6 +53,8 @@ import {
 const MAX_BATCH = 400;
 
 type CreateNotificationInput = {
+  /** A fixed id makes a repeated write update the same notification instead of adding another. */
+  docId?: string;
   audience: NotificationAudience;
   businessId: string | null;
   customerId?: string | null;
@@ -93,7 +96,9 @@ async function createNotification(
   input: CreateNotificationInput,
 ): Promise<string> {
   const collection = notificationCollectionFor(input.audience);
-  const ref = adminDb.collection(collection).doc();
+  const ref = input.docId
+    ? adminDb.collection(collection).doc(input.docId)
+    : adminDb.collection(collection).doc();
   const customerEmail = input.customerEmail
     ? normalizeEmail(input.customerEmail)
     : null;
@@ -384,6 +389,41 @@ export async function notifyBusinessAdminsOfExpense(input: {
     });
   } catch {
     /* notifications are best-effort */
+  }
+}
+
+/**
+ * Asks a business's owners and admins to reconnect the mailbox. Sent by the Super Agent's
+ * owner.notify_mailbox_reconnect task (lib/ai/agent-link). One notification per action id; unlike other
+ * alerts this one throws when the notification cannot be stored, so the task is retried.
+ */
+export async function notifyBusinessAdminsOfMailboxReconnect(input: {
+  businessId: string;
+  actionId: string;
+}): Promise<void> {
+  const agent = await agentNameFor(adminDb, input.businessId);
+  const title = "Reconnect your business mailbox";
+  const body = `${agent} can't read or send email for your business until the mailbox is reconnected. Open Emails and choose Reconnect.`;
+  await createNotification({
+    docId: `agent-link-${input.actionId}`,
+    audience: "business",
+    businessId: input.businessId,
+    customerId: null,
+    requestId: input.actionId,
+    status: "awaiting_decision",
+    type: "mailbox_reconnect_needed",
+    title,
+    body,
+    portalOnly: true,
+  });
+  try {
+    await sendBusinessAdminMobilePush(input.businessId, {
+      title,
+      body,
+      data: { type: "mailbox_reconnect_needed", requestId: input.actionId, audience: "owner" },
+    });
+  } catch {
+    /* the stored notification is enough; push is best-effort */
   }
 }
 

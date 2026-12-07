@@ -39,6 +39,7 @@ export type NotificationType =
   | "schedule_reminder"
   | "expense_approval_needed"
   | "expense_report_ready"
+  | "mailbox_reconnect_needed"
   | "system_message";
 
 /** Client-facing notification (timestamps are epoch millis). */
@@ -98,6 +99,7 @@ const NOTIFICATION_TYPE_ICON: Partial<Record<NotificationType, string>> = {
   schedule_reminder: "notifications_active",
   expense_approval_needed: "price_check",
   expense_report_ready: "summarize",
+  mailbox_reconnect_needed: "link_off",
   system_message: "campaign",
 };
 
@@ -114,6 +116,7 @@ const NOTIFICATION_TYPE_TONE: Partial<Record<NotificationType, string>> = {
   schedule_reminder: "text-sky-600",
   expense_approval_needed: "text-amber-600",
   expense_report_ready: "text-teal-600",
+  mailbox_reconnect_needed: "text-amber-600",
   system_message: "text-primary",
 };
 

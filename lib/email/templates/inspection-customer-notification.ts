@@ -40,6 +40,8 @@ const EMAIL_PRESENTATION: Record<
   // Expense alerts go to owners only (portal and push), never to customers.
   expense_approval_needed: { eyebrow: "Expense approval", tone: "warning" },
   expense_report_ready: { eyebrow: "Expense report", tone: "brand" },
+  // Mailbox alerts go to owners only (portal and push), never to customers.
+  mailbox_reconnect_needed: { eyebrow: "Mailbox", tone: "warning" },
   // Custom messages are in-app/push only and never emailed to customers.
   system_message: { eyebrow: "Announcement", tone: "brand" },
 };

@@ -1,178 +1,250 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useAuth } from "@/lib/auth/auth-context";
+import { AnimatePresence } from "framer-motion";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
+import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
+import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
+import { LeadFormModal } from "./sales/lead-form-modal";
+import { ALL_STAGES, Icon, STAGE_LABELS, StagePill, formatDateTime, primaryButtonClass, secondaryButtonClass, useSalesApi, type AgentSettings, type DueTask, type Lead } from "./sales/sales-shared";
+import { TradeSalesSyncPanel } from "./trade-sales-sync-panel";
 
-type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
-type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
-type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean };
-const blank = (): LeadInput => ({ businessName: "", contactName: "", email: "", phone: "", tradeType: "", location: "", timezone: "Australia/Sydney", source: "", notes: "", nextAction: "Review lead eligibility", nextActionAt: "" });
-const fields: { key: keyof LeadInput; label: string; type?: string; required?: boolean; placeholder?: string }[] = [
-  { key: "businessName", label: "Business name", required: true }, { key: "contactName", label: "Contact name" },
-  { key: "email", label: "Email", type: "email" }, { key: "phone", label: "Phone (international format)", placeholder: "+61412345678" },
-  { key: "tradeType", label: "Trade", required: true }, { key: "location", label: "Service area / location", required: true },
-  { key: "timezone", label: "Business timezone", required: true }, { key: "source", label: "Lead source", required: true },
-  { key: "nextAction", label: "Next action", required: true }, { key: "nextActionAt", label: "Due date and time (your local time)", type: "datetime-local", required: true },
-];
-const inputClass = "w-full rounded-xl border border-outline-variant bg-surface-container-lowest px-3 py-2.5 text-sm text-on-surface outline-none focus:border-primary focus:ring-2 focus:ring-primary/15 disabled:opacity-60";
-const buttonClass = "inline-flex h-10 items-center justify-center rounded-lg border border-outline-variant bg-surface-container-lowest px-4 text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container-low disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-const primaryButtonClass = "inline-flex h-10 items-center justify-center rounded-lg bg-primary px-4 text-[13px] font-semibold text-on-primary shadow-md shadow-primary/20 transition-colors hover:bg-primary/90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-function localDate(value: string) {
-  const date = new Date(value);
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+type Tab = "all" | (typeof ALL_STAGES)[number];
+type Confirm = { title: string; description: string; confirmLabel: string; run: () => Promise<void> };
+
+function StatCard({ icon, label, value, detail, tone = "default", children }: { icon: string; label: string; value: string; detail?: string; tone?: "default" | "amber" | "green" | "muted"; children?: React.ReactNode }) {
+  const toneClass = tone === "amber" ? "border-amber-200 bg-amber-50/70" : tone === "green" ? "border-emerald-200 bg-emerald-50/60" : tone === "muted" ? "border-outline-variant/60 bg-surface-container-low" : "border-outline-variant/60 bg-surface-container-lowest";
+  const iconClass = tone === "amber" ? "bg-amber-100 text-amber-800" : tone === "green" ? "bg-emerald-100 text-emerald-800" : "bg-primary-fixed text-primary";
+  return <div className={`flex min-w-0 flex-col gap-2 rounded-2xl border px-4 py-3 shadow-sm ${toneClass}`}>
+    <div className="flex items-center justify-between gap-2">
+      <p className="font-body text-[11px] font-semibold uppercase tracking-wider text-on-surface-variant">{label}</p>
+      <span className={`flex h-8 w-8 items-center justify-center rounded-lg ${iconClass}`}><Icon name={icon} className="text-[18px]" /></span>
+    </div>
+    <p className="font-display text-[22px] font-bold leading-none text-on-surface">{value}</p>
+    {detail ? <p className="font-body text-[12px] text-on-surface-variant">{detail}</p> : null}
+    {children}
+  </div>;
 }
-function businessDate(value: string, timezone: string) {
-  return new Intl.DateTimeFormat("en-AU", { timeZone: timezone, dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+
+function LeadCard({ lead, now, open, onOpen }: { lead: Lead; now: number; open: boolean; onOpen: () => void }) {
+  const overdue = new Date(lead.nextActionAt).getTime() < now;
+  return <button type="button" onClick={onOpen} aria-label={`Open ${lead.businessName}`}
+    className={`group flex w-full min-w-0 flex-col gap-3 rounded-xl border bg-surface-container-lowest p-4 text-left shadow-sm transition-all sm:p-5 ${open ? "border-primary/40 ring-2 ring-primary/15" : "border-outline-variant/60 hover:border-primary/30 hover:shadow-md"}`}>
+    <div className="flex min-w-0 items-start justify-between gap-3">
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-center gap-2">
+          <StagePill stage={lead.stage} />
+          {lead.pendingCallPlanId ? <span className="inline-flex items-center gap-1 rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 font-body text-[11px] font-bold uppercase tracking-wider text-sky-800"><Icon name="phone_in_talk" className="text-[13px]" />Call planned</span> : null}
+        </div>
+        <h3 className="mt-2 truncate font-display text-[16px] font-semibold text-on-surface">{lead.businessName}</h3>
+        <p className="mt-0.5 font-body text-[13px] text-on-surface-variant">{lead.tradeType} · {lead.location}</p>
+        <p className="mt-0.5 truncate font-body text-[13px] text-on-surface-variant">{[lead.contactName, lead.phone, lead.email].filter(Boolean).join(" · ") || "No contact details"}</p>
+      </div>
+      <Icon name="chevron_right" className="mt-1 shrink-0 text-[22px] text-on-surface-variant transition-transform group-hover:translate-x-0.5" />
+    </div>
+    <div className="flex flex-wrap items-center gap-2 border-t border-outline-variant/40 pt-3">
+      <span className={`inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1 font-body text-[11px] font-semibold ring-1 ${overdue ? "bg-amber-50 text-amber-800 ring-amber-200" : "bg-primary/10 text-primary ring-primary/15"}`}>
+        <Icon name={overdue ? "warning" : "event"} className="text-[14px]" />
+        <span className="truncate">{overdue ? "Overdue" : "Next"}: {lead.nextAction} · {formatDateTime(lead.nextActionAt)}</span>
+      </span>
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-outline-variant/60 bg-surface-container-low px-2.5 py-1 font-body text-[11px] font-semibold text-on-surface-variant"><Icon name="campaign" className="text-[14px] text-primary" />{lead.source}</span>
+    </div>
+  </button>;
 }
 
 export function TradeSalesBoard() {
-  const { user } = useAuth();
+  const api = useSalesApi();
   const [leads, setLeads] = useState<Lead[]>([]), [cursor, setCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true), [saving, setSaving] = useState(false), [error, setError] = useState("");
-  const [message, setMessage] = useState(""), [loadedAt, setLoadedAt] = useState(0);
-  const [editing, setEditing] = useState<Lead | "new" | null>(null), [selected, setSelected] = useState<Lead | null>(null), [draft, setDraft] = useState<LeadInput>(blank);
-  const [callPlans, setCallPlans] = useState<CallPlan[]>([]), [planTime, setPlanTime] = useState(""), [planReason, setPlanReason] = useState(""), [planBusy, setPlanBusy] = useState(false), [planError, setPlanError] = useState("");
-  const [testContactConfirmed, setTestContactConfirmed] = useState(false);
-  const requestKey = useRef("");
-  const planRequestKey = useRef("");
-  const request = useCallback(async (path: string, options?: RequestInit) => {
-    if (!user) throw new Error("Sign in again to access sales.");
-    const response = await fetch(`/api/sales/leads${path}`, { ...options, cache: "no-store", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` } });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || "Sales request failed.");
-    return body;
-  }, [user]);
-  const callPlanRequest = useCallback(async (leadId: string, path = "", options?: RequestInit) => {
-    if (!user) throw new Error("Sign in again to access sales.");
-    const response = await fetch(`/api/sales/call-plans/${leadId}${path}`, { ...options, cache: "no-store", headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` } });
-    const body = await response.json();
-    if (!response.ok) throw new Error(body.error || "Call plan request failed.");
-    return body;
-  }, [user]);
-  const loadPlans = useCallback(async (leadId: string) => {
-    try { setPlanError(""); setCallPlans((await callPlanRequest(leadId)).callPlans); }
-    catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not load call plans."); }
-  }, [callPlanRequest]);
+  const [loading, setLoading] = useState(true), [error, setError] = useState(""), [loadedAt, setLoadedAt] = useState(0);
+  const [message, setMessage] = useState("");
+  const [selected, setSelected] = useState<Lead | null>(null), [drawerToken, setDrawerToken] = useState(0);
+  const [form, setForm] = useState<{ lead: Lead | null; key: number } | null>(null);
+  const [agent, setAgent] = useState<AgentSettings | null>(null), [dueTasks, setDueTasks] = useState<DueTask[]>([]), [agentError, setAgentError] = useState(""), [agentBusy, setAgentBusy] = useState(false), [agentLoadedAt, setAgentLoadedAt] = useState(0);
+  const [tab, setTab] = useState<Tab>("all"), [search, setSearch] = useState("");
+  const [confirm, setConfirm] = useState<Confirm | null>(null), [confirmBusy, setConfirmBusy] = useState(false);
+
   const load = useCallback(async (after?: string) => {
     setLoading(true); setError("");
     try {
-      const body = await request(after ? `?cursor=${encodeURIComponent(after)}` : "");
+      const body = await api.leads(after ? `?cursor=${encodeURIComponent(after)}` : "");
       setLeads(previous => after ? [...previous, ...body.leads] : body.leads);
       if (!after) setSelected(previous => previous ? body.leads.find((lead: Lead) => lead.id === previous.id) ?? previous : null);
       setCursor(body.nextCursor); setLoadedAt(Date.now());
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not load leads."); }
     finally { setLoading(false); }
-  }, [request]);
+  }, [api]);
+  const loadAgent = useCallback(async () => {
+    try {
+      const [settings, tasks] = await Promise.all([api.agent("settings"), api.agent("tasks")]);
+      setAgent(settings); setDueTasks(tasks.tasks); setAgentError(""); setAgentLoadedAt(Date.now());
+    } catch (cause) { setAgentError(cause instanceof Error ? cause.message : "Could not load the Sales Agent status."); }
+  }, [api]);
+
   useEffect(() => {
     let active = true;
-    void request("").then(body => {
-      if (!active) return;
-      setLeads(body.leads); setCursor(body.nextCursor); setLoadedAt(Date.now()); setLoading(false);
-    }).catch(cause => {
-      if (!active) return;
-      setError(cause instanceof Error ? cause.message : "Could not load leads."); setLoading(false);
-    });
+    void api.leads("").then(body => { if (active) { setLeads(body.leads); setCursor(body.nextCursor); setLoadedAt(Date.now()); setLoading(false); } })
+      .catch(cause => { if (active) { setError(cause instanceof Error ? cause.message : "Could not load leads."); setLoading(false); } });
+    void Promise.all([api.agent("settings"), api.agent("tasks")]).then(([settings, tasks]) => { if (active) { setAgent(settings); setDueTasks(tasks.tasks); setAgentLoadedAt(Date.now()); } })
+      .catch(cause => { if (active) setAgentError(cause instanceof Error ? cause.message : "Could not load the Sales Agent status."); });
     return () => { active = false; };
-  }, [request]);
-  function open(lead?: Lead) {
-    setError(""); setMessage(""); requestKey.current = crypto.randomUUID(); planRequestKey.current = crypto.randomUUID();
-    setEditing(lead ?? "new");
-    setDraft(lead ? { businessName: lead.businessName, contactName: lead.contactName, email: lead.email, phone: lead.phone, tradeType: lead.tradeType, location: lead.location, timezone: lead.timezone, source: lead.source, notes: lead.notes, nextAction: lead.nextAction, nextActionAt: localDate(lead.nextActionAt) } : blank());
+  }, [api]);
+  useEffect(() => { if (!message) return; const timer = setTimeout(() => setMessage(""), 6000); return () => clearTimeout(timer); }, [message]);
+
+  /** Open a lead's panel. A new token reloads its plans, history and linked business from scratch. */
+  const inspect = useCallback((lead: Lead) => { setSelected(lead); setDrawerToken(token => token + 1); }, []);
+  const closeDrawer = useCallback(() => setSelected(null), []);
+  const openForm = (lead: Lead | null) => setForm(previous => ({ lead, key: (previous?.key ?? 0) + 1 }));
+  const leadChanged = useCallback(async (lead?: Lead) => { if (lead) setSelected(lead); await load(); }, [load]);
+
+  async function runConfirm() {
+    if (!confirm || confirmBusy) return;
+    setConfirmBusy(true);
+    try { await confirm.run(); } finally { setConfirmBusy(false); setConfirm(null); }
   }
-  function inspect(lead: Lead) { setSelected(lead); setEditing(null); setError(""); setCallPlans([]); setPlanTime(""); setPlanReason(""); setTestContactConfirmed(false); planRequestKey.current = crypto.randomUUID(); void loadPlans(lead.id); }
-  async function saveCallPlan(event: React.FormEvent) {
-    event.preventDefault(); if (!selected || planBusy) return;
-    setPlanBusy(true); setPlanError("");
+  function deleteLead(lead: Lead) {
+    setConfirm({ title: `Delete ${lead.businessName}?`, description: "The lead leaves the Sales list. Its call history and audit records are kept.", confirmLabel: "Delete lead", run: async () => {
+      try { await api.leads(`/${lead.id}`, { method: "DELETE", body: JSON.stringify({ expectedVersion: lead.version }) }); setSelected(null); setMessage(`${lead.businessName} deleted.`); await load(); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete the lead."); }
+    } });
+  }
+  async function setPaused(paused: boolean) {
+    setAgentBusy(true); setAgentError("");
+    try { setAgent(await api.agent("settings/pause", { method: "POST", body: JSON.stringify({ paused }) })); setMessage(paused ? "Sales Agent paused." : "Sales Agent resumed."); }
+    catch (cause) { setAgentError(cause instanceof Error ? cause.message : "Could not change the Sales Agent."); }
+    finally { setAgentBusy(false); }
+  }
+  function togglePaused() {
+    if (!agent || agentBusy) return;
+    if (agent.paused) { void setPaused(false); return; }
+    setConfirm({ title: "Pause the Sales Agent?", description: "Test calls and AI updates stop until you resume. Opt-outs are still honoured.", confirmLabel: "Pause", run: () => setPaused(true) });
+  }
+  async function completeTask(task: DueTask) {
+    if (agentBusy) return;
+    setAgentBusy(true); setAgentError("");
     try {
-      await callPlanRequest(selected.id, "", { method: "POST", body: JSON.stringify({ requestKey: planRequestKey.current, expectedLeadVersion: selected.version, localDateTime: planTime, timezone: selected.timezone, reason: planReason }) });
-      setMessage("Call plan saved for review. No call will be placed."); setPlanTime(""); setPlanReason(""); planRequestKey.current = crypto.randomUUID();
-      await Promise.all([load(), loadPlans(selected.id)]);
-    } catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not save the call plan."); }
-    finally { setPlanBusy(false); }
+      await api.agent(`tasks/${task.id}/done`, { method: "POST" }); setMessage(`Follow-up for ${task.businessName} marked done.`);
+      window.dispatchEvent(new Event(SALES_FOLLOW_UPS_CHANGED));
+      await loadAgent();
+      if (selected?.id === task.leadId) setDrawerToken(token => token + 1);
+    } catch (cause) { setAgentError(cause instanceof Error ? cause.message : "Could not update the follow-up."); }
+    finally { setAgentBusy(false); }
   }
-  async function cancelPlan(planId: string) {
-    if (!selected || planBusy) return;
-    setPlanBusy(true); setPlanError("");
-    try { await callPlanRequest(selected.id, `/${planId}/cancel`, { method: "POST" }); setMessage("Call plan cancelled."); await Promise.all([load(), loadPlans(selected.id)]); }
-    catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not cancel the call plan."); }
-    finally { setPlanBusy(false); }
-  }
-  async function deletePlan(plan: CallPlan) {
-    if (!selected || planBusy || !window.confirm("Delete this call plan from the Sales tab?")) return;
-    setPlanBusy(true); setPlanError("");
-    try { await callPlanRequest(selected.id, `/${plan.id}`, { method: "DELETE" }); setMessage("Call plan deleted."); await Promise.all([load(), loadPlans(selected.id)]); }
-    catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not delete the call plan."); }
-    finally { setPlanBusy(false); }
-  }
-  async function deleteLead(lead: Lead) {
-    if (saving || !window.confirm(`Delete ${lead.businessName} from Sales? Call history and audit records will be retained.`)) return;
-    setSaving(true); setError("");
-    try { await request(`/${lead.id}`, { method: "DELETE", body: JSON.stringify({ expectedVersion: lead.version }) }); setSelected(null); setEditing(null); setCallPlans([]); setMessage(`${lead.businessName} deleted.`); await load(); }
-    catch (cause) { setError(cause instanceof Error ? cause.message : "Could not delete the lead."); }
-    finally { setSaving(false); }
-  }
-  async function approvePlan(planId: string) {
-    if (!selected || !testContactConfirmed || planBusy) return;
-    setPlanBusy(true); setPlanError("");
-    try { await callPlanRequest(selected.id, `/${planId}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: selected.version, testContactConfirmed: true }) }); setMessage("Test call approved. The worker will recheck eligibility when due."); setTestContactConfirmed(false); await Promise.all([load(), loadPlans(selected.id)]); }
-    catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not approve the test call."); }
-    finally { setPlanBusy(false); }
-  }
-  async function save(event: React.FormEvent) {
-    event.preventDefault(); if (!editing) return;
-    if (!draft.phone && !draft.email) { setError("Provide a phone number or email."); return; }
-    setSaving(true); setError("");
-    try {
-      const lead = { ...draft, nextActionAt: new Date(draft.nextActionAt).toISOString() };
-      const body = await request(editing === "new" ? "" : `/${editing.id}`, {
-        method: editing === "new" ? "POST" : "PATCH",
-        body: JSON.stringify(editing === "new" ? { requestKey: requestKey.current, lead } : { expectedVersion: editing.version, lead }),
-      });
-      setEditing(null); setSelected(body.lead); setMessage(`${body.lead.businessName} saved.`); await Promise.all([load(), loadPlans(body.lead.id)]);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save lead. Your draft is still here."); }
-    finally { setSaving(false); }
-  }
-  return <div className="space-y-6">
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-sm text-on-surface-variant">{loading ? "Loading leads…" : `${leads.length} ${leads.length === 1 ? "prospect" : "prospects"} loaded`}</p>
-      <div className="flex gap-2"><button className={buttonClass} disabled={loading || saving} onClick={() => void load()}><span className="material-symbols-outlined mr-1 text-[18px]" aria-hidden="true">refresh</span>Refresh leads</button><button className={primaryButtonClass} disabled={saving} onClick={() => open()}><span className="material-symbols-outlined mr-1 text-[18px]" aria-hidden="true">add</span>Add lead</button></div>
-    </div>
-    <div className="flex items-start gap-3 rounded-xl border border-tertiary/30 bg-tertiary-fixed px-4 py-3 text-sm text-on-tertiary-fixed-variant"><span className="material-symbols-outlined text-[20px]" aria-hidden="true">info</span>Trade Sales outbound calling is a controlled test feature. A call plan does not authorise outreach; a super admin must approve an allowlisted test contact, and the backend must be configured before any call can be placed. Campaigns and signup automation are not available.</div>
-    {error && <div role="alert" className="rounded-xl border border-error/30 bg-error-container px-4 py-3 text-sm text-on-error-container">{error} <button className="ml-2 underline" disabled={loading} onClick={() => void load()}>Retry loading</button></div>}
-    <p role="status" aria-live="polite" className="text-sm text-primary">{message}</p>
-    {selected && !editing && <section aria-labelledby="selected-lead-heading" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
-      <div className="flex flex-wrap items-start justify-between gap-3"><div><h2 id="selected-lead-heading" className="font-display text-xl font-semibold text-on-surface">{selected.businessName}</h2><p className="text-sm text-on-surface-variant">Trade lead · {selected.stage} · Version {selected.version}</p></div><div className="flex gap-2"><button className={buttonClass} onClick={() => open(selected)}>Edit lead</button><button className={buttonClass} disabled={saving || !!selected.pendingCallPlanId} onClick={() => void deleteLead(selected)}>Delete lead</button><button className={buttonClass} onClick={() => setSelected(null)}>Close</button></div></div>
-      <dl className="mt-5 grid gap-4 text-sm sm:grid-cols-2"><div><dt className="font-medium">Contact</dt><dd className="mt-1 break-all">{selected.contactName || "Name not recorded"}<br />{selected.email || "No email"}<br />{selected.phone || "No phone"}</dd></div><div><dt className="font-medium">Business</dt><dd className="mt-1">{selected.tradeType} · {selected.location}<br />{selected.timezone}<br />Source: {selected.source}</dd></div><div><dt className="font-medium">Staff next action</dt><dd className="mt-1">{selected.nextAction}<br />{new Date(selected.nextActionAt).toLocaleString()} (your local time){selected.nextActionTaskId ? <><br />Confirmed follow-up</> : null}</dd></div><div><dt className="font-medium">Updated</dt><dd className="mt-1">{new Date(selected.updatedAt).toLocaleString()}</dd></div></dl>
-      <div className="mt-5 border-t border-outline-variant pt-4 text-sm"><h3 className="font-medium">Internal notes</h3><p className="mt-2 whitespace-pre-wrap text-on-surface-variant">{selected.notes || "No notes yet."}</p></div>
-      <div className="mt-5 border-t border-outline-variant pt-4 text-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-display text-lg font-semibold text-on-surface">Outbound call plans</h3><button type="button" className={buttonClass} disabled={planBusy} onClick={() => void Promise.all([load(), loadPlans(selected.id)])}>Refresh call plans</button></div>
-        <p className="mt-1 text-on-surface-variant">A plan is a review request. Only an approved test plan can be dialled when its time is due and backend calling is enabled. The staff next action above is separate.</p>
-        {planError && <p role="alert" className="mt-3 text-error">{planError} <button type="button" className="underline" onClick={() => void loadPlans(selected.id)}>Retry</button></p>}
-        {callPlans.length === 0 && !planError && <p className="mt-3 text-on-surface-variant">No call plans yet.</p>}
-        <ul className="mt-3 space-y-2">{callPlans.map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant p-3"><div className="flex flex-wrap items-center justify-between gap-3"><span><strong>{plan.state.replaceAll("_", " ")}</strong> · {businessDate(plan.dueAt, plan.timezone)} ({plan.timezone})<br />{plan.reason}<br /><span className="text-xs text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Eligibility unverified" : "Approved test contact"} · {plan.dialled ? "Dial requested" : "No call placed"}</span></span><div className="flex gap-2">{plan.state === "PENDING_REVIEW" && <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan.id)}>Approve test call</button>}{["PENDING_REVIEW", "APPROVED"].includes(plan.state) && <button type="button" className={buttonClass} disabled={planBusy} onClick={() => void cancelPlan(plan.id)}>Cancel plan</button>}{!plan.dialled && !["DIAL_REQUESTED", "UNKNOWN"].includes(plan.state) && <button type="button" className={buttonClass} disabled={planBusy} onClick={() => void deletePlan(plan)}>Delete plan</button>}</div></div>{plan.state === "PENDING_REVIEW" && <label className="mt-3 flex items-start gap-2 text-xs text-on-surface-variant"><input type="checkbox" checked={testContactConfirmed} onChange={event => setTestContactConfirmed(event.target.checked)} />I confirm this is my authorised test contact and the planned time is suitable.</label>}</li>)}</ul>
-        {!selected.pendingCallPlanId && <form className="mt-4 grid gap-3 sm:grid-cols-2" onSubmit={saveCallPlan}><label className="space-y-1"><span>Proposed call time in {selected.timezone} *</span><input className={inputClass} type="datetime-local" required value={planTime} onChange={event => setPlanTime(event.target.value)} disabled={planBusy} /></label><label className="space-y-1"><span>Reason for review *</span><input className={inputClass} required maxLength={500} value={planReason} onChange={event => setPlanReason(event.target.value)} disabled={planBusy} /></label><div className="sm:col-span-2"><button className={primaryButtonClass} type="submit" disabled={planBusy || !selected.phone}>{planBusy ? "Saving…" : "Save call plan for review"}</button>{!selected.phone && <p className="mt-1 text-xs text-on-surface-variant">Add an international phone number to the lead first.</p>}</div></form>}
+
+  const counts = useMemo(() => {
+    const result: Record<string, number> = { all: leads.length };
+    for (const stage of ALL_STAGES) result[stage] = 0;
+    for (const lead of leads) result[lead.stage] = (result[lead.stage] ?? 0) + 1;
+    return result;
+  }, [leads]);
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return leads.filter(lead => (tab === "all" || lead.stage === tab)
+      && (!query || [lead.businessName, lead.contactName, lead.phone, lead.email, lead.tradeType, lead.location, lead.source].some(value => value?.toLowerCase().includes(query))));
+  }, [leads, tab, search]);
+  const followUpState = (task: DueTask) => task.status === "due" || task.status === "failed" ? "Due now" : new Date(task.dueAt).getTime() <= agentLoadedAt ? "Due" : "Upcoming";
+  const dueCount = dueTasks.filter(task => followUpState(task) !== "Upcoming").length;
+  const inPipeline = counts.screen + counts.qualify + counts.demo + counts.trial;
+  const won = counts.paid + counts.active;
+  const overdueCount = leads.filter(lead => new Date(lead.nextActionAt).getTime() < loadedAt).length;
+  const agentStatus = !agent ? (agentError ? "Unavailable" : "Checking…") : agent.paused ? "Paused" : "Running";
+
+  return <div>
+    {message ? <div role="status" aria-live="polite" className="mb-4 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 font-body text-[13px] text-emerald-800">
+      <Icon name="check_circle" className="text-[18px]" /><span className="flex-1">{message}</span>
+      <button type="button" className="rounded p-0.5 hover:bg-emerald-100" aria-label="Dismiss" onClick={() => setMessage("")}><Icon name="close" className="text-[16px]" /></button>
+    </div> : null}
+
+    <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <p className="font-body text-[12px] text-on-surface-variant sm:flex-1">
+        {loading && !loadedAt ? "Loading leads…" : `${leads.length} ${leads.length === 1 ? "lead" : "leads"}${cursor ? " loaded" : ""} · ${overdueCount} overdue · tap a lead to open its details`}
+      </p>
+      <div className="flex w-full shrink-0 gap-2 sm:w-auto">
+        <button type="button" className={`${secondaryButtonClass} flex-1 sm:flex-none`} disabled={loading} onClick={() => { void load(); void loadAgent(); }}><Icon name="refresh" className={`text-[16px] ${loading ? "animate-spin" : ""}`} />Refresh</button>
+        <button type="button" className={`${primaryButtonClass} flex-1 sm:flex-none`} onClick={() => openForm(null)}><Icon name="add" className="text-[16px]" />Add lead</button>
       </div>
-      <p className="mt-4 text-xs text-on-surface-variant">Call and qualification history will appear here when the Sales MCP outcome API is available.</p>
-    </section>}
-    {editing && <section aria-labelledby="lead-form-heading" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-5 shadow-sm">
-      <h2 id="lead-form-heading" className="mb-4 font-display text-lg font-semibold text-on-surface">{editing === "new" ? "New prospect" : `Edit ${editing.businessName}`}</h2>
-      <form onSubmit={save} className="space-y-4">
-        <div className="grid gap-4 sm:grid-cols-2">{fields.map(field => <label key={field.key} className="space-y-1 text-sm"><span>{field.label}{field.required ? " *" : ""}</span><input className={inputClass} type={field.type ?? "text"} required={field.required} placeholder={field.placeholder} maxLength={field.key === "nextAction" ? 500 : 254} value={draft[field.key]} disabled={saving} onChange={event => setDraft({ ...draft, [field.key]: event.target.value })} /></label>)}</div>
-        <label className="block space-y-1 text-sm"><span>Internal notes</span><textarea className={inputClass} rows={3} maxLength={4000} value={draft.notes} disabled={saving} onChange={event => setDraft({ ...draft, notes: event.target.value })} /></label>
-        <p className="text-xs text-on-surface-variant">Phone or email is required. Due times use your device timezone. Business timezone is stored separately.</p>
-        <div className="flex gap-2"><button className={primaryButtonClass} disabled={saving} type="submit">{saving ? "Saving…" : "Save lead"}</button><button className={buttonClass} disabled={saving} type="button" onClick={() => setEditing(null)}>Cancel</button></div>
-      </form>
-    </section>}
-    <section aria-label="Sales leads" aria-busy={loading} className="rounded-xl border border-outline-variant bg-surface-container-lowest shadow-sm">
-      <div className="border-b border-outline-variant p-4 text-sm text-on-surface-variant">{leads.length} loaded leads · {loadedAt ? `Last refreshed ${new Date(loadedAt).toLocaleString()}. Refresh for latest changes.` : "Waiting for sales data."}</div>
-      {loading && <div role="status" className="animate-pulse p-8 text-center text-on-surface-variant">Loading sales leads…</div>}
-      {!loading && !error && leads.length === 0 && <div className="p-10 text-center"><span className="material-symbols-outlined text-[32px] text-on-surface-variant" aria-hidden="true">person_search</span><h2 className="mt-2 font-semibold text-on-surface">No Trade prospects yet</h2><p className="mt-2 text-sm text-on-surface-variant">Add your first lead and agree a next action.</p><button className={`${buttonClass} mt-4`} onClick={() => open()}>Add first lead</button></div>}
-      <div className="divide-y divide-outline-variant/60">{leads.map(lead => <article key={lead.id} className="flex flex-wrap items-start justify-between gap-4 p-5">
-        <div className="min-w-0"><h2 className="break-words font-semibold text-on-surface">{lead.businessName} <span className="ml-2 rounded bg-surface-container-high px-2 py-1 text-xs font-normal">New</span></h2><p className="mt-1 text-sm text-on-surface-variant">{lead.tradeType} · {lead.location} · {lead.timezone}</p><p className="mt-2 break-all text-sm">{[lead.contactName, lead.email, lead.phone].filter(Boolean).join(" · ")}</p><p className="mt-1 text-xs text-on-surface-variant">Source: {lead.source}</p>
-        <p className="mt-3 text-sm"><strong>Next:</strong> {lead.nextAction}</p><p className={`mt-1 text-xs ${new Date(lead.nextActionAt).getTime() < loadedAt ? "text-tertiary" : "text-on-surface-variant"}`}>{new Date(lead.nextActionAt).getTime() < loadedAt ? "Overdue · " : "Due · "}{new Date(lead.nextActionAt).toLocaleString()} (your local time)</p></div>
-        <button className={buttonClass} disabled={saving} onClick={() => inspect(lead)} aria-label={`View ${lead.businessName}`}>View lead</button>
-      </article>)}</div>
-      {cursor && <div className="p-4"><button className={buttonClass} disabled={loading} onClick={() => void load(cursor)}>Load more leads</button></div>}
+    </div>
+
+    <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <StatCard icon="smart_toy" label="Sales Agent" value={agentStatus} tone={agent?.paused ? "amber" : "default"}
+        detail={agent ? `Test calls ${agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · ${agent.testNumbersConfigured} test ${agent.testNumbersConfigured === 1 ? "number" : "numbers"} · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
+        {agent ? <button type="button" className={`${agent.paused ? primaryButtonClass : secondaryButtonClass} mt-1 !py-1.5`} disabled={agentBusy} onClick={togglePaused}><Icon name={agent.paused ? "play_arrow" : "pause"} className="text-[16px]" />{agent.paused ? "Resume" : "Pause"}</button> : null}
+      </StatCard>
+      <StatCard icon="notifications_active" label="Follow-ups due" value={String(dueCount)} tone={dueCount > 0 ? "amber" : "default"} detail={dueTasks.length > dueCount ? `${dueTasks.length - dueCount} upcoming` : "Booked by the Sales Agent on calls"} />
+      <StatCard icon="filter_alt" label="In the pipeline" value={String(inPipeline)} detail={`${counts.trial} on trial · ${counts.demo} at demo`} />
+      <StatCard icon="workspace_premium" label="Won" value={String(won)} tone={won > 0 ? "green" : "default"} detail={`${counts.paid} paid · ${counts.active} active`} />
+    </div>
+
+    <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
+      <Icon name="info" className="mt-px text-[16px] text-primary" />Test calls are a controlled feature: a super admin approves each call for an authorised test number, and nothing is dialled otherwise. Campaigns are not available.
+    </p>
+
+    {agentError && agent ? <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-body text-[13px] text-rose-700">{agentError}</div> : null}
+    {error ? <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-body text-[13px] text-rose-700">{error}<button type="button" className="font-semibold underline" disabled={loading} onClick={() => void load()}>Try again</button></div> : null}
+
+    {dueTasks.length > 0 ? <section aria-labelledby="sales-follow-ups" className="mb-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:p-5">
+      <h2 id="sales-follow-ups" className="flex items-center gap-2 font-display text-[15px] font-semibold text-on-surface"><Icon name="notifications_active" className="text-[18px] text-amber-700" />Follow-ups</h2>
+      <ul className="mt-3 space-y-2">{dueTasks.map(task => {
+        const lead = leads.find(item => item.id === task.leadId), state = followUpState(task);
+        return <li key={task.id} className="flex flex-col gap-3 rounded-lg border border-outline-variant/60 bg-surface-container-lowest p-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="min-w-0">
+            <p className="font-body text-[14px] font-semibold text-on-surface">{task.businessName} <span className={`ml-1 rounded-full px-2 py-0.5 font-body text-[10px] font-bold uppercase tracking-wider ${state === "Upcoming" ? "bg-surface-container-low text-on-surface-variant" : "bg-amber-100 text-amber-800"}`}>{state}</span></p>
+            <p className="font-body text-[12px] text-on-surface-variant">{formatDateTime(task.dueAt)} (your time) · {task.notes || "Follow-up call"} · {task.createdBy === "ai" ? "booked on a call" : "added by staff"}</p>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            {lead ? <button type="button" className={secondaryButtonClass} onClick={() => inspect(lead)}>Open lead</button> : null}
+            <button type="button" className={primaryButtonClass} disabled={agentBusy} onClick={() => void completeTask(task)}><Icon name="check" className="text-[16px]" />Done</button>
+          </div>
+        </li>;
+      })}</ul>
+    </section> : null}
+
+    <div className="mb-4 flex flex-col gap-3 lg:flex-row lg:items-center">
+      <div role="tablist" aria-label="Filter leads by stage" className="flex min-w-0 flex-1 gap-1 overflow-x-auto rounded-xl border border-outline-variant/60 bg-surface-container-low p-1">
+        {(["all", ...ALL_STAGES] as Tab[]).map(id => {
+          const active = tab === id;
+          return <button key={id} type="button" role="tab" aria-selected={active} onClick={() => setTab(id)}
+            className={`inline-flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 font-body text-[12px] font-bold transition-colors ${active ? "bg-primary text-on-primary shadow-sm" : "text-on-surface-variant hover:bg-surface-container-lowest hover:text-on-surface"}`}>
+            {id === "all" ? "All" : STAGE_LABELS[id]}
+            <span className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${active ? "bg-on-primary/15 text-on-primary" : "bg-surface-container-lowest text-on-surface-variant"}`}>{counts[id] ?? 0}</span>
+          </button>;
+        })}
+      </div>
+      <label className="relative block lg:w-72">
+        <span className="sr-only">Search leads</span>
+        <Icon name="search" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[18px] text-on-surface-variant" />
+        <input type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search leads"
+          className="w-full rounded-xl border border-outline-variant/60 bg-surface-container-lowest py-2.5 pl-10 pr-3 font-body text-[14px] text-on-surface placeholder:text-on-surface-variant/55 focus:border-primary/40 focus:outline-none focus:ring-2 focus:ring-primary/10" />
+      </label>
+    </div>
+
+    <section aria-label="Sales leads" aria-busy={loading}>
+      {loading && leads.length === 0 ? <ul className="space-y-3" aria-hidden="true">{[0, 1, 2].map(index => <li key={index} className="h-[132px] animate-pulse rounded-xl border border-outline-variant/40 bg-surface-container-low" />)}</ul> : null}
+      {!loading && !error && leads.length === 0 ? <div className="rounded-xl border border-dashed border-outline-variant/60 bg-surface-container-lowest px-5 py-10 text-center">
+        <span className="mx-auto flex h-12 w-12 items-center justify-center rounded-xl bg-primary-fixed text-primary"><Icon name="person_search" className="text-[26px]" /></span>
+        <p className="mt-3 font-display text-[17px] font-semibold text-on-surface">No Trade prospects yet</p>
+        <p className="mt-1 font-body text-[13px] text-on-surface-variant">Add your first lead and agree the next thing to do.</p>
+        <button type="button" className={`${primaryButtonClass} mt-4`} onClick={() => openForm(null)}><Icon name="add" className="text-[16px]" />Add lead</button>
+      </div> : null}
+      {leads.length > 0 && visible.length === 0 ? <div className="rounded-xl border border-dashed border-outline-variant/60 bg-surface-container-lowest px-5 py-8 text-center">
+        <p className="font-display text-[16px] font-semibold text-on-surface">No leads match</p>
+        <p className="mt-1 font-body text-[13px] text-on-surface-variant">{search ? "Try another search, or " : ""}choose another stage.</p>
+      </div> : null}
+      {visible.length > 0 ? <ul className="space-y-3">{visible.map(lead => <li key={lead.id}><LeadCard lead={lead} now={loadedAt} open={selected?.id === lead.id} onOpen={() => inspect(lead)} /></li>)}</ul> : null}
+      {cursor ? <div className="mt-4 flex justify-center"><button type="button" className={secondaryButtonClass} disabled={loading} onClick={() => void load(cursor)}>{loading ? "Loading…" : "Load more leads"}</button></div> : null}
+      {loadedAt ? <p className="mt-3 text-center font-body text-[11px] text-on-surface-variant">Last refreshed {new Date(loadedAt).toLocaleTimeString()}</p> : null}
     </section>
+
+    <div className="mt-6"><TradeSalesSyncPanel leads={leads} onChanged={text => { setMessage(text); void load(); }} /></div>
+
+    <AnimatePresence>
+      {selected ? <LeadDetailDrawer key={`${selected.id}:${drawerToken}`} lead={selected} api={api} now={loadedAt} onClose={closeDrawer}
+        onEdit={lead => openForm(lead)} onDelete={deleteLead} onLeadChanged={leadChanged} onMessage={setMessage} /> : null}
+    </AnimatePresence>
+
+    {form ? <LeadFormModal key={form.key} lead={form.lead} api={api} onClose={() => setForm(null)}
+      onSaved={lead => { setForm(null); inspect(lead); setMessage(`${lead.businessName} saved.`); void load(); }} /> : null}
+
+    <DeleteConfirmModal stacked open={!!confirm} title={confirm?.title ?? ""} description={confirm?.description ?? ""} confirmLabel={confirm?.confirmLabel} cancelLabel="Keep it"
+      isLoading={confirmBusy} onCancel={() => { if (!confirmBusy) setConfirm(null); }} onConfirm={() => void runConfirm()} />
   </div>;
 }
