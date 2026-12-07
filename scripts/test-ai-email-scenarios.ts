@@ -23,7 +23,7 @@ const ACTIONS_AT = Date.UTC(2027, 0, 14, 1, 0);
 const digits = (value: string) => value.replace(/\D/g, "");
 const ENV = {
   AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_TRIAGE_DRY_RUN: "false", AI_EMAIL_AUTO_ENABLED: "true",
-  AI_EMAIL_AUTO_REPLY_ENABLED: "true", AI_EMAIL_OFFER_TIMES_IN_REPLY: "true", AI_EMAIL_COMPLAINTS_ENABLED: "true", AI_EMAIL_GROUNDED_DRAFTS_ENABLED: "true", OPENAI_API_KEY: "key",
+  AI_EMAIL_AUTO_REPLY_ENABLED: "true", AI_EMAIL_OFFER_TIMES_IN_REPLY: "true", AI_EMAIL_COMPLAINTS_ENABLED: "true", AI_EMAIL_GROUNDED_DRAFTS_ENABLED: "true", AI_EMAIL_GROUNDED_AUTO_SEND_ENABLED: "true", OPENAI_API_KEY: "key",
 };
 const PASS = "mx.google.com; dkim=pass header.i=@example.com; dmarc=pass header.from=example.com";
 
@@ -35,7 +35,8 @@ function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["ground
   const { db, table } = fakeFirestore();
   const sent: Sent[] = [];
   const requests: RequestMade[] = [];
-  const customers: { businessId: string; email: string; fullName: string; phone: string }[] = [];
+  const preferred: { requestId: string; date: string; timeRange: string }[] = [];
+  const customers: { businessId: string; email: string; fullName: string; phone: string; sendInvite?: boolean }[] = [];
   const bodies = new Map<string, string>();
   const reads = new Map<string, EmailTriageResult>();
   const businesses = new Set<string>();
@@ -93,7 +94,7 @@ function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["ground
         return { ok: true, messageIdHeader: `<sophie-${sent.length}@${businessId}.example>` };
       },
     }),
-    ensureCustomer: async (input) => { customers.push({ businessId: input.businessId, email: input.email, fullName: input.fullName, phone: input.phone }); return { uid: `cust-${customers.length}`, created: true }; },
+    ensureCustomer: async (input) => { customers.push({ businessId: input.businessId, email: input.email, fullName: input.fullName, phone: input.phone, sendInvite: input.sendInvite }); return { uid: `cust-${customers.length}`, created: true, welcomeEmailSent: input.sendInvite === true }; },
     findCustomer: async () => null,
     createRequest: async (input) => {
       const request = input.request as unknown as { customRequest: { title: string }; customer: { fullName: string; phone: string }; address: { street: string; suburb: string } };
@@ -104,6 +105,8 @@ function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["ground
       return { ok: true, requestCode: `INS-REQ ${requests.length}`, existing: false };
     },
     cancelRequest: async () => ({ ok: true }),
+    preferRequestSlot: async (input) => { preferred.push({ requestId: input.requestId, date: input.date, timeRange: input.timeRange }); return { ok: true, code: "INS-REQ 1", previous: [] }; },
+    restoreRequestSlots: async () => ({ ok: true }),
   };
 
   function business(businessId: string, conversationBooking = true, complaintAcknowledge = false, routineMail = false) {
@@ -134,7 +137,7 @@ function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["ground
     return { code, actions, triage: table("ai_email_triage").get(triageRowId) as Row, decision: table("ai_email_decisions").get(triageRowId) as Row | undefined, id };
   }
 
-  return { db, table, sent, requests, customers, business, receive };
+  return { db, table, sent, requests, customers, preferred, business, receive };
 }
 
 const everything = (value: unknown) => JSON.stringify(value);
@@ -453,4 +456,266 @@ test("times, then \"book an inspection\", then Ryde and a phone: she asks only f
   assert.equal(work.code, "conversation:request:inspection_request");
   assert.equal(work.actions, "actions:done", String(work.triage.ruleReason));
   assert.equal(w.requests.length, 1);
+});
+
+// ---- A brand-new customer emails about a job the business may not list (the solar thread) ---------------
+
+const SOLAR = { businessId: "business-a", from: "srijith@example.com", name: "Srijith", thread: "t-solar" };
+
+test("new customer: solar enquiry, dates, then suburb and phone: registered with an invite, and an inspection request is added", async () => {
+  const w = world();
+  w.business("business-a");
+  const first = await w.receive({
+    ...SOLAR, subject: "Solar system", text: "i want to install a solar system can you guys do that",
+    read: { kind: "inspection_request", extracted: { customerName: "Srijith", service: "solar system installation" } },
+  });
+  assert.equal(first.code, "conversation:ask:phone,site", "she asks only for what is missing");
+  assert.equal(w.requests.length, 0);
+
+  const dates = await w.receive({
+    ...SOLAR, subject: "Re: Solar system", text: "i want to book appointment next week is there any dates you can come",
+    read: { kind: "customer_enquiry", asksAvailability: true, questions: ["any dates next week?"], extracted: {} },
+  });
+  assert.equal(dates.code, "conversation:availability");
+  assert.equal(dates.actions, "actions:done", String(dates.triage.ruleReason));
+  assert.match(w.sent[w.sent.length - 1].bodyText, /These times are free/);
+
+  const details = await w.receive({
+    ...SOLAR, subject: "Re: Solar system", text: "I'm at 12 Temple Road, Kundasale. My phone is 0771234567.",
+    read: { kind: "customer_question", extracted: { address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(details.code, "conversation:request:inspection_request");
+  assert.equal(details.actions, "actions:done", String(details.triage.ruleReason));
+  assert.deepEqual(w.requests.map((request) => ({ ...request, phone: digits(request.phone) })), [
+    { businessId: "business-a", customerName: "Srijith", phone: "0771234567", address: "12 Temple Road", suburb: "Kundasale", title: "solar system installation" },
+  ]);
+  assert.equal(w.customers.length, 1, "the customer is saved once");
+  assert.equal(w.customers[0].email, "srijith@example.com");
+  assert.equal(w.customers[0].sendInvite, true, "welcome and activation email go to a sender whose email passed authentication");
+});
+
+test("new customer asks the inspection price and for a quote: nothing is invented, no quote is made, the owner decides", async () => {
+  const w = world();
+  w.business("business-a");
+  await w.receive({
+    ...SOLAR, subject: "Solar system", text: "I'm at 12 Temple Road, Kundasale. Phone 0771234567. I need a solar system installed.",
+    read: { kind: "inspection_request", extracted: { customerName: "Srijith", service: "solar system installation", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(w.requests.length, 1);
+  const sentBefore = w.sent.length;
+  const price = await w.receive({
+    ...SOLAR, subject: "Re: Solar system", text: "How much does the site inspection cost, and can you send me a quote for the solar system?",
+    read: { kind: "customer_question", questions: ["How much does the site inspection cost?", "Can you send me a quote?"], extracted: {} },
+  });
+  assert.equal(price.triage.status, "new", "left for the owner to price");
+  assert.equal(w.sent.length, sentBefore, "no price or quote is emailed by Sophie");
+  assert.equal(w.requests.length, 1, "asking for a price adds no second request");
+  assert.doesNotMatch(w.sent.map((mail) => mail.bodyText).join(" "), /\$\s?\d/, "no dollar amount appears in anything she sent");
+});
+
+// ---- One name per customer: the first registered name stays, and is never asked for again ------------------
+
+import { pickCustomerName } from "../lib/ai/email/details";
+
+test("pickCustomerName: the name they gave, else the name their mail account shows; an address or phrase is never a name", () => {
+  assert.equal(pickCustomerName("Kasun", "Srijith Workemail"), "Kasun");
+  assert.equal(pickCustomerName("", "Srijith Workemail"), "Srijith Workemail");
+  assert.equal(pickCustomerName("12 Temple Road", "Srijith"), "Srijith", "a street is not a name");
+  assert.equal(pickCustomerName("", "jobs@example.com"), "", "an address is not a name");
+  assert.equal(pickCustomerName("", ""), "");
+});
+
+test("no name in the first email: they are registered under their mail account's name, and a later name never renames them", async () => {
+  const w = world();
+  w.business("business-a");
+  const solar = { ...SOLAR, name: "Srijith Workemail" };
+  const first = await w.receive({
+    ...solar, subject: "Solar system", text: "i want to install a solar system can you guys do that",
+    read: { kind: "inspection_request", extracted: { service: "solar system installation" } },
+  });
+  assert.equal(first.code, "conversation:ask:phone,site", "the name is not asked for: the account's name is used");
+  assert.match(w.sent[0].bodyText, /^Hi Srijith/);
+  const second = await w.receive({
+    ...solar, subject: "Re: Solar system", text: "12 Temple Road, Kundasale, 0771234567",
+    read: { kind: "customer_question", extracted: { customerName: "Kasun", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(second.code, "conversation:request:inspection_request");
+  assert.equal(second.actions, "actions:done", String(second.triage.ruleReason));
+  assert.equal(w.requests[0].customerName, "Srijith Workemail");
+  assert.equal(w.customers.length, 1);
+  assert.equal(w.customers[0].fullName, "Srijith Workemail");
+  assert.doesNotMatch(everything(w.sent.map((mail) => mail.bodyText)), /kasun/i, "no reply uses the later name");
+});
+
+test("a name given in the first email is the registered name: kept for the request, the record and every greeting, never asked again", async () => {
+  const w = world();
+  w.business("business-a");
+  const solar = { ...SOLAR, name: "Srijith Workemail" };
+  const first = await w.receive({
+    ...solar, subject: "Solar system", text: "Hi, I'm Kasun. I want a solar system installed.",
+    read: { kind: "inspection_request", extracted: { customerName: "Kasun", service: "solar system installation" } },
+  });
+  assert.equal(first.code, "conversation:ask:phone,site", "she asks for the phone and the address, not the name");
+  assert.match(w.sent[0].bodyText, /^Hi Kasun/);
+  const second = await w.receive({
+    ...solar, subject: "Re: Solar system", text: "Kundasale, 12 Temple Road. Phone 0771234567. Regards, Sam",
+    read: { kind: "customer_question", extracted: { customerName: "Sam", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(second.actions, "actions:done", String(second.triage.ruleReason));
+  assert.equal(w.requests[0].customerName, "Kasun");
+  assert.equal(w.customers[0].fullName, "Kasun");
+  assert.equal(w.customers[0].sendInvite, true);
+  assert.match(w.sent[1].bodyText, /^Hi Kasun/);
+});
+
+test("a saved customer's own record name is used and never asked for, whatever the email says", async () => {
+  const w = world(["srijith@example.com"]);
+  w.business("business-a");
+  const first = await w.receive({
+    ...SOLAR, name: "Srijith Workemail", subject: "Solar", text: "Hi it's Sam, I want a solar system at 12 Temple Road Kundasale, 0771234567",
+    read: { kind: "inspection_request", extracted: { customerName: "Sam", service: "solar system installation", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(first.actions, "actions:done", String(first.triage.ruleReason));
+  assert.equal(w.requests.length, 1);
+});
+
+// ---- What a conversation can create by itself: customer, inspection or job request. Never a quote or invoice ----
+
+const kindsOf = (decision: Row | undefined) => ((decision?.actions ?? []) as { kind: string }[]).map((action) => action.kind);
+
+test("conversation: a new customer's job request becomes a saved customer and a pending job request, with a reply and a notice", async () => {
+  const w = world();
+  w.business("business-a");
+  const talk = { ...SOLAR, name: "Srijith Workemail", thread: "t-job" };
+  const first = await w.receive({
+    ...talk, subject: "Install solar", text: "Hi, I'm Kasun. Please install 10 solar panels on my roof.",
+    read: { kind: "job_request", extracted: { customerName: "Kasun", service: "install 10 solar panels" } },
+  });
+  assert.equal(first.code, "conversation:ask:phone,site");
+  assert.equal(w.requests.length, 0, "nothing is created until the details are in");
+  const second = await w.receive({
+    ...talk, subject: "Re: Install solar", text: "12 Temple Road, Kundasale. 0771234567",
+    read: { kind: "customer_question", extracted: { address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(second.code, "conversation:request:job_request");
+  assert.equal(second.actions, "actions:done", String(second.triage.ruleReason));
+  assert.deepEqual(kindsOf(second.decision), ["save_customer", "create_job_request", "reply", "notify_owner"]);
+  assert.equal(w.requests.length, 1);
+  assert.equal(w.requests[0].title, "install 10 solar panels");
+  assert.equal(w.customers.length, 1);
+  assert.equal(w.customers[0].sendInvite, true, "welcome and activation email");
+  assert.match(w.sent[1].bodyText, /^Hi Kasun/);
+});
+
+test("conversation: asking for a quotation or an invoice creates neither, and Sophie sends nothing for it", async () => {
+  const w = world();
+  w.business("business-a");
+  const talk = { ...SOLAR, name: "Srijith Workemail", thread: "t-docs" };
+  await w.receive({
+    ...talk, subject: "Solar", text: "I'm Kasun at 12 Temple Road Kundasale, 0771234567. I need a solar system installed.",
+    read: { kind: "inspection_request", extracted: { customerName: "Kasun", service: "solar system installation", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(w.requests.length, 1);
+  const sentBefore = w.sent.length;
+  for (const [text, questions] of [
+    ["Please send me a quotation for the solar system.", ["Please send me a quotation"]],
+    ["Can you create an invoice for the inspection and book the job?", ["Can you create an invoice", "book the job"]],
+  ] as const) {
+    const asked = await w.receive({ ...talk, subject: "Re: Solar", text, read: { kind: "customer_question", questions: [...questions], extracted: {} } });
+    assert.equal(asked.triage.status, "new", "left for the owner");
+    assert.ok(!kindsOf(asked.decision).some((kind) => ["create_job_request", "create_inspection", "add_bill_item", "resend_document"].includes(kind)));
+  }
+  assert.equal(w.requests.length, 1, "no extra request, quote or invoice appears");
+  assert.equal(w.sent.length, sentBefore, "nothing is emailed for a quote or invoice request");
+});
+
+// ---- The customer picks one of the times Sophie offered ("the 10 December is good to me") ----------------
+
+test("after the inspection request, the customer picks an offered date: it is noted on the request, nothing is booked, the owner confirms", async () => {
+  const w = world();
+  w.business("business-a");
+  const talk = { ...SOLAR, name: "Srijith Workemail", thread: "t-pick" };
+  await w.receive({
+    ...talk, subject: "Solar", text: "I'm Kasun, 12 Temple Road Kundasale, 0771234567. Can someone come and look at a solar system first?",
+    read: { kind: "inspection_request", extracted: { customerName: "Kasun", service: "solar system installation", address: "12 Temple Road", suburb: "Kundasale", phone: "0771234567" } },
+  });
+  assert.equal(w.requests.length, 1);
+  const offered = ([...w.table("ai_email_triage").values()].find((row) => (row.offeredSlots as { slots?: unknown[] } | undefined)?.slots?.length)?.offeredSlots as { slots: { date: string }[] });
+  assert.ok(offered, "the reply kept the times it offered");
+  const [, month, day] = offered.slots[1].date.split("-").map(Number);
+  const monthName = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][month - 1];
+  // The harness's fake createRequest writes no document, so add the pending request as production holds it.
+  const [firstTriageId] = [...w.table("ai_email_triage").entries()].find(([, row]) => (row.offeredSlots as { slots?: unknown[] } | undefined)?.slots?.length) ?? [""];
+  w.table("requests").set("req-1", { businessId: "business-a", status: "pending", sophieEmailTriageId: firstTriageId, createdAt: "2027-01-14T00:00:00Z", preferredSlots: offered.slots.slice(0, 1).map((slot) => ({ ...slot, timeRange: "morning" })) });
+  const sentBefore = w.sent.length;
+
+  const pick = await w.receive({
+    ...talk, subject: "Re: Solar", text: `the ${day} ${monthName} good to me`,
+    read: { kind: "customer_question", extracted: {} },
+  });
+  assert.equal(pick.code, "conversation:time_choice", String(pick.triage.ruleReason));
+  assert.equal(pick.actions, "actions:done", JSON.stringify(pick.decision?.results));
+  assert.equal(w.sent.length, sentBefore + 1);
+  assert.match(w.sent[w.sent.length - 1].bodyText, /we've noted .* as the time that suits you\. We'll confirm it with you shortly\. Nothing is booked yet\./);
+  assert.match(w.sent[w.sent.length - 1].bodyText, /^Hi Kasun/);
+  assert.equal(w.requests.length, 1, "no second request");
+  assert.deepEqual(w.preferred.map((item) => [item.requestId, item.date]), [["req-1", offered.slots[1].date]], "their pick goes first on the request; nothing is booked");
+});
+
+const KNOWLEDGE_TEXT = "We do not offer a standard Sunday service. Our usual working hours are from 09:00 to 12:00.";
+const knowledge = (text: string): TriageDeps["groundedDraft"] => async () => ({ status: "ready", text, sources: [{ sourceId: "s1", title: "Hours" }], dropped: 0 });
+const TIMES = "Friday 15 January, morning; Saturday 16 January, morning; Sunday 17 January, morning";
+const ASK_DATES = { ...SOLAR, name: "Srijith Workemail", subject: "Dates", text: "i want to book appointment next week is there any dates you can come" };
+const DATES_READ = { kind: "customer_enquiry" as const, asksAvailability: true, questions: ["any dates next week?"], extracted: {} };
+const autoAnswers = (w: ReturnType<typeof world>) => w.table("ai_email_settings").set("business-a", { ...w.table("ai_email_settings").get("business-a")!, groundedAutoSend: true });
+
+test("dates asked and the knowledge has something to say: the reply carries BOTH, and the times come from the calendar", async () => {
+  const w = world([], knowledge(KNOWLEDGE_TEXT));
+  w.business("business-a");
+  autoAnswers(w);
+  const asked = await w.receive({ ...ASK_DATES, read: DATES_READ });
+  assert.equal((asked.decision?.results as Record<string, { status: string }>).reply.status, "done", "the answer was sent (not registering a stranger with no phone is expected)");
+  const body = w.sent[0].bodyText;
+  assert.match(body, /We do not offer a standard Sunday service/, "the knowledge answer is there");
+  assert.ok(body.includes(`These times are free at the moment: ${TIMES}`), "the free times are the calendar's");
+  assert.match(body, /^Hi Srijith/);
+  const kept = asked.triage.offeredSlots as { slots: { date: string }[] } | undefined;
+  assert.equal(kept?.slots.length, 3, "the offered times are kept, so a later pick of one can be matched");
+});
+
+test("dates asked and the knowledge has nothing: only the calendar's free times are sent", async () => {
+  const w = world([], async () => ({ status: "none", reason: "no_knowledge" }));
+  w.business("business-a");
+  autoAnswers(w);
+  const asked = await w.receive({ ...ASK_DATES, read: DATES_READ });
+  assert.equal(asked.code, "conversation:availability");
+  assert.ok(w.sent[0].bodyText.includes(`These times are free: ${TIMES}`));
+  assert.doesNotMatch(w.sent[0].bodyText, /Sunday service|09:00/);
+});
+
+test("dates asked, the knowledge answers, and the calendar is full: the knowledge answer goes with no times invented", async () => {
+  const w = world([], knowledge(KNOWLEDGE_TEXT), true);
+  w.business("business-a");
+  autoAnswers(w);
+  await w.receive({ ...ASK_DATES, read: DATES_READ });
+  const body = w.sent[0]?.bodyText ?? "";
+  assert.doesNotMatch(body, /These times are free/, "no free times, so none are listed");
+});
+
+test("dates plus another question: knowledge answers the question and the calendar gives the times", async () => {
+  const w = world([], knowledge("Our usual working hours are from 09:00 to 12:00."));
+  w.business("business-a");
+  autoAnswers(w);
+  await w.receive({ ...ASK_DATES, read: { ...DATES_READ, questions: ["any dates next week?", "what are your hours?"] } });
+  const body = w.sent[0].bodyText;
+  assert.match(body, /usual working hours are from 09:00 to 12:00/);
+  assert.ok(body.includes(`These times are free at the moment: ${TIMES}`));
+});
+
+test("no dates asked: a knowledge answer never gets times added", async () => {
+  const w = world([], knowledge("Our usual working hours are from 09:00 to 12:00."));
+  w.business("business-a");
+  autoAnswers(w);
+  await w.receive({ ...ASK_DATES, text: "What are your hours?", read: { kind: "customer_enquiry", questions: ["what are your hours?"], extracted: {} } });
+  assert.doesNotMatch(w.sent[0].bodyText, /These times are free/);
 });

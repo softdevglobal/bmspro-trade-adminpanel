@@ -55,6 +55,8 @@ export async function recordGroundedDecision(
   input: {
     businessId: string; triageId: string; messageId: string; senderKey: string | null; guessedKind: EmailKind;
     register?: { fullName?: string | null; phone?: string | null } | null;
+    /** The name this customer is registered or known under in the thread, so the greeting matches every other reply. */
+    customerName?: string | null;
   },
   now = Date.now(),
 ): Promise<{ created: boolean; autoRegister: "ready" | "incomplete" | "limit" | null }> {
@@ -88,6 +90,7 @@ export async function recordGroundedDecision(
       via: "grounded",
       actionsStatus: "pending",
       spotCheck: false,
+      ...(input.customerName ? { collected: { customerName: input.customerName } } : {}),
       ...(ready ? { details } : {}),
       ...(autoRegister ? { autoRegister } : {}),
       decidedAt: Timestamp.fromMillis(now),

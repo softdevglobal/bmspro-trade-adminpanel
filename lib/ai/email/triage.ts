@@ -16,6 +16,7 @@ import { EMAIL_TRIAGE_COLLECTION } from "./collections";
 import { applyCodeChecks, CLASSIFIER_TEXT_CHARS, codeFlags, type ClassifierInput } from "./classify";
 import { classifierKinds } from "./kinds";
 import { readTriageHeaders, type TriageHeaders } from "./headers";
+import { pickCustomerName } from "./details";
 import { checkSenderAuthentication, senderIdentity, type IdentityResult } from "./identity";
 import { examplesAgree, memoryText } from "./memory";
 import { acknowledgeBlockedReason, complaintGuideDraftUsable, recordAcknowledgeDecision } from "./complaint-ack";
@@ -432,6 +433,10 @@ export async function triageEmail(
   // "Wednesday morning suits": a reply picking one of the times offered for Sophie's pending request in this
   // thread. The choice is kept on the row; the card suggests putting it first on the request, or Sophie does it
   // herself when the owner lets her book from conversations. Never for a complaint, a flagged or automated email.
+  // The name this customer was registered under earlier in the thread, carried onto every reply so the greeting never changes.
+  const threadName = result
+    ? identity.customerName ?? ((await threadDetails(db, { ...owner, current: result }).catch(() => null))?.customerName || pickCustomerName("", message.fromName) || null)
+    : null;
   let timeChoice: { requestId: string; date: string; timeRange: string; offeredAt: number | null } | null = null;
   const choosing = result && status === "new" && !safety && !check.neverReply && command === null
     && result.flags.length === 0 && flags.length === 0
@@ -453,6 +458,7 @@ export async function triageEmail(
         actions: TIME_CHOICE_ACTIONS, actionsKey: TIME_CHOICE_ACTIONS.map((action) => action.kind).join("|"),
         replyEdited: false, matchedSuggestion: true, senderKey: senderKey(event.businessId, message.fromAddress),
         decidedBy: "sophie", via: "conversation", actionsStatus: "pending", spotCheck: false,
+        collected: threadName ? { customerName: threadName } : null,
         decidedAt: Timestamp.fromMillis(now),
       });
     });
@@ -486,9 +492,11 @@ export async function triageEmail(
   }
   if (result && conversational && !shared && requestKind) {
     const collected = await threadDetails(db, { ...owner, current: result });
-    const knownName = identity.customerName ?? message.fromName ?? null;
+    // One name per customer, kept: a saved record's name first, then the name they were first registered under in
+    // this thread (details.ts), then the name their mail account shows. A later email never renames them or asks again.
+    const knownName = identity.customerName ?? (pickCustomerName(collected.customerName, message.fromName) || null);
     const needs = missingDetails(collected, knownName);
-    if (!collected.customerName && knownName) collected.customerName = knownName;
+    if (knownName) { collected.customerName = knownName; ruleFields = { ...ruleFields, threadName: knownName }; }
     const actions = conversationActions(requestKind, needs, identity.level !== "none");
     const decisionRef = db.collection(EMAIL_DECISIONS_COLLECTION).doc(ref.id);
     await db.runTransaction(async (tx) => {
@@ -577,8 +585,8 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
     const registerStranger = identity.level === "none" && identity.auth === "pass" && !check.neverReply;
     await recordGroundedDecision(db, {
       businessId: event.businessId, triageId: ref.id, messageId: event.entityId,
-      senderKey: senderKey(event.businessId, message.fromAddress), guessedKind: result.kind,
-      register: registerStranger ? { fullName: result.extracted.customerName || message.fromName, phone: result.extracted.phone } : null,
+      senderKey: senderKey(event.businessId, message.fromAddress), guessedKind: result.kind, customerName: threadName,
+      register: registerStranger ? { fullName: pickCustomerName(result.extracted.customerName, message.fromName) || result.extracted.customerName || message.fromName, phone: result.extracted.phone } : null,
     }, now);
     await writeAgentEvent(db, { businessId: event.businessId, type: "email.decided", entityId: ref.id }, now);
     ruleFields = { ...ruleFields, decisionId: ref.id };
@@ -601,6 +609,7 @@ ${body.text}`), hoursAsksMore: asksMoreThanHours(body.text) }
         actions: AVAILABILITY_ACTIONS, actionsKey: AVAILABILITY_ACTIONS.map((action) => action.kind).join("|"),
         replyEdited: false, matchedSuggestion: true, senderKey: senderKey(event.businessId, message.fromAddress),
         decidedBy: "sophie", via: "conversation", actionsStatus: "pending", spotCheck: false,
+        collected: threadName ? { customerName: threadName } : null,
         decidedAt: Timestamp.fromMillis(now),
       });
     });

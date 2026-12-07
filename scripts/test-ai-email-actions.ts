@@ -594,7 +594,7 @@ test("rule offers for customers and requests come after 5 same answers", () => {
 test("an approved rule saves the customer and adds a pending job request from the email's details", async () => {
   const s = ruleSetup();
   assert.equal(await s.runNow(), "actions:done");
-  assert.deepEqual(s.calls.ensured.map((item) => [item.email, item.fullName, item.phone, (item as { sendInvite?: boolean }).sendInvite]), [["rhodiumsec@example.com", "Rhodium Security", "0431 811 677", false]], "no invite email under a rule");
+  assert.deepEqual(s.calls.ensured.map((item) => [item.email, item.fullName, item.phone, (item as { sendInvite?: boolean }).sendInvite]), [["rhodiumsec@example.com", "Rhodium Security", "0431 811 677", true]], "invite email under a rule when the sender passed authentication");
   assert.equal(s.calls.requests.length, 1);
   const request = (s.calls.requests[0] as { request: { customRequest: { title: string }; preferredSlots: { date: string }[]; address: { suburb: string } } }).request;
   assert.deepEqual([request.customRequest.title, request.address.suburb, request.preferredSlots.length], ["26 downlights installation", "Lydbrook", 1]);

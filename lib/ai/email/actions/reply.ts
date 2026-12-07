@@ -45,6 +45,12 @@ const toMillis = (value: unknown) => (value instanceof Timestamp ? value.toMilli
  * only. Plain words only: anything with a link, an address, an email or odd characters is left out, and the
  * reply then just says "about a quote".
  */
+/** The name this customer was registered under in the conversation (triage.ts): used from the first reply on, never changed. */
+function collectedName(decision: unknown): string | null {
+  const name = ((decision as { collected?: { customerName?: unknown } } | null | undefined)?.collected?.customerName);
+  return typeof name === "string" && name.trim() ? name.trim() : null;
+}
+
 export function quotedWork(triage: { result?: unknown }): string | null {
   const service = (triage.result as { extracted?: { service?: unknown } } | null | undefined)?.extracted?.service;
   if (typeof service !== "string") return null;
@@ -116,7 +122,8 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
   }
   const known = await customerDetails(context, connectionId, threadId);
   // The times this reply offers, in the order the customer will read them (kept with the sent reply, below).
-  const offeredNow = template === "request_received" || template === "times_updated" || template === "availability_answer"
+  const asksForDates = (triage.result as { asksAvailability?: unknown } | null | undefined)?.asksAvailability === true;
+  const offeredNow = template === "request_received" || template === "times_updated" || template === "availability_answer" || (template === "grounded_answer" && asksForDates)
     ? await offeredSessions(context, template === "request_received" ? confirmed : null, now)
     : null;
   // "What times do you have?" with nothing free to show (or the calendar look-up is off): the ordinary "tell us more" reply.
@@ -135,7 +142,7 @@ export async function prepareReply(context: Pick<ActionContext, "deps" | "busine
     businessPhone: look.businessPhone,
     ownerFirstName: profile.ownerFirstName,
     // A name from a record or the owner's confirmation only: never a guess from the email.
-    firstName: confirmed?.fullName ?? (VERIFIED.has(String(triage.identity)) && typeof triage.customerName === "string" ? triage.customerName : null),
+    firstName: confirmed?.fullName ?? collectedName(context.decision) ?? (VERIFIED.has(String(triage.identity)) && typeof triage.customerName === "string" ? triage.customerName : null),
     // What this customer already told us, in this thread and no one else's: never asked for again.
     serviceName: template === "quote_request_received" || template === "date_needed" || template === "date_unclear" ? quotedWork({ result: { extracted: known } }) : null,
     siteAddress: template === "quote_request_received" ? quotedSite({ result: { extracted: known } }) : null,

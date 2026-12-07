@@ -482,7 +482,7 @@ test("Sophie's own mail is allowed in her own name, only while her switches are 
 const SAVE: EmailAction = { kind: "save_customer" };
 const STRANGER = { fullName: "Alex Morgan", phone: "0412 000 111", address: { street: "", suburb: "", state: "", postcode: "" }, preferredSlots: [], title: "", description: "" };
 
-function registerSetup(options: { details?: Row | null; autoRegister?: string; ensure?: ActionDeps["ensureCustomer"]; via?: string } = {}) {
+function registerSetup(options: { details?: Row | null; autoRegister?: string; ensure?: ActionDeps["ensureCustomer"]; via?: string; authResult?: string } = {}) {
   const s = groundedSetup({
     decision: {
       via: options.via ?? "grounded", actions: [GROUNDED, SAVE],
@@ -491,21 +491,29 @@ function registerSetup(options: { details?: Row | null; autoRegister?: string; e
     },
   });
   // A real triage row carries who wrote it.
-  s.table("ai_email_triage").set(ID, { ...s.table("ai_email_triage").get(ID)!, sender: { name: "Alex Morgan", address: "priya@customer.example" } });
+  s.table("ai_email_triage").set(ID, { ...s.table("ai_email_triage").get(ID)!, sender: { name: "Alex Morgan", address: "priya@customer.example" }, authResult: options.authResult ?? "pass" });
   const saved: Parameters<ActionDeps["ensureCustomer"]>[0][] = [];
-  s.deps.ensureCustomer = options.ensure ?? (async (input) => { saved.push(input); return { uid: "c1", created: true, welcomeEmailSent: false }; });
+  s.deps.ensureCustomer = options.ensure ?? (async (input) => { saved.push(input); return { uid: "c1", created: true, welcomeEmailSent: input.sendInvite === true }; });
   const outcome = () => (s.table("ai_email_decisions").get(ID)?.results as Record<string, { status: string; summary: string }> | undefined)?.save_customer;
   return { ...s, saved, outcome };
 }
 
-test("a stranger's answer from Sophie also registers them as a customer, with no invite email", async () => {
+test("a stranger whose email passed authentication is registered and sent the welcome and activation email", async () => {
   const s = registerSetup();
   assert.equal(await s.run(), "actions:done");
   assert.equal(s.sent.length, 1, "the answer was sent");
   assert.equal(s.saved.length, 1);
-  assert.deepEqual([s.saved[0].email, s.saved[0].fullName, s.saved[0].phone, s.saved[0].sendInvite], ["priya@customer.example", "Alex Morgan", "0412 000 111", false]);
+  assert.deepEqual([s.saved[0].email, s.saved[0].fullName, s.saved[0].phone, s.saved[0].sendInvite], ["priya@customer.example", "Alex Morgan", "0412 000 111", true]);
   assert.equal(s.outcome()?.status, "done");
-  assert.match(s.outcome()!.summary, /Registered Alex Morgan as a customer\. No invite was sent/);
+  assert.match(s.outcome()!.summary, /emailed them an invite to activate their account/);
+});
+
+test("a stranger whose email could not be verified is registered with no invite email", async () => {
+  const s = registerSetup({ authResult: "fail" });
+  assert.equal(await s.run(), "actions:done");
+  assert.equal(s.saved.length, 1);
+  assert.equal(s.saved[0].sendInvite, false);
+  assert.match(s.outcome()!.summary, /No invite was sent/);
 });
 
 test("when she can't register them she says why, so the owner can add them", async () => {

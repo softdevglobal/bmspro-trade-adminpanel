@@ -303,6 +303,10 @@ export const REPLY_TEMPLATES: Record<TemplateId, Template> = {
     version: 1,
     requires: ["businessName", "groundedBody"],
     variants: [(facts) => facts.groundedBody!],
+    // When the customer also asked for dates, the free times come from the calendar (reply.ts), never from the knowledge.
+    after: (facts) => facts.freeTimes?.length
+      ? `These times are free at the moment: ${facts.freeTimes.join("; ")}. If one suits you, reply with it and we'll confirm. Nothing is booked yet.`
+      : null,
   },
   // The owner's own words, written and approved under Settings → Sophie → Safety reply. Nothing is built in: the
   // emergency number and who to call are the business's to choose. Without approved words, nothing is sent.
