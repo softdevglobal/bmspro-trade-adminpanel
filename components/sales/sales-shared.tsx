@@ -128,12 +128,12 @@ export function timeOptions(fromMinutes: number, toMinutesExclusive: number, ste
   return options;
 }
 
-/** Call plan times the backend accepts: weekdays 9am to 8pm, Saturday 9am to 5pm, business time; never Sunday. */
+/** Call plan times the backend accepts, every 5 minutes: weekdays 9am to 8pm, Saturday 9am to 5pm, business time; never Sunday. */
 export function callingTimeOptions(dateIso: string, timeZone: string): { options: TimeOption[]; note: string | null } {
   if (!dateIso) return { options: [], note: null };
   const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
   if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday or Saturday." };
-  const all = timeOptions(9 * 60, (weekday === 6 ? 17 : 20) * 60);
+  const all = timeOptions(9 * 60, (weekday === 6 ? 17 : 20) * 60, 5);
   const now = nowIn(timeZone);
   // A plan must be at least 5 minutes ahead; drop times that have already passed today.
   const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;
