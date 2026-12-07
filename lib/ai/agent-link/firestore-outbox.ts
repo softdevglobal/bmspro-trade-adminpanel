@@ -58,6 +58,13 @@ export const firestoreOutboxStore: OutboxStore = {
       failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
     });
   },
+  async keepFailed(entry) {
+    await collection().doc(entry.id).set({
+      kind: entry.kind, body: entry.body, attempts: entry.attempts, supersedeKey: entry.supersedeKey, status: "failed",
+      nextAttemptAt: null, lastCode: entry.lastCode,
+      createdAt: FieldValue.serverTimestamp(), failedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+    });
+  },
   async remove(id) {
     await collection().doc(id).delete();
   },
@@ -73,6 +80,23 @@ export const firestoreOutboxStore: OutboxStore = {
       }))
       .sort((a, b) => (b.failedAt?.getTime() ?? 0) - (a.failedAt?.getTime() ?? 0))
       .slice(0, limit);
+  },
+  async listUnalerted(limit) {
+    // Equality on one field only, so no composite index; filtered here.
+    const snap = await collection().where("status", "==", "failed").limit(200).get();
+    return snap.docs
+      .map(doc => ({ doc, data: doc.data() }))
+      .filter(({ data }) => !data.alertedAt && KINDS.includes(data.kind) && typeof data.body === "string")
+      .slice(0, limit)
+      .map(({ doc, data }) => ({
+        id: doc.id, kind: data.kind as OutboxKind, body: data.body as string, attempts: typeof data.attempts === "number" ? data.attempts : 0,
+        lastCode: typeof data.lastCode === "string" ? data.lastCode : "", failedAt: data.failedAt instanceof Timestamp ? data.failedAt.toDate() : null,
+      }));
+  },
+  async markAlerted(ids) {
+    const batch = adminDb.batch();
+    for (const id of ids) batch.update(collection().doc(id), { alertedAt: FieldValue.serverTimestamp() });
+    await batch.commit();
   },
   async countWaiting() {
     const snap = await collection().where("status", "==", "waiting").count().get();

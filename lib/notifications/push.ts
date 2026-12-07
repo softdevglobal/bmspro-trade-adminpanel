@@ -88,14 +88,17 @@ async function waitingCardCount(businessId: unknown): Promise<number | null> {
   }
 }
 
-async function sendUserMobilePush(input: UserPushInput): Promise<void> {
+/** What happened to one push: sent to Firebase, no phone registered for the user, or an error. */
+export type PushOutcome = "sent" | "no_device" | "failed";
+
+async function sendUserMobilePush(input: UserPushInput): Promise<PushOutcome> {
   try {
     const userSnap = await adminDb.collection("users").doc(input.uid).get();
     const user = userSnap.data() ?? {};
     const fcmToken = user.fcmToken;
     if (typeof fcmToken !== "string" || !fcmToken.trim()) {
       console.warn("[push] No FCM token for user", input.uid);
-      return;
+      return "no_device";
     }
 
     await getMessaging(adminApp).send(mobilePushMessage({
@@ -106,8 +109,10 @@ async function sendUserMobilePush(input: UserPushInput): Promise<void> {
       pushVersion: pushVersionOf(user),
       waiting: usesWaitingBadge(input.data.type) ? await waitingCardCount(user.businessId) : null,
     }));
+    return "sent";
   } catch (error) {
     console.error("[push] Mobile push failed for", input.uid, error);
+    return "failed";
   }
 }
 
@@ -145,12 +150,15 @@ export async function sendOwnerMobilePush(
 }
 
 /** Push an owner/admin alert to every business admin — never to staff. */
+/** Counts of one push to a business's admins. Callers that only need it sent can ignore it. */
+export type PushReceipt = { admins: number; sent: number; noDevice: number; failed: number };
+
 export async function sendBusinessAdminMobilePush(
   businessId: string,
   input: Omit<OwnerPushInput, "ownerUid">,
-): Promise<void> {
+): Promise<PushReceipt> {
   const uids = await resolveBusinessAdminUids(businessId);
-  await Promise.all(
+  const outcomes = await Promise.all(
     uids.map((uid) =>
       sendUserMobilePush({
         uid,
@@ -160,6 +168,8 @@ export async function sendBusinessAdminMobilePush(
       }),
     ),
   );
+  const count = (outcome: PushOutcome) => outcomes.filter((value) => value === outcome).length;
+  return { admins: uids.length, sent: count("sent"), noDevice: count("no_device"), failed: count("failed") };
 }
 
 /** Push to a single staff member (assignments, leave decisions, etc.). */

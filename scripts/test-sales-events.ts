@@ -77,11 +77,16 @@ describe("sending sales events", () => {
     assert.equal(sent.calls.length, 0);
   });
 
-  it("retries a 503 or a network failure with the same event id, and never a 4xx", async () => {
-    const kept = memoryOutbox();
+  it("retries a 503, a network failure or a setup problem with the same event id, and keeps a refused event", async () => {
+    const refused = memoryOutbox();
     const event = { type: "account.active" as const, businessId: "biz_test_1", leadRef: LEAD, occurredAt };
-    assert.equal(await reportSalesEvent(event, { config: enabled, fetcher: scriptedFetch([401]).fetcher, outbox: kept.outbox }), "failed");
-    assert.equal(kept.entries.size, 0);
+    assert.equal(await reportSalesEvent(event, { config: enabled, fetcher: scriptedFetch([422]).fetcher, outbox: refused.outbox }), "failed");
+    assert.deepEqual([...refused.entries.values()].map(entry => [entry.kind, entry.status, entry.lastCode]), [["sales-event", "failed", "HTTP_422"]], "kept for a person, never dropped");
+    // Sales events are off or not deployed in Command Center yet: the paid event waits instead of being lost.
+    const notReady = memoryOutbox();
+    assert.equal(await reportSalesEvent(event, { config: enabled, fetcher: scriptedFetch([404]).fetcher, outbox: notReady.outbox }), "queued");
+    assert.equal([...notReady.entries.values()][0]!.status, "waiting");
+    const kept = memoryOutbox();
     let now = new Date("2026-12-07T00:00:00.000Z");
     const first = scriptedFetch([503]);
     assert.equal(await reportSalesEvent(event, { config: enabled, fetcher: first.fetcher, now: () => now, outbox: kept.outbox }), "queued");

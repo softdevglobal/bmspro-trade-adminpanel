@@ -9,7 +9,9 @@ import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
 
 import { agentLinkConfig, type AgentLinkConfig } from "../lib/ai/agent-link/config";
-import { backoffMs, describeOutboxEntry, isOutboxId, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox } from "../lib/ai/agent-link/outbox";
+import { alertNewFailures, backoffMs, describeOutboxEntry, failedReason, isOutboxId, outboxAlertEmail, outcomeForStatus, OUTBOX_MAX_ATTEMPTS, outboxOverview, retryOutboxEntry, runOutbox, type OutboxAlert } from "../lib/ai/agent-link/outbox";
+import { outboxAlertAddress, outboxAlertNotifier } from "../lib/ai/agent-link/outbox-alert";
+import { reportSalesEvent } from "../lib/sales/product-events";
 import { reportMailboxEvent, sendAgentLinkEvent } from "../lib/ai/agent-link/report";
 import { linkSignature, signLinkRequest, verifyLinkRequest } from "../lib/ai/agent-link/signing";
 import { handleAgentLinkTask, type AgentLinkTask, type ClaimResult, type TaskEffects, type TaskStore } from "../lib/ai/agent-link/tasks";
@@ -97,7 +99,7 @@ describe("outbox for mailbox reports", () => {
     assert.equal(stored.nextAttemptAt, now.getTime() + backoffMs(1));
     const retry = scriptedFetch([202]);
     const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: retry.fetcher, now: () => now });
-    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => now }), { claimed: 0, sent: 0, retried: 0, failed: 0, dropped: 0 });
+    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => now }), { claimed: 0, sent: 0, retried: 0, failed: 0, rejected: 0 });
     now = new Date(now.getTime() + 10 * 60_000);
     assert.equal((await runOutbox({ store: kept.store, send, now: () => now })).sent, 1);
     assert.equal(kept.entries.size, 0);
@@ -107,12 +109,17 @@ describe("outbox for mailbox reports", () => {
     assert.equal(verifyLinkRequest({ secret: EVENTS_SECRET, rawBody: body, timestamp: headers.get("x-bmspro-link-timestamp"), signature: headers.get("x-bmspro-link-signature"), now }), true);
   });
 
-  it("drops a refused report, backs off on repeated failures and gives up after the last attempt", async () => {
+  it("keeps a refused report as failed, backs off on repeated failures and gives up after the last attempt", async () => {
     const kept = memoryOutbox();
     const now = new Date("2026-12-07T00:00:00.000Z");
     assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([400]).fetcher, outbox: kept.outbox }), "failed");
-    assert.equal(kept.entries.size, 0, "a 4xx is never retried");
+    const refused = [...kept.entries.values()][0]!;
+    assert.deepEqual([kept.entries.size, refused.status, refused.nextAttemptAt, refused.lastCode], [1, "failed", null, "HTTP_400"], "kept, never retried");
+    assert.deepEqual((await outboxOverview(kept.store)).failed.map(entry => entry.reason), ["refused"]);
+    assert.equal((await runOutbox({ store: kept.store, send: async () => ({ result: "sent" }), now: () => new Date(now.getTime() + 24 * 60 * 60_000) })).claimed, 0);
+    // A newer state for the same mailbox replaces it, like a waiting one.
     await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([new Error("offline")]).fetcher, now: () => now, outbox: kept.outbox });
+    assert.equal(kept.entries.has(refused.id), false);
     let clock = now.getTime();
     const down = scriptedFetch(Array.from({ length: OUTBOX_MAX_ATTEMPTS }, () => 500));
     const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: down.fetcher });
@@ -128,6 +135,27 @@ describe("outbox for mailbox reports", () => {
     assert.equal(failed.lastCode, "HTTP_500");
     assert.equal((await runOutbox({ store: kept.store, send, now: () => new Date(clock + 24 * 60 * 60_000) })).claimed, 0);
     assert.equal(backoffMs(20), 6 * 60 * 60_000, "backoff is capped at six hours");
+  });
+
+  it("retries setup problems (401, 403, 404), keeps a retried message Command Center refuses, and names each reason", async () => {
+    for (const status of [401, 403, 404, 429, 500, 503]) assert.deepEqual(outcomeForStatus(status), { result: "retry", code: `HTTP_${status}` }, String(status));
+    for (const status of [400, 409, 413, 422]) assert.deepEqual(outcomeForStatus(status), { result: "rejected", code: `HTTP_${status}` }, String(status));
+    assert.deepEqual(["HTTP_401", "HTTP_403", "HTTP_404", "DISABLED", "HTTP_400", "HTTP_422", "HTTP_429", "HTTP_503", "NETWORK", ""].map(failedReason),
+      ["setup", "setup", "setup", "setup", "refused", "refused", "unreachable", "unreachable", "unreachable", "unreachable"]);
+
+    const kept = memoryOutbox();
+    let clock = new Date("2026-12-07T00:00:00.000Z").getTime();
+    // Command Center's Super Agent is off or not deployed yet: the report waits instead of being lost.
+    assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([404]).fetcher, now: () => new Date(clock), outbox: kept.outbox }), "queued");
+    const id = [...kept.entries.keys()][0]!;
+    clock += 10 * 60_000;
+    const refusing = scriptedFetch([422]);
+    const send = (_kind: string, body: string) => sendAgentLinkEvent(body, { config: enabled, fetcher: refusing.fetcher, now: () => new Date(clock) });
+    assert.deepEqual(await runOutbox({ store: kept.store, send, now: () => new Date(clock) }), { claimed: 1, sent: 0, retried: 0, failed: 0, rejected: 1 });
+    assert.deepEqual([kept.entries.get(id)!.status, kept.entries.get(id)!.attempts, kept.entries.get(id)!.lastCode], ["failed", 2, "HTTP_422"]);
+    // A setup problem that outlasts every retry is kept as failed with the setup reason.
+    kept.entries.get(id)!.lastCode = "HTTP_401";
+    assert.deepEqual((await outboxOverview(kept.store)).failed.map(entry => [entry.reason, entry.lastCode]), [["setup", "HTTP_401"]]);
   });
 
   it("a newer mailbox state replaces an older one still waiting, so a late retry cannot reopen an incident", async () => {
@@ -183,6 +211,43 @@ describe("outbox for mailbox reports", () => {
     assert.equal(describeOutboxEntry({ id: "link_x", kind: "sales-event", body: "not json", attempts: 8, lastCode: "HTTP_500", failedAt: null }).type, "unknown");
   });
 
+  it("alerts once about newly failed messages, with counts and reasons only, and tries again when the alert fails", async () => {
+    const kept = memoryOutbox();
+    const now = new Date("2026-12-07T00:00:00.000Z");
+    // One refused mailbox report, one sales event that failed every retry, and one still waiting.
+    await reportMailboxEvent({ ...report, type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([422]).fetcher, now: () => now, outbox: kept.outbox });
+    const lead = "a".repeat(64);
+    const sales = { enabled: true, secret: "sales-events-secret-for-tests-only-0123456", commandCenterUrl: "https://command.example.test/api" };
+    await reportSalesEvent({ type: "subscription.paid", businessId: "biz_paid", leadRef: lead, occurredAt: now }, { config: sales, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+    const paid = [...kept.entries.values()].find(entry => entry.kind === "sales-event")!;
+    await kept.store.markFailed(paid.id, { attempts: OUTBOX_MAX_ATTEMPTS, lastCode: "HTTP_503" });
+    await reportMailboxEvent({ ...report, businessId: "biz_waiting", type: "mailbox.disconnected" }, { config: enabled, fetcher: scriptedFetch([503]).fetcher, now: () => now, outbox: kept.outbox });
+
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify: null }), { alerted: 0 }, "off without an alert address");
+    const sent: OutboxAlert[] = [];
+    let deliver = false;
+    const notify = async (alert: OutboxAlert) => { sent.push(alert); return deliver; };
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 0 }, "not marked when the email fails");
+    deliver = true;
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 2 });
+    assert.deepEqual(sent[1], { total: 2, byReason: { setup: 0, refused: 1, unreachable: 1 }, byType: { "mailbox.disconnected": 1, "subscription.paid": 1 } });
+    assert.deepEqual(await alertNewFailures({ store: kept.store, notify }), { alerted: 0 }, "each failure is alerted once");
+    assert.equal(sent.length, 2);
+
+    const email = outboxAlertEmail(sent[1]!, "https://trade.example.test/dashboard/sales");
+    assert.equal(email.subject, "BMS Pro Trade: 2 messages to Command Center failed");
+    assert.match(email.htmlBody, /1 × Refused by Command Center/);
+    assert.match(email.htmlBody, /1 × First payment/);
+    assert.match(email.htmlBody, /href="https:\/\/trade\.example\.test\/dashboard\/sales"/);
+    for (const value of ["biz_test_1", "biz_paid", lead]) assert.equal(email.htmlBody.includes(value), false, "no business or lead ids");
+    assert.match(outboxAlertEmail({ total: 1, byReason: { setup: 1, refused: 0, unreachable: 0 }, byType: { "<b>x</b>": 1 } }, null).htmlBody, /&lt;b&gt;x&lt;\/b&gt;/);
+
+    assert.equal(outboxAlertAddress({}), null);
+    assert.equal(outboxAlertAddress({ AGENT_LINK_ALERT_EMAIL: "not an address" }), null);
+    assert.equal(outboxAlertAddress({ AGENT_LINK_ALERT_EMAIL: " ops@example.test " }), "ops@example.test");
+    assert.equal(outboxAlertNotifier({}), null);
+  });
+
   it("reports a mailbox removed on purpose", async () => {
     const sent = scriptedFetch([202]);
     assert.equal(await reportMailboxEvent({ ...report, type: "mailbox.removed" }, { config: enabled, fetcher: sent.fetcher, outbox: memoryOutbox().outbox }), "sent");
@@ -209,18 +274,19 @@ function memoryStore() {
 
 function effects(state: "needs_reconnect" | "connected" | "none" = "needs_reconnect", failNotify = false) {
   const notified: string[] = [];
+  const push = { reached: true };
   const searches: { businessId: string; question: string }[] = [];
   const knowledge: { answer: { title: string; text: string }[] | null | Error } = { answer: [] };
   const value: TaskEffects = {
     async mailboxState() { return state; },
-    async notifyOwnerToReconnect(input) { if (failNotify) throw new Error("firestore down"); notified.push(input.actionId); },
+    async notifyOwnerToReconnect(input) { if (failNotify) throw new Error("firestore down"); notified.push(input.actionId); return { pushed: push.reached }; },
     async searchKnowledge(input) {
       searches.push(input);
       if (knowledge.answer instanceof Error) throw knowledge.answer;
       return knowledge.answer;
     },
   };
-  return { value, notified, searches, knowledge };
+  return { value, notified, searches, knowledge, push };
 }
 
 const task = (overrides: Record<string, unknown> = {}) => ({
@@ -235,6 +301,17 @@ describe("Super Agent tasks", () => {
     const input = task();
     assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "done", code: "NOTIFIED" } });
     assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "duplicate", code: "NOTIFIED" } });
+    assert.deepEqual(fx.notified, [input.actionId]);
+  });
+
+  it("tells Command Center when the notification was stored but no phone push reached anyone", async () => {
+    const { store, actions } = memoryStore();
+    const fx = effects();
+    fx.push.reached = false;
+    const input = task();
+    assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "done", code: "NOTIFIED_NO_PUSH" } });
+    assert.equal(actions.get(input.actionId)!.code, "NOTIFIED_NO_PUSH");
+    assert.deepEqual(await handleAgentLinkTask(input, { store, effects: fx.value }), { httpStatus: 200, body: { status: "duplicate", code: "NOTIFIED_NO_PUSH" } });
     assert.deepEqual(fx.notified, [input.actionId]);
   });
 

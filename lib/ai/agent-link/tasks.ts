@@ -8,7 +8,9 @@ import { z } from "zod";
  * - 400 or 422 rejected: a person needs to look at it (Command Center's exception queue).
  *
  * Task types:
- * - owner.notify_mailbox_reconnect: tells the business's owners and admins to reconnect their mailbox.
+ * - owner.notify_mailbox_reconnect: tells the business's owners and admins to reconnect their mailbox. The
+ *   code says whether a phone push reached anyone as well as the stored notification: NOTIFIED (yes) or
+ *   NOTIFIED_NO_PUSH (stored only: no phone registered, or the push failed).
  * - business.knowledge_search: read only. A super admin's question about an open incident, answered from
  *   this business's published knowledge only. The passages go back in the reply and are not stored here.
  */
@@ -52,8 +54,8 @@ export interface TaskStore {
 
 export interface TaskEffects {
   mailboxState(businessId: string): Promise<"needs_reconnect" | "connected" | "none">;
-  /** Notifies the business's owners and admins once for this action id. */
-  notifyOwnerToReconnect(input: { businessId: string; actionId: string }): Promise<void>;
+  /** Notifies the business's owners and admins once for this action id. pushed: a phone push reached someone. */
+  notifyOwnerToReconnect(input: { businessId: string; actionId: string }): Promise<{ pushed: boolean }>;
   /** Published knowledge of this one business, within the voice size budget. Null when search is not set up. */
   searchKnowledge(input: { businessId: string; question: string }): Promise<KnowledgePassageReply[] | null>;
 }
@@ -88,9 +90,10 @@ export async function handleAgentLinkTask(raw: unknown, deps: { store: TaskStore
       await deps.store.finish(task.actionId, { status: "done", code: "NOT_NEEDED" }, now());
       return reply(200, "done", "NOT_NEEDED");
     }
-    await deps.effects.notifyOwnerToReconnect({ businessId: task.businessId, actionId: task.actionId });
-    await deps.store.finish(task.actionId, { status: "done", code: "NOTIFIED" }, now());
-    return reply(200, "done", "NOTIFIED");
+    const { pushed } = await deps.effects.notifyOwnerToReconnect({ businessId: task.businessId, actionId: task.actionId });
+    const code = pushed ? "NOTIFIED" : "NOTIFIED_NO_PUSH";
+    await deps.store.finish(task.actionId, { status: "done", code }, now());
+    return reply(200, "done", code);
   } catch {
     // The claim's lease runs out, so Command Center's retry with the same action id can finish it.
     return reply(503, "unavailable", "TASK_FAILED");
