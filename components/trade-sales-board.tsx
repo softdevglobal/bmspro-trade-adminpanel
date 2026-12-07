@@ -269,7 +269,9 @@ export function TradeSalesBoard() {
         method: editing === "new" ? "POST" : "PATCH",
         body: JSON.stringify(editing === "new" ? { requestKey: requestKey.current, lead } : { expectedVersion: editing.version, lead }),
       });
-      setEditing(null); setSelected(body.lead); setMessage(`${body.lead.businessName} saved.`); await Promise.all([load(), loadPlans(body.lead.id)]);
+      // Open the saved lead the same way as "View lead", so its history and linked business load (and a
+      // previously viewed lead's history, link or plan draft is never shown under this one).
+      inspect(body.lead); setMessage(`${body.lead.businessName} saved.`); await load();
     } catch (cause) { setError(cause instanceof Error ? cause.message : "Could not save lead. Your draft is still here."); }
     finally { setSaving(false); }
   }
