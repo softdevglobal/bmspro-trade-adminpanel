@@ -9,9 +9,42 @@ import { formatClockTime } from "@/lib/inspection/types";
 
 export type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 export type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
-export type CallPlan = { id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED"; dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null;
+export type CallType = "intro" | "qualification" | "demo_booking" | "demo_followup" | "trial_checkin" | "payment_nudge" | "callback" | "winback";
+export type ConversationStyle = "direct" | "consultative";
+export type CallPlan = {
+  id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED";
+  dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null;
   /** How the call went, saved by the Sales Agent during the call or by staff afterwards. Null when not saved; missing from older Command Center versions. */
-  callResult?: { outcome: string; summary: string; at: string } | null };
+  callResult?: { outcome: string; summary: string; at: string } | null;
+  /** Sent by Command Center once call types are deployed; older servers omit them. */
+  callType?: CallType; conversationStyle?: ConversationStyle; objective?: string; talkingPoints?: string[]; mustAvoid?: string[]; contextNote?: string;
+};
+
+/**
+ * What each call type is for and which lead stages it fits. Mirrors command-center-backend src/modules/sales/call-types.ts,
+ * which is the authority: it refuses a type that does not fit the stage. This copy only decides what the form offers.
+ */
+export const CALL_TYPE_OPTIONS: { value: CallType; label: string; help: string; stages: string[]; style: ConversationStyle }[] = [
+  { value: "intro", label: "First call", help: "Reach the right person and see if they are open to a short chat.", stages: ["screen"], style: "direct" },
+  { value: "qualification", label: "Qualification", help: "Learn how the business runs today and whether Trade fits.", stages: ["screen", "qualify"], style: "consultative" },
+  { value: "demo_booking", label: "Book a demo", help: "Agree a date and time for a demo.", stages: ["qualify", "demo"], style: "direct" },
+  { value: "demo_followup", label: "After a demo", help: "Answer questions after the demo and agree a next step.", stages: ["demo", "trial"], style: "consultative" },
+  { value: "trial_checkin", label: "Trial check-in", help: "Find out how the trial is going and what is in the way.", stages: ["trial"], style: "consultative" },
+  { value: "payment_nudge", label: "Trial ending", help: "Find out what is stopping them continuing after the trial.", stages: ["trial"], style: "direct" },
+  { value: "callback", label: "Promised call back", help: "Do what was promised on an earlier call.", stages: ["screen", "qualify", "demo", "trial", "paid", "active", "lost"], style: "direct" },
+  { value: "winback", label: "Check back in", help: "One respectful check on a lost lead. A no is accepted straight away.", stages: ["lost"], style: "direct" },
+];
+export const STYLE_OPTIONS: { value: ConversationStyle; label: string; help: string }[] = [
+  { value: "direct", label: "Direct", help: "Short turns, purpose stated early, quick next step." },
+  { value: "consultative", label: "Consultative", help: "Open questions first, then links one benefit to what they said." },
+];
+export const callTypeLabel = (value?: string) => CALL_TYPE_OPTIONS.find(option => option.value === value)?.label;
+export const styleLabel = (value?: string) => STYLE_OPTIONS.find(option => option.value === value)?.label;
+/** The call type the server picks when none is sent, so the form can start on the same choice. */
+export const defaultCallTypeFor = (stage: string): CallType =>
+  ({ screen: "intro", qualify: "qualification", demo: "demo_followup", trial: "trial_checkin", lost: "winback" } as Record<string, CallType>)[stage] ?? "callback";
+/** One entry per line, blanks dropped, at most five of 160 characters, matching the server's limits. */
+export const linesToList = (text: string) => text.split("\n").map(line => line.trim().slice(0, 160)).filter(Boolean).slice(0, 5);
 export type Timeline = {
   stageChanges: { at: string; from: string; to: string; by: string; reason: string }[];
   /** by: "ai" (the Sales Agent) or "human" (saved by staff); missing from older Command Center versions. */
@@ -48,6 +81,7 @@ export const ACTIVITY_LABELS: Record<string, string> = {
 export const OUTCOME_LABELS: Record<string, string> = {
   interested: "Interested", not_interested: "Not interested", call_back_later: "Call back later", wrong_person: "Wrong person",
   no_decision: "No decision yet", voicemail: "Voicemail", other: "Other",
+  demo_booked: "Demo booked", needs_human: "Asked for a person", gatekeeper: "Reached someone else", already_customer: "Already a customer",
 };
 export const PLAN_STATE_LABELS: Record<CallPlan["state"], string> = {
   PENDING_REVIEW: "Waiting for approval", APPROVED: "Approved", DIAL_REQUESTED: "Dialling", ANSWERED: "Answered",
