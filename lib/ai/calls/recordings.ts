@@ -58,7 +58,7 @@ function sign(config: Config, payload: string) {
   return createHmac("sha256", config.secret).update("trade-recording:" + payload).digest();
 }
 
-function issueGrant(config: Config, businessId: string, file: string) {
+export function issueGrant(config: Config, businessId: string, file: string) {
   const payload = Buffer.from(JSON.stringify({
     businessId, file, origin: config.origin, expiresAt: Date.now() + 10 * 60_000,
   })).toString("base64url");
