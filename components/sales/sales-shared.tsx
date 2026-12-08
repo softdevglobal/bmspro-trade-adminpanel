@@ -84,7 +84,7 @@ export const OUTCOME_LABELS: Record<string, string> = {
   demo_booked: "Demo booked", needs_human: "Asked for a person", gatekeeper: "Reached someone else", already_customer: "Already a customer",
 };
 export const PLAN_STATE_LABELS: Record<CallPlan["state"], string> = {
-  PENDING_REVIEW: "Waiting for approval", APPROVED: "Approved", DIAL_REQUESTED: "Dialling", ANSWERED: "Answered",
+  PENDING_REVIEW: "Not scheduled", APPROVED: "Scheduled", DIAL_REQUESTED: "Dialling", ANSWERED: "Answered",
   NO_ANSWER: "No answer", FAILED: "Failed", UNKNOWN: "Result unknown", CANCELLED: "Cancelled",
 };
 

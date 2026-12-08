@@ -63,7 +63,6 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   const typeChoices = CALL_TYPE_OPTIONS.filter(option => option.stages.includes(lead.stage));
   const planType = typeChoices.find(option => option.value === planTypeChoice) ?? typeChoices.find(option => option.value === defaultCallTypeFor(lead.stage)) ?? typeChoices[0];
   const planStyle = planStyleChoice || planType?.style || "direct";
-  const [testContactConfirmed, setTestContactConfirmed] = useState(false);
   const callWord = anyNumber ? "Call" : "Test call";
   const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
   const [resultDraft, setResultDraft] = useState<Record<string, { outcome: string; summary: string }>>({});
@@ -128,13 +127,20 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
     // The same key is reused if this save is retried, so a plan is never created twice.
     if (!planRequestKey.current) planRequestKey.current = crypto.randomUUID();
     try {
-      await api.callPlans(lead.id, "", { method: "POST", body: JSON.stringify({ requestKey: planRequestKey.current, expectedLeadVersion: lead.version, localDateTime: `${planDate}T${callTime}`, timezone: lead.timezone, reason: planReason,
+      const saved = await api.callPlans(lead.id, "", { method: "POST", body: JSON.stringify({ requestKey: planRequestKey.current, expectedLeadVersion: lead.version, localDateTime: `${planDate}T${callTime}`, timezone: lead.timezone, reason: planReason,
         ...(planType ? { callType: planType.value, conversationStyle: planStyle } : {}),
         ...(linesToList(planPoints).length ? { talkingPoints: linesToList(planPoints) } : {}), ...(linesToList(planAvoid).length ? { mustAvoid: linesToList(planAvoid) } : {}) }) });
-      onMessage("Call plan saved for review. No call is placed until it is approved.");
+      const plan = saved.callPlan as CallPlan;
+      if (plan.state === "PENDING_REVIEW") {
+        await api.callPlans(lead.id, `/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) });
+      }
+      onMessage("Call scheduled for the selected time.");
       setPlanDate(""); setPlanTime(""); setPlanReason(""); setPlanTypeChoice(""); setPlanStyleChoice(""); setPlanPoints(""); setPlanAvoid(""); planRequestKey.current = "";
       await Promise.all([onLeadChanged(), loadPlans(), loadTimeline()]);
-    } catch (cause) { setPlanError(cause instanceof Error ? cause.message : "Could not save the call plan."); }
+    } catch (cause) {
+      await Promise.all([onLeadChanged(), loadPlans(), loadTimeline()]);
+      setPlanError(cause instanceof Error ? cause.message : "Could not schedule the call. Retry to finish scheduling the saved plan.");
+    }
     finally { setPlanBusy(false); }
   }
   async function planAction(path: string, init: RequestInit, done: string, failed: string): Promise<boolean> {
@@ -145,7 +151,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
     finally { setPlanBusy(false); }
   }
   const approvePlan = (plan: CallPlan) => planAction(`/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) },
-    `${callWord} approved. The worker checks eligibility again when it is due.`, `Could not approve the ${callWord.toLowerCase()}.`).then(ok => { if (ok) setTestContactConfirmed(false); });
+    `${callWord} scheduled. Eligibility is checked again when it is due.`, `Could not schedule the ${callWord.toLowerCase()}.`);
   const cancelPlan = (plan: CallPlan) => planAction(`/${plan.id}/cancel`, { method: "POST" }, "Call plan cancelled.", "Could not cancel the call plan.");
   const setPlanOutcome = (plan: CallPlan, outcome: string) => planAction(`/${plan.id}/outcome`, { method: "POST", body: JSON.stringify({ outcome, confirmed: true }) },
     `Call result set to ${PLAN_STATE_LABELS[outcome as CallPlan["state"]] ?? outcome}.`, "Could not set the call result.");
@@ -274,8 +280,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
             <button type="button" className="rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-surface-container-low" aria-label="Refresh call plans" disabled={planBusy} onClick={() => void Promise.all([onLeadChanged(), loadPlans()])}><Icon name="refresh" /></button>
           </div>
           <p className="mt-1 font-body text-[12px] text-on-surface-variant">{anyNumber
-            ? "A plan asks for a call. The Sales Agent calls only after a super admin approves it, only Australian numbers within calling hours, and never a number that opted out."
-            : "A plan asks for a test call. The Sales Agent calls only after a super admin approves it for an authorised test number."}</p>
+            ? "Saving schedules the call. The Sales Agent calls only Australian numbers within calling hours, and never a number that opted out."
+            : "Saving schedules the test call for an authorised test number at the selected time."}</p>
           {planError ? <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">{planError}</p> : null}
           {callPlans === null && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">Loading call plans…</p> : null}
           {callPlans && callPlans.length > 0 ? <ul className="mt-3 space-y-2">{callPlans.map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant/60 p-3">
@@ -288,19 +294,15 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
                 {plan.objective ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Goal: {plan.objective}</p> : null}
                 {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
                 {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
-                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : anyNumber ? "Approved" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
+                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : anyNumber ? "Scheduled" : "Scheduled test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
                 {plan.callResult ? <p className="mt-1 font-body text-[12px] text-on-surface"><span className="font-semibold">How it went:</span> {OUTCOME_LABELS[plan.callResult.outcome] ?? plan.callResult.outcome}{plan.callResult.summary ? <span className="text-on-surface-variant"> · {plan.callResult.summary}</span> : null}</p> : null}
               </div>
               <div className="flex flex-wrap gap-1.5">
-                {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan)}>Approve {callWord.toLowerCase()}</button> : null}
+                {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy} onClick={() => void approvePlan(plan)}>Schedule {callWord.toLowerCase()}</button> : null}
                 {["PENDING_REVIEW", "APPROVED"].includes(plan.state) ? <button type="button" className={secondaryButtonClass} disabled={planBusy} onClick={() => void cancelPlan(plan)}>Cancel</button> : null}
                 {!plan.dialled && !["DIAL_REQUESTED", "UNKNOWN"].includes(plan.state) ? <button type="button" className={dangerButtonClass} disabled={planBusy} onClick={() => deletePlan(plan)} aria-label="Delete call plan"><Icon name="delete" className="text-[16px]" /></button> : null}
               </div>
             </div>
-            {plan.state === "PENDING_REVIEW" ? <label className="mt-3 flex items-start gap-2 rounded-lg bg-surface-container-low px-3 py-2 font-body text-[12px] text-on-surface-variant">
-              <input type="checkbox" className="mt-0.5" checked={testContactConfirmed} onChange={event => setTestContactConfirmed(event.target.checked)} />{anyNumber
-                ? "I confirm we may call this business (they asked to be contacted, or the number was checked against the Do Not Call Register) and the planned time is suitable."
-                : "I confirm this is my authorised test contact and the planned time is suitable."}</label> : null}
             {plan.state === "UNKNOWN" ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
               <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. {anyNumber ? "Check the phone system or ask the contact" : "Ask the test contact"} what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
@@ -358,7 +360,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
                 <textarea className={inputClass} rows={3} value={planAvoid} onChange={event => setPlanAvoid(event.target.value)} disabled={planBusy || !lead.phone} placeholder="e.g. Do not discuss price" /></label>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <p className="font-body text-[12px] text-on-surface-variant">{lead.phone ? "Saving only asks for review. No call is placed yet." : "Add a phone number to the lead first."}</p>
+              <p className="font-body text-[12px] text-on-surface-variant">{lead.phone ? "Saving schedules this call for the selected time." : "Add a phone number to the lead first."}</p>
               <button className={primaryButtonClass} type="submit" disabled={planBusy || !lead.phone || !planDate || !callTime || !planReason.trim()}>{planBusy ? "Saving…" : "Save call plan"}</button>
             </div>
           </form> : null}
