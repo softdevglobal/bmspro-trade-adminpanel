@@ -66,6 +66,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   const [testContactConfirmed, setTestContactConfirmed] = useState(false);
   const callWord = anyNumber ? "Call" : "Test call";
   const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
+  const [resultDraft, setResultDraft] = useState<Record<string, { outcome: string; summary: string }>>({});
   const [timeline, setTimeline] = useState<Timeline | null>(null), [timelineError, setTimelineError] = useState("");
   const [stageDraft, setStageDraft] = useState(""), [stageReason, setStageReason] = useState(""), [stageBusy, setStageBusy] = useState(false), [stageError, setStageError] = useState("");
   const [link, setLink] = useState<LinkState | null>(null), [linkError, setLinkError] = useState(""), [linkBusy, setLinkBusy] = useState(false);
@@ -148,6 +149,9 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   const cancelPlan = (plan: CallPlan) => planAction(`/${plan.id}/cancel`, { method: "POST" }, "Call plan cancelled.", "Could not cancel the call plan.");
   const setPlanOutcome = (plan: CallPlan, outcome: string) => planAction(`/${plan.id}/outcome`, { method: "POST", body: JSON.stringify({ outcome, confirmed: true }) },
     `Call result set to ${PLAN_STATE_LABELS[outcome as CallPlan["state"]] ?? outcome}.`, "Could not set the call result.");
+  const saveCallResult = (plan: CallPlan, draft: { outcome: string; summary: string }) => planAction(`/${plan.id}/call-result`,
+    { method: "POST", body: JSON.stringify({ outcome: draft.outcome, summary: draft.summary.trim(), confirmed: true }) },
+    `Call result saved: ${OUTCOME_LABELS[draft.outcome] ?? draft.outcome}.`, "Could not save the call result.");
   const deletePlan = (plan: CallPlan) => setConfirm({ title: "Delete this call plan?", description: "It is removed from the Sales tab. The lead's history keeps a record.", confirmLabel: "Delete plan",
     run: async () => { await planAction(`/${plan.id}`, { method: "DELETE" }, "Call plan deleted.", "Could not delete the call plan."); } });
 
@@ -193,7 +197,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   const overdue = new Date(lead.nextActionAt).getTime() < now;
   const history = timeline ? [
     ...timeline.stageChanges.map(item => ({ at: item.at, icon: "swap_horiz", text: `Stage ${STAGE_LABELS[item.from] ?? item.from} → ${STAGE_LABELS[item.to] ?? item.to}`, by: BY_LABELS[item.by] ?? item.by, detail: item.reason })),
-    ...timeline.callOutcomes.map(item => ({ at: item.at, icon: "call", text: `Call outcome: ${OUTCOME_LABELS[item.outcome] ?? item.outcome}`, by: BY_LABELS.ai, detail: item.summary })),
+    ...timeline.callOutcomes.map(item => ({ at: item.at, icon: "call", text: `Call outcome: ${OUTCOME_LABELS[item.outcome] ?? item.outcome}`, by: BY_LABELS[item.by ?? "ai"] ?? BY_LABELS.ai, detail: item.summary })),
     ...timeline.activity.filter(item => !["call.outcome", "lead.updated"].includes(item.action)).map(item => ({ at: item.at, icon: "history", text: ACTIVITY_LABELS[item.action] ?? item.action, by: BY_LABELS[item.by] ?? item.by, detail: "" })),
   ].sort((a, b) => b.at.localeCompare(a.at)) : [];
 
@@ -285,6 +289,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
                 {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
                 {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
                 <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not approved yet" : anyNumber ? "Approved" : "Approved test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
+                {plan.callResult ? <p className="mt-1 font-body text-[12px] text-on-surface"><span className="font-semibold">How it went:</span> {OUTCOME_LABELS[plan.callResult.outcome] ?? plan.callResult.outcome}{plan.callResult.summary ? <span className="text-on-surface-variant"> · {plan.callResult.summary}</span> : null}</p> : null}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy || !testContactConfirmed} onClick={() => void approvePlan(plan)}>Approve {callWord.toLowerCase()}</button> : null}
@@ -306,6 +311,21 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
                   {OUTCOME_CHOICES.map(outcome => <option key={outcome} value={outcome}>{PLAN_STATE_LABELS[outcome]}</option>)}
                 </select>
                 <button type="button" className={secondaryButtonClass} disabled={planBusy || !outcomeDraft[plan.id]} onClick={() => void setPlanOutcome(plan, outcomeDraft[plan.id]!)}>Set result</button>
+              </div>
+            </div> : null}
+            {plan.state === "ANSWERED" && plan.callResult === null ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
+              <p className="font-body text-[12px] text-amber-900">The Sales Agent did not save how this call went, for example because the call ended first. {anyNumber ? "Check with the contact" : "Ask the test contact"}, then save the result. Interested moves a Screen lead to Qualify, and Not interested moves it to Lost. The result is kept in the lead&apos;s history and cannot be changed.</p>
+              <div className="mt-2 flex flex-wrap items-center gap-2">
+                <label className="sr-only" htmlFor={`result-${plan.id}`}>How the call went</label>
+                <select id={`result-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-48`} style={selectArrowStyle} disabled={planBusy} value={resultDraft[plan.id]?.outcome ?? ""}
+                  onChange={event => setResultDraft(previous => ({ ...previous, [plan.id]: { outcome: event.target.value, summary: previous[plan.id]?.summary ?? "" } }))}>
+                  <option value="">Choose how it went</option>
+                  {Object.entries(OUTCOME_LABELS).map(([outcome, label]) => <option key={outcome} value={outcome}>{label}</option>)}
+                </select>
+                <label className="sr-only" htmlFor={`result-note-${plan.id}`}>Short note</label>
+                <input id={`result-note-${plan.id}`} className={`${inputClass.replace("mt-1 ", "")} min-w-0 flex-1`} maxLength={1000} placeholder="Short note (optional)" disabled={planBusy}
+                  value={resultDraft[plan.id]?.summary ?? ""} onChange={event => setResultDraft(previous => ({ ...previous, [plan.id]: { outcome: previous[plan.id]?.outcome ?? "", summary: event.target.value } }))} />
+                <button type="button" className={secondaryButtonClass} disabled={planBusy || !resultDraft[plan.id]?.outcome} onClick={() => void saveCallResult(plan, resultDraft[plan.id]!)}>Save result</button>
               </div>
             </div> : null}
           </li>)}</ul> : null}

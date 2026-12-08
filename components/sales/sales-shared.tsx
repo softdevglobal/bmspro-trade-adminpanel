@@ -14,6 +14,8 @@ export type ConversationStyle = "direct" | "consultative";
 export type CallPlan = {
   id: string; state: "PENDING_REVIEW" | "APPROVED" | "DIAL_REQUESTED" | "ANSWERED" | "NO_ANSWER" | "FAILED" | "UNKNOWN" | "CANCELLED";
   dueAt: string; timezone: string; reason: string; eligibility: "UNVERIFIED" | "TEST_APPROVED"; dialled: boolean; resultCode?: string | null;
+  /** How the call went, saved by the Sales Agent during the call or by staff afterwards. Null when not saved; missing from older Command Center versions. */
+  callResult?: { outcome: string; summary: string; at: string } | null;
   /** Sent by Command Center once call types are deployed; older servers omit them. */
   callType?: CallType; conversationStyle?: ConversationStyle; objective?: string; talkingPoints?: string[]; mustAvoid?: string[]; contextNote?: string;
 };
@@ -45,7 +47,8 @@ export const defaultCallTypeFor = (stage: string): CallType =>
 export const linesToList = (text: string) => text.split("\n").map(line => line.trim().slice(0, 160)).filter(Boolean).slice(0, 5);
 export type Timeline = {
   stageChanges: { at: string; from: string; to: string; by: string; reason: string }[];
-  callOutcomes: { at: string; outcome: string; summary: string }[];
+  /** by: "ai" (the Sales Agent) or "human" (saved by staff); missing from older Command Center versions. */
+  callOutcomes: { at: string; outcome: string; summary: string; by?: string }[];
   tasks: { id: string; type: string; dueAt: string; status: string; notes: string; createdBy: string }[];
   activity: { at: string; action: string; by: string }[];
 };
