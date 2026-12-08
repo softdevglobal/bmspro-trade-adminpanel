@@ -2,9 +2,33 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
-import { Icon, OUTCOME_LABELS, PlanStatePill, formatDateTime, secondaryButtonClass, type CallPlan, type Lead, type SalesApi } from "./sales-shared";
+import { Icon, OutcomePill, responseAppearance, responseDescription, PlanStatePill, formatDateTime, secondaryButtonClass, type CallPlan, type Lead, type SalesApi } from "./sales-shared";
 
 type Entry = { lead: Lead; plan: CallPlan };
+type SavedTranscript = {turns:{speaker:"caller"|"sophie";atMs:number;text:string}[];savedAt:string;endedAt:string};
+function CustomerTranscript({entry}:{entry:Entry}) {
+  const {user} = useAuth();
+  const [transcript,setTranscript] = useState<SavedTranscript|null>(null), [busy,setBusy] = useState(false), [error,setError] = useState("");
+  const [loaded,setLoaded] = useState(false), [showAll,setShowAll] = useState(false);
+  async function load() {
+    if(!user||busy)return;
+    setBusy(true);setError("");
+    try {
+      const response=await fetch(`/api/sales/transcripts?${new URLSearchParams({leadId:entry.lead.id,planId:entry.plan.id})}`,{headers:{Authorization:`Bearer ${await user.getIdToken()}`},cache:"no-store"});
+      const body=await response.json();
+      if(!response.ok)throw new Error(body.error||"Could not load transcript.");
+      setTranscript(body.transcript);setLoaded(true);
+    }catch(cause){setError(cause instanceof Error?cause.message:"Could not load transcript.");}
+    finally{setBusy(false);}
+  }
+  const turns=transcript?.turns.filter(turn=>showAll||turn.speaker==="caller")??[];
+  return <div className="mt-3 rounded-lg border border-outline-variant/60 p-3">
+    <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">Customer response transcript</h4><button type="button" className={secondaryButtonClass} disabled={busy} onClick={()=>void load()}>{busy?"Loading transcript…":loaded?"Refresh transcript":"View transcript"}</button></div>
+    {error&&<p role="alert" className="mt-2 text-sm text-error">{error}</p>}
+    {loaded&&!transcript&&<p className="mt-2 text-sm text-on-surface-variant">No transcript has been saved for this call yet. If the call just ended, refresh shortly. Otherwise check the Voice Bridge log for “Sales transcript” to confirm delivery. Older calls may only have a recording.</p>}
+    {transcript&&<><label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={showAll} onChange={event=>setShowAll(event.target.checked)}/>Include Sophie’s conversation</label><p className="mt-2 text-xs text-on-surface-variant">Recognised speech may contain errors. Saved {formatDateTime(transcript.savedAt)}.</p>{turns.length?<ol className="mt-3 max-h-80 space-y-3 overflow-y-auto">{turns.map((turn,index)=><li key={`${turn.atMs}:${index}`} className="text-sm"><p className="text-xs font-semibold text-on-surface-variant">{turn.speaker==="caller"?"Customer":"Sophie"} · {Math.floor(turn.atMs/60000)}:{String(Math.floor(turn.atMs/1000)%60).padStart(2,"0")}</p><p className="mt-1 whitespace-pre-wrap break-words">{turn.text}</p></li>)}</ol>:<p className="mt-2 text-sm text-on-surface-variant">No customer speech was captured.</p>}</>}
+  </div>;
+}
 function Recording({ entry }: { entry: Entry }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
@@ -75,7 +99,8 @@ export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revi
     {loading ? <p role="status">Loading call history…</p> : error ? <p role="alert" className="text-sm text-error">{error}</p> : visible.length === 0 ? <p className="text-sm text-on-surface-variant">No Sales calls found.</p> : <ul className="space-y-3">{visible.map(entry => <li key={`${entry.lead.id}:${entry.plan.id}`} className="rounded-xl border border-outline-variant/60 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{entry.lead.businessName}</h3><p className="text-xs text-on-surface-variant">{entry.lead.contactName} · {entry.lead.phone}</p></div><div className="flex items-center gap-2"><PlanStatePill state={entry.plan.state} /><button type="button" className={secondaryButtonClass} onClick={()=>onOpen(entry.lead)}>Open lead</button></div></div>
       <p className="mt-2 text-xs text-on-surface-variant">Scheduled: {formatDateTime(entry.plan.dueAt, entry.plan.timezone)} ({entry.plan.timezone})</p>
-      <div className="mt-3 rounded-lg bg-surface-container-low p-3 text-sm"><h4 className="font-semibold">Customer response</h4>{entry.plan.callResult ? <><p className="mt-1">{OUTCOME_LABELS[entry.plan.callResult.outcome] ?? entry.plan.callResult.outcome}</p><p className="mt-1 whitespace-pre-wrap">{entry.plan.callResult.summary || "No response summary recorded."}</p><p className="mt-2 text-xs text-on-surface-variant">Saved {formatDateTime(entry.plan.callResult.at)}</p></> : <p className="mt-1 text-on-surface-variant">No response recorded.</p>}</div>
+      <div className={`mt-3 rounded-lg border p-4 text-sm ${responseAppearance(entry.plan.callResult?.outcome).panel}`}><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-semibold">Customer response</h4><OutcomePill outcome={entry.plan.callResult?.outcome} /></div>{entry.plan.callResult ? <><p className="mt-3 text-xs text-on-surface-variant">{responseDescription(entry.plan.callResult.outcome)}</p><p className="mt-2 whitespace-pre-wrap">{entry.plan.callResult.summary || "No response summary recorded."}</p><p className="mt-2 text-xs text-on-surface-variant">Saved {formatDateTime(entry.plan.callResult.at)}</p></> : null}</div>
+      {entry.plan.dialled && <CustomerTranscript entry={entry} />}
       {entry.plan.state === "ANSWERED" ? <Recording entry={entry} /> : <p className="mt-3 text-xs text-on-surface-variant">{entry.plan.state === "DIAL_REQUESTED" ? "Call is still being placed." : "No verified answered-call recording available."}</p>}
     </li>)}</ul>}
   </section>;

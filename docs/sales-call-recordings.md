@@ -53,3 +53,31 @@ node --import tsx --import ./scripts/stub-server-only.mjs --import ./scripts/hel
 History currently uses the existing paged lead API and per-lead plan API (up to 50 plans
 per lead). Deleted leads/plans are omitted by those APIs. Larger archives will need a
 dedicated paginated call-history endpoint before this becomes a full retention archive.
+
+## Customer response transcripts
+
+Apply Command Center's `scripts/add-sales-call-transcripts.sql` in Supabase before
+deploying the new transcript paths. It creates a service-role-only table keyed by
+the Sales call ID. This is separate from the outcome summary.
+
+Deploy together:
+
+- Bridge: `src/agents/sales/trade/transcript.mjs` (new), `src/server/bridge.mjs`.
+- Command Center: `src/modules/sales/transcripts.ts` (new),
+  `src/routes/ai/sales-trade-mcp.routes.ts`, `src/routes/sales/trade-sales.routes.ts`.
+- Trade: `app/api/sales/transcripts/route.ts` (new), `components/sales/call-history.tsx`.
+
+The bridge submits its existing recognised caller/Sophie transcript after hangup,
+including customer hangup, to `/api/ai/mcp/sales/trade/transcript` using the call's
+existing scoped token. Scope, lead, plan, call and phone are rechecked. This endpoint
+is not exposed as a model tool. Repeated identical uploads are accepted; a different
+payload for the same call is rejected. Limits: 500 turns, 4,000 characters per turn,
+60,000 characters total. Three delivery attempts are made; a failure is logged without
+speech content. A bridge crash before submission or prolonged backend outage can leave
+the call without a saved transcript. No transcript is inferred from a call status.
+
+After deploying, make a new Sales test call, hang up, then choose **View transcript**
+under **Recordings & responses**. It defaults to customer speech; the checkbox adds
+Sophie's generated text. Speech recognition can be inaccurate, and generated Sophie
+text does not prove the prospect heard it. Existing recordings are not automatically
+transcribed by this change. No new env variables are required.
