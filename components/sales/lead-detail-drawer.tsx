@@ -5,9 +5,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
+  CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
   DateTimeFields, Icon, PlanStatePill, StagePill, callingTimeOptions, dangerButtonClass, formatDateTime, inputClass, labelClass, nowIn,
   primaryButtonClass, secondaryButtonClass, selectArrowStyle, selectClass, usePageScrollLock,
-  type BusinessChoice, type CallPlan, type Lead, type LinkState, type SalesApi, type Timeline,
+  type BusinessChoice, type CallPlan, type CallType, type ConversationStyle, type Lead, type LinkState, type SalesApi, type Timeline,
 } from "./sales-shared";
 
 const panelTransition = { type: "spring" as const, damping: 32, stiffness: 340 };
@@ -56,6 +57,12 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   usePageScrollLock();
   const [callPlans, setCallPlans] = useState<CallPlan[] | null>(null), [planError, setPlanError] = useState(""), [planBusy, setPlanBusy] = useState(false);
   const [planDate, setPlanDate] = useState(""), [planTime, setPlanTime] = useState(""), [planReason, setPlanReason] = useState("");
+  // "" means "not chosen": the form then follows the lead's stage (type) and the type (style), like the server does.
+  const [planTypeChoice, setPlanTypeChoice] = useState<CallType | "">(""), [planStyleChoice, setPlanStyleChoice] = useState<ConversationStyle | "">("");
+  const [planPoints, setPlanPoints] = useState(""), [planAvoid, setPlanAvoid] = useState("");
+  const typeChoices = CALL_TYPE_OPTIONS.filter(option => option.stages.includes(lead.stage));
+  const planType = typeChoices.find(option => option.value === planTypeChoice) ?? typeChoices.find(option => option.value === defaultCallTypeFor(lead.stage)) ?? typeChoices[0];
+  const planStyle = planStyleChoice || planType?.style || "direct";
   const callWord = anyNumber ? "Call" : "Test call";
   const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
   const [resultDraft, setResultDraft] = useState<Record<string, { outcome: string; summary: string }>>({});
@@ -120,13 +127,15 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
     // The same key is reused if this save is retried, so a plan is never created twice.
     if (!planRequestKey.current) planRequestKey.current = crypto.randomUUID();
     try {
-      const saved = await api.callPlans(lead.id, "", { method: "POST", body: JSON.stringify({ requestKey: planRequestKey.current, expectedLeadVersion: lead.version, localDateTime: `${planDate}T${callTime}`, timezone: lead.timezone, reason: planReason }) });
+      const saved = await api.callPlans(lead.id, "", { method: "POST", body: JSON.stringify({ requestKey: planRequestKey.current, expectedLeadVersion: lead.version, localDateTime: `${planDate}T${callTime}`, timezone: lead.timezone, reason: planReason,
+        ...(planType ? { callType: planType.value, conversationStyle: planStyle } : {}),
+        ...(linesToList(planPoints).length ? { talkingPoints: linesToList(planPoints) } : {}), ...(linesToList(planAvoid).length ? { mustAvoid: linesToList(planAvoid) } : {}) }) });
       const plan = saved.callPlan as CallPlan;
       if (plan.state === "PENDING_REVIEW") {
         await api.callPlans(lead.id, `/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) });
       }
       onMessage("Call scheduled for the selected time.");
-      setPlanDate(""); setPlanTime(""); setPlanReason(""); planRequestKey.current = "";
+      setPlanDate(""); setPlanTime(""); setPlanReason(""); setPlanTypeChoice(""); setPlanStyleChoice(""); setPlanPoints(""); setPlanAvoid(""); planRequestKey.current = "";
       await Promise.all([onLeadChanged(), loadPlans(), loadTimeline()]);
     } catch (cause) {
       await Promise.all([onLeadChanged(), loadPlans(), loadTimeline()]);
@@ -280,7 +289,11 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
               <div className="min-w-0">
                 <PlanStatePill state={plan.state} />
                 <p className="mt-1.5 font-body text-[13px] font-semibold text-on-surface">{formatDateTime(plan.dueAt, plan.timezone)} <span className="font-normal text-on-surface-variant">({plan.timezone.replaceAll("_", " ")})</span></p>
+                {plan.callType ? <p className="mt-1 font-body text-[12px] font-semibold text-on-surface">{callTypeLabel(plan.callType) ?? plan.callType}{plan.conversationStyle ? <span className="font-normal text-on-surface-variant"> · {styleLabel(plan.conversationStyle) ?? plan.conversationStyle} style</span> : null}</p> : null}
                 <p className="font-body text-[13px] text-on-surface-variant">{plan.reason}</p>
+                {plan.objective ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Goal: {plan.objective}</p> : null}
+                {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
+                {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
                 <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : anyNumber ? "Scheduled" : "Scheduled test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
                 {plan.callResult ? <p className="mt-1 font-body text-[12px] text-on-surface"><span className="font-semibold">How it went:</span> {OUTCOME_LABELS[plan.callResult.outcome] ?? plan.callResult.outcome}{plan.callResult.summary ? <span className="text-on-surface-variant"> · {plan.callResult.summary}</span> : null}</p> : null}
               </div>
@@ -324,8 +337,28 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
             <DateTimeFields label={`Call time (${lead.timezone.replaceAll("_", " ")} time)`} date={planDate} time={callTime} onDateChange={setPlanDate} onTimeChange={setPlanTime}
               minDate={nowIn(lead.timezone).date} timeOptions={calling.options} timeNote={calling.note} disabled={planBusy || !lead.phone}
               hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block"><span className={labelClass}>Type of call</span>
+                <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planType?.value ?? ""}
+                  onChange={event => { setPlanTypeChoice(event.target.value as CallType); setPlanStyleChoice(""); }}>
+                  {typeChoices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+                <span className="mt-1 block font-body text-[12px] text-on-surface-variant">{planType?.help}</span></label>
+              <label className="block"><span className={labelClass}>How Sophie talks</span>
+                <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planStyle}
+                  onChange={event => setPlanStyleChoice(event.target.value as ConversationStyle)}>
+                  {STYLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                </select>
+                <span className="mt-1 block font-body text-[12px] text-on-surface-variant">{STYLE_OPTIONS.find(option => option.value === planStyle)?.help}</span></label>
+            </div>
             <label className="block"><span className={labelClass}>Reason for the call</span>
               <input className={inputClass} required maxLength={500} value={planReason} onChange={event => setPlanReason(event.target.value)} disabled={planBusy || !lead.phone} placeholder="e.g. Follow up on the demo" /></label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block"><span className={labelClass}>Things to mention (optional, one per line, up to 5)</span>
+                <textarea className={inputClass} rows={3} value={planPoints} onChange={event => setPlanPoints(event.target.value)} disabled={planBusy || !lead.phone} placeholder="e.g. Uses paper job sheets" /></label>
+              <label className="block"><span className={labelClass}>Things to avoid (optional, one per line, up to 5)</span>
+                <textarea className={inputClass} rows={3} value={planAvoid} onChange={event => setPlanAvoid(event.target.value)} disabled={planBusy || !lead.phone} placeholder="e.g. Do not discuss price" /></label>
+            </div>
             <div className="flex items-center justify-between gap-3">
               <p className="font-body text-[12px] text-on-surface-variant">{lead.phone ? "Saving schedules this call for the selected time." : "Add a phone number to the lead first."}</p>
               <button className={primaryButtonClass} type="submit" disabled={planBusy || !lead.phone || !planDate || !callTime || !planReason.trim()}>{planBusy ? "Saving…" : "Save call plan"}</button>
