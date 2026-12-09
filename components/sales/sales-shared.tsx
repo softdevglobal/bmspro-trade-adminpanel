@@ -24,9 +24,10 @@ export type CallPlan = {
  * What each call type is for and which lead stages it fits. Mirrors command-center-backend src/modules/sales/call-types.ts,
  * which is the authority: it refuses a type that does not fit the stage. This copy only decides what the form offers.
  */
-export const CALL_TYPE_OPTIONS: { value: CallType; label: string; help: string; stages: string[]; style: ConversationStyle }[] = [
+export const CALL_TYPE_OPTIONS: { value: CallType; label: string; help: string; stages: string[]; style: ConversationStyle; retired?: boolean }[] = [
   { value: "intro", label: "First call", help: "Reach the right person and see if they are open to a short chat.", stages: ["screen"], style: "direct" },
-  { value: "qualification", label: "Qualification", help: "Learn how the business runs today and whether Trade fits.", stages: ["screen", "qualify"], style: "consultative" },
+  // Retired: the Tinara sales pack forbids a discovery questionnaire. Old plans still show this label; new plans cannot pick it.
+  { value: "qualification", label: "Qualification (retired)", help: "No longer used for new calls.", stages: ["screen", "qualify"], style: "consultative", retired: true },
   { value: "demo_booking", label: "Book a demo", help: "Agree a date and time for a demo.", stages: ["qualify", "demo"], style: "direct" },
   { value: "demo_followup", label: "After a demo", help: "Answer questions after the demo and agree a next step.", stages: ["demo", "trial"], style: "consultative" },
   { value: "trial_checkin", label: "Trial check-in", help: "Find out how the trial is going and what is in the way.", stages: ["trial"], style: "consultative" },
@@ -42,7 +43,7 @@ export const callTypeLabel = (value?: string) => CALL_TYPE_OPTIONS.find(option =
 export const styleLabel = (value?: string) => STYLE_OPTIONS.find(option => option.value === value)?.label;
 /** The call type the server picks when none is sent, so the form can start on the same choice. */
 export const defaultCallTypeFor = (stage: string): CallType =>
-  ({ screen: "intro", qualify: "qualification", demo: "demo_followup", trial: "trial_checkin", lost: "winback" } as Record<string, CallType>)[stage] ?? "callback";
+  ({ screen: "intro", qualify: "demo_booking", demo: "demo_followup", trial: "trial_checkin", lost: "winback" } as Record<string, CallType>)[stage] ?? "callback";
 /** One entry per line, blanks dropped, at most five of 160 characters, matching the server's limits. */
 export const linesToList = (text: string) => text.split("\n").map(line => line.trim().slice(0, 160)).filter(Boolean).slice(0, 5);
 export type Timeline = {
@@ -56,6 +57,30 @@ export type AgentSettings = {
   paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean;
   /** Calls may be approved for any Australian number, not only test numbers. Missing from older Command Center versions. */
   anyNumber?: boolean;
+  /** What is holding calls right now. Missing from older Command Center versions. */
+  releaseHold?: boolean; callingWindow?: "pilot" | "standard"; campaignConfigured?: boolean; recordingMode?: "off" | "on"; holidayYearsConfirmed?: number[];
+};
+/** Command Center's answer to "what would hold a call to this lead right now?" */
+export type CallReadiness = {
+  ready: boolean; hold: { code: string; message: string } | null; isTestNumber: boolean; dncrRequired: boolean;
+  dncr: { result: string; checkedAt: string; reference: string } | null;
+};
+/** Plain wording for the codes Command Center gives when it holds a call. Unknown codes fall back to its own message. */
+export const GATE_HOLD_LABELS: Record<string, string> = {
+  SUPPRESSED: "this contact asked not to be contacted.",
+  CALL_REFUSED: "this contact refused calls.",
+  NUMBER_NOT_DIALLABLE: "only Australian mobile and landline numbers can be called.",
+  RELEASE_HOLD: "calls to anyone but the test numbers are on hold until the release decision.",
+  OUTSIDE_CALLING_WINDOW: "it is outside the calling window for the contact's time zone.",
+  HOLIDAY: "today is a public holiday where the contact is.",
+  HOLIDAY_CALENDAR_STALE: "this year's public holiday dates have not been confirmed.",
+  STATE_UNKNOWN: "the contact's time zone does not say which state they are in, so holidays cannot be checked.",
+  TIMEZONE_INVALID: "the contact's time zone is not valid.",
+  ATTEMPT_CAP_REACHED: "this contact has already been called the most times allowed this week.",
+  DAILY_CAP_REACHED: "this contact has already been called today.",
+  DNCR_EVIDENCE_MISSING: "there is no Do Not Call Register check on record. Save one below.",
+  DNCR_EVIDENCE_STALE: "the Do Not Call Register check is too old. Save a new one below.",
+  DNCR_REGISTERED: "this number is on the Do Not Call Register.",
 };
 export type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string };
 export type LinkedBusiness = { id: string; businessName: string; status: string; billingStatus: string; linkSource: "signup_link" | "manual" | "unknown"; linkedAt: string | null; events: Partial<Record<"trial" | "paid" | "active", "sent" | "queued">> };

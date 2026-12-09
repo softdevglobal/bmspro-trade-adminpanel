@@ -179,6 +179,22 @@ export function TradeSalesBoard() {
       <StatCard icon="workspace_premium" label="Won" value={String(won)} tone={won > 0 ? "green" : "default"} detail={`${counts.paid} paid · ${counts.active} active`} />
     </div>
 
+    {agent && agent.releaseHold !== undefined && (
+      <ul aria-label="Why calls may be on hold" className="mb-4 flex flex-wrap gap-2 font-body text-[12px] text-on-surface-variant">
+        {[
+          { ok: agent.releaseHold === false, text: agent.releaseHold ? "Release hold on: test numbers only" : "Release hold off" },
+          { ok: agent.callingWindow === "standard", text: agent.callingWindow === "standard" ? "Calling hours: standard" : "Calling hours: pilot (weekdays 9am–5pm)" },
+          { ok: Boolean(agent.holidayYearsConfirmed?.length), text: agent.holidayYearsConfirmed?.length ? `Holiday dates confirmed: ${agent.holidayYearsConfirmed.join(", ")}` : "Holiday dates: none confirmed" },
+          { ok: agent.campaignConfigured === true, text: agent.campaignConfigured ? "Campaign details set" : "Campaign details missing" },
+          { ok: agent.recordingMode === "on", text: agent.recordingMode === "on" ? "Recording on (approved)" : "Recording off" },
+        ].map(chip => (
+          <li key={chip.text} className="inline-flex items-center gap-1 rounded-full border border-outline-variant/60 bg-surface-container-low px-2.5 py-1">
+            <Icon name={chip.ok ? "check_circle" : "info"} className={`text-[14px] ${chip.ok ? "text-primary" : "text-tertiary"}`} />{chip.text}
+          </li>
+        ))}
+      </ul>
+    )}
+
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
       <Icon name="info" className="mt-px text-[16px] text-primary" />{anyNumber
         ? "Calls are a controlled feature: a super admin approves each call, only Australian numbers are dialled within calling hours, and opt-outs are always honoured. Campaigns are not available."
