@@ -31,7 +31,8 @@ export function proxy(request: NextRequest) {
   headers.set("Content-Security-Policy", policy);
   const response = NextResponse.next({ request: { headers } });
   response.headers.set(cspHeaderName, policy);
-  if (request.nextUrl.pathname.startsWith("/activate/")) response.headers.set("Referrer-Policy", "no-referrer");
+  // Links that carry a private code never leak it through the Referer header.
+  if (request.nextUrl.pathname.startsWith("/activate/") || request.nextUrl.pathname === "/demo") response.headers.set("Referrer-Policy", "no-referrer");
   // Always vary on Origin so a permitted response is never cached and replayed
   // for a different origin.
   response.headers.set("Vary", "Origin");

@@ -4,6 +4,8 @@ import { AnimatePresence } from "framer-motion";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
+import { DemoTimesPanel } from "./sales/demo-times-panel";
+import { PilotControlsPanel } from "./sales/pilot-controls-panel";
 import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
 import { LeadFormModal } from "./sales/lead-form-modal";
 import { ScheduledCalls } from "./sales/scheduled-calls";
@@ -195,6 +197,9 @@ export function TradeSalesBoard() {
       </ul>
     )}
 
+    <DemoTimesPanel api={api} agent={agent} onMessage={setMessage} />
+    <PilotControlsPanel api={api} onMessage={setMessage} onChanged={() => void loadAgent()} />
+
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
       <Icon name="info" className="mt-px text-[16px] text-primary" />{anyNumber
         ? "Calls are a controlled feature: a super admin approves each call, only Australian numbers are dialled within calling hours, and opt-outs are always honoured. Campaigns are not available."
@@ -285,7 +290,7 @@ export function TradeSalesBoard() {
     </div> : null}
 
     <AnimatePresence>
-      {selected ? <LeadDetailDrawer key={`${selected.id}:${drawerToken}`} lead={selected} api={api} now={loadedAt} anyNumber={anyNumber} onClose={closeDrawer}
+      {selected ? <LeadDetailDrawer key={`${selected.id}:${drawerToken}`} lead={selected} api={api} now={loadedAt} anyNumber={anyNumber} callingWindow={agent?.callingWindow === "standard" ? "standard" : "pilot"} onClose={closeDrawer}
         onEdit={lead => openForm(lead)} onDelete={deleteLead} onLeadChanged={leadChanged} onMessage={setMessage} /> : null}
     </AnimatePresence>
 

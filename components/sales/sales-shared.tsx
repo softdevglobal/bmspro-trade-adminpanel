@@ -58,6 +58,8 @@ export type AgentSettings = {
   /** Calls may be approved for any Australian number, not only test numbers. Missing from older Command Center versions. */
   anyNumber?: boolean;
   /** What is holding calls right now. Missing from older Command Center versions. */
+  /** What Tinara can do after a yes: book into this calendar ("none" when none), and send the demo link. Missing from older Command Center versions. */
+  calendarProvider?: string; demoLinksEnabled?: boolean;
   releaseHold?: boolean; callingWindow?: "pilot" | "standard"; campaignConfigured?: boolean; recordingMode?: "off" | "on"; holidayYearsConfirmed?: number[];
 };
 /** Command Center's answer to "what would hold a call to this lead right now?" */
@@ -190,12 +192,17 @@ export function timeOptions(fromMinutes: number, toMinutesExclusive: number, ste
   return options;
 }
 
-/** Call plan times the backend accepts, every 5 minutes: weekdays 9am to 8pm, Saturday 9am to 5pm, business time; never Sunday. */
-export function callingTimeOptions(dateIso: string, timeZone: string): { options: TimeOption[]; note: string | null } {
+/**
+ * Call plan times the backend accepts, every 5 minutes, business time; never Sunday.
+ * Standard window: weekdays 9am to 8pm, Saturday 9am to 5pm. Pilot window: weekdays 9am to 5pm, no Saturday.
+ * `window` is the server's calling window; when it is not known the pilot window is used, the stricter one.
+ */
+export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" = "pilot"): { options: TimeOption[]; note: string | null } {
   if (!dateIso) return { options: [], note: null };
   const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
-  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday or Saturday." };
-  const all = timeOptions(9 * 60, (weekday === 6 ? 17 : 20) * 60, 5);
+  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday." };
+  if (weekday === 6 && window === "pilot") return { options: [], note: "No calls on Saturdays while the calling window is the pilot (weekdays 9am to 5pm). Choose a weekday." };
+  const all = timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
   const now = nowIn(timeZone);
   // A plan must be at least 5 minutes ahead; drop times that have already passed today.
   const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;
@@ -239,6 +246,8 @@ export function useSalesApi() {
   const callPlans = useCallback((leadId: string, path = "", options?: RequestInit) => call(`/api/sales/call-plans/${leadId}${path}`, options), [call]);
   const agent = useCallback((path: string, options?: RequestInit) => call(`/api/sales/agent/${path}`, options), [call]);
   const links = useCallback((path: string, options?: RequestInit) => call(`/api/sales/links${path}`, options), [call]);
-  return useMemo(() => ({ leads, callPlans, agent, links }), [leads, callPlans, agent, links]);
+  const pilot = useCallback((path: string, options?: RequestInit) => call(`/api/sales/pilot/${path}`, options), [call]);
+  const demoSlots = useCallback((path = "", options?: RequestInit) => call(`/api/sales/demo-slots${path}`, options), [call]);
+  return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot }), [leads, callPlans, agent, links, demoSlots, pilot]);
 }
 export type SalesApi = ReturnType<typeof useSalesApi>;

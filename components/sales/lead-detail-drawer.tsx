@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { CallingChecks } from "./calling-checks";
+import { HandoffCard } from "./handoff-card";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
@@ -46,10 +47,12 @@ function Row({ icon, children }: { icon: string; children: React.ReactNode }) {
   return <p className="flex min-w-0 items-start gap-2 font-body text-[13px] text-on-surface"><Icon name={icon} className="mt-0.5 shrink-0 text-[16px] text-on-surface-variant" /><span className="min-w-0 break-words">{children}</span></p>;
 }
 
-export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, onEdit, onDelete, onLeadChanged, onMessage }: {
+export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWindow = "pilot", onClose, onEdit, onDelete, onLeadChanged, onMessage }: {
   lead: Lead; api: SalesApi; now: number;
   /** Command Center lets a super admin approve calls to any Australian number, not only test numbers. */
   anyNumber?: boolean;
+  /** The server's calling window. The time picker offers only times that window accepts. */
+  callingWindow?: "pilot" | "standard";
   onClose: () => void; onEdit: (lead: Lead) => void; onDelete: (lead: Lead) => void;
   /** Reload the leads list (and pass the updated lead when this panel has it). */
   onLeadChanged: (lead?: Lead) => Promise<void> | void;
@@ -98,7 +101,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
     return () => { active = false; };
   }, [api, lead.id]);
 
-  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone), [planDate, lead.timezone]);
+  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone, callingWindow), [planDate, lead.timezone, callingWindow]);
   // A time that is not offered for the chosen day (another weekday, or already passed) is not kept.
   const callTime = calling.options.some(option => option.value === planTime) ? planTime : "";
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -339,7 +342,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
           {!lead.pendingCallPlanId ? <form className="mt-4 space-y-3 border-t border-outline-variant/60 pt-4" onSubmit={saveCallPlan}>
             <DateTimeFields label={`Call time (${lead.timezone.replaceAll("_", " ")} time)`} date={planDate} time={callTime} onDateChange={setPlanDate} onTimeChange={setPlanTime}
               minDate={nowIn(lead.timezone).date} timeOptions={calling.options} timeNote={calling.note} disabled={planBusy || !lead.phone}
-              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
+              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block"><span className={labelClass}>Type of call</span>
                 <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planType?.value ?? ""}
@@ -347,7 +350,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
                   {typeChoices.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
                 <span className="mt-1 block font-body text-[12px] text-on-surface-variant">{planType?.help}</span></label>
-              <label className="block"><span className={labelClass}>How Sophie talks</span>
+              <label className="block"><span className={labelClass}>How Tinara talks</span>
                 <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planStyle}
                   onChange={event => setPlanStyleChoice(event.target.value as ConversationStyle)}>
                   {STYLE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
@@ -368,6 +371,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
             </div>
           </form> : null}
         </section>
+
+        <HandoffCard lead={lead} api={api} onMessage={onMessage} onChanged={() => onLeadChanged()} />
 
         <section className={sectionClass} aria-labelledby="lead-account-title">
           <h3 id="lead-account-title" className={sectionTitleClass}><Icon name="domain" className="text-[18px] text-primary" />Trade account</h3>
