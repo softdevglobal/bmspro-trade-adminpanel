@@ -3,6 +3,7 @@
 import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
+import { CallingChecks } from "./calling-checks";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, OutcomePill, RESPONSE_OPTIONS, responseDescription, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
@@ -60,7 +61,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
   // "" means "not chosen": the form then follows the lead's stage (type) and the type (style), like the server does.
   const [planTypeChoice, setPlanTypeChoice] = useState<CallType | "">(""), [planStyleChoice, setPlanStyleChoice] = useState<ConversationStyle | "">("");
   const [planPoints, setPlanPoints] = useState(""), [planAvoid, setPlanAvoid] = useState("");
-  const typeChoices = CALL_TYPE_OPTIONS.filter(option => option.stages.includes(lead.stage));
+  const typeChoices = CALL_TYPE_OPTIONS.filter(option => !option.retired && option.stages.includes(lead.stage));
   const planType = typeChoices.find(option => option.value === planTypeChoice) ?? typeChoices.find(option => option.value === defaultCallTypeFor(lead.stage)) ?? typeChoices[0];
   const planStyle = planStyleChoice || planType?.style || "direct";
   const callWord = anyNumber ? "Call" : "Test call";
@@ -273,6 +274,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, onClose, o
             </form>}
           {stageError ? <p role="alert" className="mt-2 font-body text-[13px] text-error">{stageError}</p> : null}
         </section>
+
+        <CallingChecks lead={lead} api={api} onMessage={onMessage} onChanged={() => onLeadChanged()} />
 
         <section className={sectionClass} aria-labelledby="lead-calls-title">
           <div className="flex items-center justify-between gap-2">
