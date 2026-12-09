@@ -1,4 +1,7 @@
 import "server-only";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
+import { offerType } from "./offers";
+import { softwarePackageSummary } from "./software-bundle";
 
 import { adminDb } from "@/lib/firebase/admin";
 import { syncSubscriptionPlanStripeLink } from "@/lib/stripe/subscription-plan-prices";
@@ -14,12 +17,14 @@ import {
   normalizeBillingCycle,
   validatePlanDescription,
   validityDaysForCycle,
+  isAutomaticPriceLabel,
 } from "@/lib/subscription-plans/helpers";
 import { normalizePlanThemeId } from "@/lib/subscription-plans/theme";
 import {
   SUBSCRIPTION_PLANS_COLLECTION,
   type SubscriptionPlan,
   type SubscriptionPlanInput,
+  type IncludedSoftwarePackage,
 } from "@/lib/subscription-plans/types";
 import { FieldValue, Timestamp, type DocumentData } from "firebase-admin/firestore";
 
@@ -49,6 +54,10 @@ function mapPlanDoc(id: string, data: DocumentData): SubscriptionPlan {
 
   return {
     id,
+    offerType: offerType(data),
+    includedSoftwarePlanId: typeof data.includedSoftwarePlanId === "string" && data.includedSoftwarePlanId.trim() ? data.includedSoftwarePlanId.trim() : null,
+    includedSoftwarePackage: data.includedSoftwarePackage && typeof data.includedSoftwarePackage === "object" && typeof data.includedSoftwarePlanId === "string" ? softwarePackageSummary(data.includedSoftwarePlanId, data.includedSoftwarePackage) : null,
+    aiMinutes: validAiMinutes(data.aiMinutes) ? data.aiMinutes : null,
     name: typeof data.name === "string" ? data.name : "Plan",
     price,
     priceLabel:
@@ -90,7 +99,8 @@ function mapPlanDoc(id: string, data: DocumentData): SubscriptionPlan {
   };
 }
 
-function normalisePlanInput(input: SubscriptionPlanInput): Record<string, unknown> {
+function normalisePlanInput(input: SubscriptionPlanInput, software: IncludedSoftwarePackage | null): Record<string, unknown> {
+  if (input.aiMinutes != null && !validAiMinutes(input.aiMinutes)) throw new Error("AI minutes must be a whole number between 0 and 10,000,000.");
   const billingCycle = normalizeBillingCycle(input.billingCycle);
   const validityDays = validityDaysForCycle(billingCycle);
   const price = Number.isFinite(input.price) ? input.price : 0;
@@ -101,6 +111,10 @@ function normalisePlanInput(input: SubscriptionPlanInput): Record<string, unknow
     priceLabel:
       input.priceLabel?.trim() || formatPriceLabel(price, billingCycle),
     staff: Number.isFinite(input.staff) ? input.staff : 5,
+    offerType: offerType(input),
+    includedSoftwarePlanId: software?.id ?? null,
+    includedSoftwarePackage: software,
+    aiMinutes: offerType(input) !== "software_only" && validAiMinutes(input.aiMinutes) ? input.aiMinutes : null,
     features: Array.isArray(input.features)
       ? input.features.filter((f) => typeof f === "string" && f.trim())
       : [],
@@ -128,6 +142,10 @@ export async function listSubscriptionPlans(options?: {
 }): Promise<SubscriptionPlan[]> {
   const snap = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).get();
   let plans = snap.docs.map((doc) => mapPlanDoc(doc.id, doc.data() ?? {}));
+  const documents = new Map(snap.docs.map(doc => [doc.id, doc.data()]));
+  plans = plans.map(plan => offerType(plan) === "ai_agent" && plan.includedSoftwarePlanId
+    ? { ...plan, includedSoftwarePackage: softwarePackageSummary(plan.includedSoftwarePlanId, documents.get(plan.includedSoftwarePlanId)) ?? plan.includedSoftwarePackage ?? null }
+    : plan);
 
   if (!options?.includeInactive) {
     plans = plans.filter((plan) => plan.active);
@@ -151,7 +169,29 @@ export async function getSubscriptionPlanById(
     .doc(trimmed)
     .get();
   if (!snap.exists) return null;
-  return mapPlanDoc(snap.id, snap.data() ?? {});
+  const plan = mapPlanDoc(snap.id, snap.data() ?? {});
+  if (offerType(plan) === "ai_agent" && plan.includedSoftwarePlanId) {
+    const software = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(plan.includedSoftwarePlanId).get();
+    plan.includedSoftwarePackage = softwarePackageSummary(software.id, software.data()) ?? plan.includedSoftwarePackage ?? null;
+  }
+  return plan;
+}
+
+async function resolveIncludedSoftware(input: SubscriptionPlanInput, previous?: SubscriptionPlan): Promise<IncludedSoftwarePackage | null> {
+  if (offerType(input) !== "ai_agent") return null;
+  const id = input.includedSoftwarePlanId?.trim();
+  if (!id) {
+    // Preserve older incomplete records on unrelated API updates. New packages
+    // and the admin wizard must choose a real software package.
+    if (previous && offerType(previous) === "ai_agent" && !previous.includedSoftwarePlanId && input.includedSoftwarePlanId === undefined) return null;
+    throw new Error("Select the software package included free with this AI package.");
+  }
+  if (id.includes("/") || [".", ".."].includes(id)) throw new Error("Invalid included software package.");
+  if (id === previous?.id) throw new Error("An AI package cannot include itself as its software package.");
+  const snapshot = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(id).get();
+  const software = softwarePackageSummary(id, snapshot.data());
+  if (!software || (snapshot.get("active") === false && previous?.includedSoftwarePlanId !== id)) throw new Error("Choose an available software package, not another AI package.");
+  return software;
 }
 
 async function applySubscriptionPlanStripeLink(
@@ -292,7 +332,7 @@ export async function createSubscriptionPlan(
     description: description.value,
   };
   const data = {
-    ...normalisePlanInput(baseInput),
+    ...normalisePlanInput(baseInput, await resolveIncludedSoftware(baseInput)),
     createdAt: FieldValue.serverTimestamp(),
   };
   await ref.set(data);
@@ -310,9 +350,12 @@ export async function updateSubscriptionPlan(
 
   const existing = mapPlanDoc(snap.id, snap.data() ?? {});
   const merged: SubscriptionPlanInput = {
+    includedSoftwarePlanId: input.includedSoftwarePlanId !== undefined ? input.includedSoftwarePlanId : existing.includedSoftwarePlanId ?? undefined,
+    offerType: input.offerType ?? existing.offerType,
+    aiMinutes: input.aiMinutes !== undefined ? input.aiMinutes : existing.aiMinutes ?? null,
     name: input.name?.trim() || existing.name,
     price: input.price ?? existing.price,
-    priceLabel: input.priceLabel ?? existing.priceLabel,
+    priceLabel: input.priceLabel ?? (isAutomaticPriceLabel(existing.priceLabel, existing.price, existing.billingCycle) ? formatPriceLabel(input.price ?? existing.price, input.billingCycle ?? existing.billingCycle) : existing.priceLabel),
     staff: input.staff ?? existing.staff,
     features: input.features ?? existing.features,
     popular: input.popular ?? existing.popular,
@@ -338,7 +381,7 @@ export async function updateSubscriptionPlan(
   merged.description = description.value;
 
   await ref.update({
-    ...normalisePlanInput(merged),
+    ...normalisePlanInput(merged, await resolveIncludedSoftware(merged, existing)),
     ...REMOVE_STRIPE_CATALOG_FIELDS,
   });
   const updated = await ref.get();
@@ -349,6 +392,8 @@ export async function deleteSubscriptionPlan(planId: string): Promise<boolean> {
   const ref = adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(planId);
   const snap = await ref.get();
   if (!snap.exists) return false;
+  const references = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).where("includedSoftwarePlanId", "==", planId).limit(1).get();
+  if (references.docs.length) throw new Error("This software package is included in an AI package. Update those bundles or hide the software package instead.");
   await ref.delete();
   return true;
 }
@@ -368,6 +413,12 @@ export function buildTenantSubscriptionFields(plan: SubscriptionPlan): {
   const periodMs = plan.validityDays * 24 * 60 * 60 * 1000;
 
   const businessPlan = {
+    offerType: offerType(plan),
+    aiMinutes: offerType(plan) === "ai_agent" && validAiMinutes(plan.aiMinutes) ? plan.aiMinutes : null,
+    softwareIncluded: offerType(plan) === "ai_agent",
+    includedSoftwarePlanId: offerType(plan) === "ai_agent" ? plan.includedSoftwarePlanId ?? null : null,
+    includedSoftwarePackage: offerType(plan) === "ai_agent" ? plan.includedSoftwarePackage ?? null : null,
+    softwareBundleValue: offerType(plan) === "ai_agent" ? plan.includedSoftwarePackage?.price ?? null : null,
     id: plan.id,
     name: plan.name,
     price: plan.price,

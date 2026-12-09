@@ -2,8 +2,12 @@
 export const SUBSCRIPTION_PLANS_COLLECTION = "subscription_plans";
 
 export type BillingCycle = "weekly" | "monthly";
+export type IncludedSoftwarePackage = { id: string; name: string; price: number; priceLabel: string };
 
 export type SubscriptionPlan = {
+  offerType?: import("./offers").OfferType;
+  includedSoftwarePlanId?: string | null;
+  includedSoftwarePackage?: IncludedSoftwarePackage | null;
   id: string;
   name: string;
   price: number;
@@ -23,11 +27,15 @@ export type SubscriptionPlan = {
   validityDays: number;
   description: string | null;
   smsPackageId: string | null;
+  /** Null/absent: not offered as an AI-minute package. Zero is an explicit zero allowance. */
+  aiMinutes?: number | null;
   createdAt: number | null;
   updatedAt: number | null;
 };
 
 export type SubscriptionPlanInput = {
+  offerType?: import("./offers").OfferType;
+  includedSoftwarePlanId?: string | null;
   name: string;
   price: number;
   priceLabel?: string;
@@ -43,4 +51,5 @@ export type SubscriptionPlanInput = {
   billingCycle?: BillingCycle;
   description?: string | null;
   smsPackageId?: string | null;
+  aiMinutes?: number | null;
 };

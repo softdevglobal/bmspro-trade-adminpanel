@@ -10,6 +10,7 @@ import { enrichPlansWithBundledSms } from "@/lib/sms-packages/server";
 import type { SubscriptionPlanInput } from "@/lib/subscription-plans/types";
 import { validatePlanDescription } from "@/lib/subscription-plans/helpers";
 import { NextResponse } from "next/server";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
 
 export const runtime = "nodejs";
 
@@ -20,6 +21,11 @@ function parsePlanBody(
     return { ok: false, error: "Invalid request body." };
   }
   const raw = body as Record<string, unknown>;
+  if (raw.includedSoftwarePlanId !== undefined && raw.includedSoftwarePlanId !== null && (typeof raw.includedSoftwarePlanId !== "string" || raw.includedSoftwarePlanId.length > 128 || raw.includedSoftwarePlanId.includes("/"))) return { ok: false, error: "Choose a valid included software package." };
+  if (raw.offerType !== undefined && (typeof raw.offerType !== "string" || !["software_only", "ai_agent", "legacy"].includes(raw.offerType))) return { ok: false, error: "Choose a valid package type." };
+  if (raw.aiMinutes !== undefined && raw.aiMinutes !== null && !validAiMinutes(raw.aiMinutes)) {
+    return { ok: false, error: "AI minutes must be a whole number between 0 and 10,000,000, or blank." };
+  }
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!name) {
     return { ok: false, error: "Plan name is required." };
@@ -33,6 +39,9 @@ function parsePlanBody(
   return {
     ok: true,
     input: {
+      ...(raw.includedSoftwarePlanId !== undefined ? { includedSoftwarePlanId: typeof raw.includedSoftwarePlanId === "string" ? raw.includedSoftwarePlanId.trim() || null : null } : {}),
+      ...(raw.offerType !== undefined ? { offerType: raw.offerType as SubscriptionPlanInput["offerType"] } : {}),
+      ...(raw.aiMinutes !== undefined ? { aiMinutes: raw.aiMinutes as number | null } : {}),
       name,
       price:
         typeof raw.price === "number" && Number.isFinite(raw.price) ? raw.price : 0,
@@ -175,7 +184,9 @@ export async function PUT(request: Request) {
     );
   }
 
-  const plan = await updateSubscriptionPlan(planId, parsed.input);
+  let plan;
+  try { plan = await updateSubscriptionPlan(planId, parsed.input); }
+  catch (error) { return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Could not update package." }, { status: 400 }); }
   if (!plan) {
     return NextResponse.json(
       { ok: false, error: "Plan not found." },
@@ -205,7 +216,9 @@ export async function DELETE(request: Request) {
     );
   }
 
-  const deleted = await deleteSubscriptionPlan(planId);
+  let deleted;
+  try { deleted = await deleteSubscriptionPlan(planId); }
+  catch (error) { return NextResponse.json({ ok: false, error: error instanceof Error ? error.message : "Could not delete package." }, { status: 409 }); }
   if (!deleted) {
     return NextResponse.json(
       { ok: false, error: "Plan not found." },

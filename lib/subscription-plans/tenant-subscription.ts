@@ -1,4 +1,7 @@
 import "server-only";
+import { offerType } from "./offers";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
+import { softwarePackageSummary } from "./software-bundle";
 
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -139,10 +142,13 @@ export async function getTenantSubscriptionSnapshot(
   const data = snap.data() ?? {};
   const planId = resolveStoredPlanId(data);
   const planRaw = data.plan as
-    | { name?: string; priceLabel?: string }
+    | { name?: string; priceLabel?: string; offerType?: unknown; aiMinutes?: unknown; includedSoftwarePlanId?: string; includedSoftwarePackage?: Record<string, unknown> }
     | null
     | undefined;
   let staffLimit = resolveStaffLimitFromBusinessData(data);
+  let currentOfferType = offerType(planRaw ?? {});
+  let currentAiMinutes = validAiMinutes(planRaw?.aiMinutes) ? planRaw.aiMinutes : null;
+  let currentIncludedSoftware = planRaw?.includedSoftwarePlanId && planRaw.includedSoftwarePackage ? softwarePackageSummary(planRaw.includedSoftwarePlanId, planRaw.includedSoftwarePackage) : null;
 
   const staffCountPromise = countBusinessStaff(businessId);
 
@@ -200,6 +206,9 @@ export async function getTenantSubscriptionSnapshot(
   const bundledSmsPromise = planId
     ? getSubscriptionPlanById(planId).then(async (plan) => {
         if (!plan) return;
+        currentOfferType = offerType(plan);
+        currentAiMinutes = validAiMinutes(plan.aiMinutes) ? plan.aiMinutes : null;
+        currentIncludedSoftware = plan.includedSoftwarePackage ?? null;
         if (typeof plan.staff === "number" && Number.isFinite(plan.staff)) {
           staffLimit = plan.staff;
         }
@@ -220,6 +229,9 @@ export async function getTenantSubscriptionSnapshot(
   await bundledSmsPromise;
 
   const snapshotBase = {
+    offerType: currentOfferType,
+    aiMinutes: currentAiMinutes,
+    includedSoftwarePackage: currentIncludedSoftware,
     planId,
     planName:
       typeof planRaw?.name === "string" && planRaw.name.trim()

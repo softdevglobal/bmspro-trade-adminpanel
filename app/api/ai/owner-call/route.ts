@@ -1,4 +1,6 @@
 import {ownerVisitsEnabled} from "@/lib/ai/owner-call/owner-visits";
+import { createOwnerUsageSession } from "@/lib/ai/usage/owner-session";
+import { adminDb } from "@/lib/firebase/admin";
 import {ownerScheduledCallsEnabled} from "@/lib/ai/owner-call/owner-scheduled-calls";
 import {ownerEmailAutomationEnabled} from "@/lib/ai/owner-call/owner-email-questions";
 import { createHash } from "node:crypto";
@@ -228,7 +230,8 @@ export async function POST(request: Request) {
       }
       const ticket = await response.json();
       if (typeof ticket.token !== "string" || !/^[a-f0-9]{64}$/.test(ticket.token)) return error("The bridge returned an invalid audio session.", 502);
-      return Response.json({ provider: "deepgram", url: publicAudio, token: ticket.token }, { headers: { "Cache-Control": "no-store" } });
+      const usageSessionId = await createOwnerUsageSession(adminDb, auth.businessId, auth.uid, "voice");
+      return Response.json({ provider: "deepgram", url: publicAudio, token: ticket.token }, { headers: { "Cache-Control": "no-store", "X-Sophie-Usage-Session": usageSessionId } });
     }
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/sdp") {
       const bridgeError = response.headers.get("x-bms-voice-error");
@@ -241,8 +244,10 @@ export async function POST(request: Request) {
       if (knownError === "realtime_rejected") return error("The voice bridge could not establish the OpenAI voice connection. Check the bridge log for the upstream status.", 502);
       return error("Your assistant could not start a session through the voice bridge.", 502);
     }
-    return new Response(await response.text(), {
-      headers: { "Content-Type": "application/sdp", "Cache-Control": "no-store" },
+    const sdp = await response.text();
+    const usageSessionId = await createOwnerUsageSession(adminDb, auth.businessId, auth.uid, chatMode ? "chat" : "voice");
+    return new Response(sdp, {
+      headers: { "Content-Type": "application/sdp", "Cache-Control": "no-store", "X-Sophie-Usage-Session": usageSessionId },
     });
   } catch {
     return error("The assistant voice is temporarily unavailable.", 503);

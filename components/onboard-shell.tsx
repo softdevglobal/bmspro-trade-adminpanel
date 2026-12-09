@@ -29,7 +29,7 @@ const STEP_COPY: Record<
   },
   3: {
     title: "Choose your plan",
-    description: "Select a subscription plan for your trade business.",
+    description: "Choose an AI Agent package with software included free, or software only.",
   },
 };
 

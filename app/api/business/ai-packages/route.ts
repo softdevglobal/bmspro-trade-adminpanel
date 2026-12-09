@@ -1,0 +1,57 @@
+import { z } from "zod";
+import { requireBusinessOwner } from "@/lib/onboarding/services/server";
+import { adminDb } from "@/lib/firebase/admin";
+import { SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
+import { aiPackageFromPlan } from "@/lib/ai/usage/packages";
+import { activateAiPackage, AiPackageError, cancelPendingAiPackage } from "@/lib/ai/usage/package-server";
+import { getBusinessUsage } from "@/lib/ai/usage/server";
+import { consumeRateLimits } from "@/lib/security/rate-limit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+export async function GET(request: Request) {
+  const auth = await requireBusinessOwner(request);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  try {
+    const [business, catalog] = await Promise.all([
+      adminDb.collection("businesses").doc(auth.businessId).get(),
+      adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).select("name", "offerType", "aiMinutes", "billingCycle", "description", "color", "active", "hidden").get(),
+    ]);
+    if (!business.exists) return json({ ok: false, error: "Business not found." }, 404);
+    const packages = catalog.docs.flatMap(doc => { const pkg = aiPackageFromPlan(doc.id, doc.data()); return pkg ? [pkg] : []; })
+      .sort((a, b) => a.minutes - b.minutes || a.validityDays - b.validityDays || a.name.localeCompare(b.name));
+    return json({ ok: true, packages, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+  } catch {
+    return json({ ok: false, error: "Could not load AI packages. Please retry." }, 503);
+  }
+}
+
+const bodySchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("select"), packageId: z.string().min(1).max(128).regex(/^[^/]+$/).refine(id => ![".", ".."].includes(id)), expectedMinutes: z.number().int().min(0).max(10_000_000), expectedValidityDays: z.union([z.literal(7), z.literal(28)]) }).strict(),
+  z.object({ action: z.literal("cancel_pending") }).strict(),
+]);
+
+export async function POST(request: Request) {
+  const auth = await requireBusinessOwner(request);
+  if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  try {
+    const raw = await request.text();
+    if (raw.length > 2048) return json({ ok: false, error: "Invalid package request." }, 400);
+    let body: unknown;
+    try { body = JSON.parse(raw); } catch { return json({ ok: false, error: "Invalid package request." }, 400); }
+    const parsed = bodySchema.safeParse(body);
+    if (!parsed.success) return json({ ok: false, error: "Choose an available package." }, 400);
+    if (!await consumeRateLimits([{ key: `ai-package-select:${auth.uid}`, limit: 12, windowMs: 60_000 }])) return json({ ok: false, error: "Too many package changes. Wait a minute and retry." }, 429);
+    const now = Date.now();
+    let outcome = "cancelled";
+    if (parsed.data.action === "select") outcome = (await activateAiPackage(adminDb, auth.businessId, auth.uid, parsed.data.packageId, now, { minutes: parsed.data.expectedMinutes, validityDays: parsed.data.expectedValidityDays })).outcome;
+    else outcome = await cancelPendingAiPackage(adminDb, auth.businessId, auth.uid, now);
+    const business = await adminDb.collection("businesses").doc(auth.businessId).get();
+    return json({ ok: true, outcome, usage: await getBusinessUsage(adminDb, auth.businessId, business.data() ?? {}, now) });
+  } catch (error) {
+    if (error instanceof AiPackageError) return json({ ok: false, error: error.message }, error.status);
+    return json({ ok: false, error: "The package change could not be confirmed. Refresh to check your current package before retrying." }, 503);
+  }
+}
