@@ -23,12 +23,18 @@ const fixtures: Record<string, string> = {
       orderBy: (field, direction) => query([...filters, ["orderBy", field, direction]]),
       count: () => ({ get: async () => ({ data: () => ({ count: globalThis.__countQuery(filters) }) }) }),
     });
-    exports.adminDb = { collection: collection => ({ ...query([]), doc: () => ({
+    const ref = (collection, id) => ({
       get: async () => ({ data: () => collection === "users"
         ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
         : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true,
           sophieAgentName: globalThis.__aiOwnerBusinessAgentName }) }),
-    }) }) };
+      collection: name => ({ doc: childId => ref(collection + "/" + id + "/" + name, childId) }),
+      create: async record => {
+        if (globalThis.__ownerUsageFails) throw new Error("Usage store unavailable");
+        (globalThis.__ownerUsageSessions ??= []).push({ path: collection + "/" + id, record });
+      },
+    });
+    exports.adminDb = { collection: collection => ({ ...query([]), doc: id => ref(collection, id) }) };
   `,
   "lib/onboarding/server": `
     exports.requireBusinessMember = async request => {
@@ -170,11 +176,22 @@ test("browser voice starts only for the current owner and negotiates through the
   assert.equal(upstream.mock.callCount(), 0);
   const response = await POST(offer("owner"));
   assert.equal(response.status, 200);
+  assert.match(response.headers.get("x-sophie-usage-session") ?? "", /^[a-f0-9-]{36}$/);
   assert.equal(await response.text(), "v=0\r\nanswer");
   assert.equal(upstream.mock.callCount(), 1);
   process.env.AI_OWNER_VOICE_BRIDGE_URL = "http://bridge.example.test";
   assert.equal((await POST(offer("owner"))).status, 503);
   assert.equal(upstream.mock.callCount(), 1);
+});
+
+test("Talk to Sophie does not start an unmetered session when usage registration fails", async t => {
+  const state = globalThis as typeof globalThis & { __ownerUsageFails?: boolean };
+  setEnv(t, { AI_OWNER_VOICE_BRIDGE_URL: "http://127.0.0.1:18787", AI_VOICE_BRIDGE_SECRET: secret, AI_OWNER_VOICE_DEEPGRAM_ENABLED: "false" });
+  state.__ownerUsageFails = true;
+  t.after(() => { delete state.__ownerUsageFails; });
+  t.mock.method(globalThis, "fetch", async () => new Response("v=0\r\nanswer", { headers: { "Content-Type": "application/sdp" } }));
+  const { POST } = await import("../app/api/ai/owner-call/route");
+  assert.equal((await POST(offer("owner"))).status, 503);
 });
 
 test("knowledge search is offered to owner Sophie only when both flags are on", async (t) => {

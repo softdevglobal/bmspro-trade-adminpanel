@@ -1,4 +1,6 @@
 import "server-only";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
+import { offerType, SOFTWARE_PACKAGE_VALUE_AUD } from "./offers";
 
 import { adminDb } from "@/lib/firebase/admin";
 import { syncSubscriptionPlanStripeLink } from "@/lib/stripe/subscription-plan-prices";
@@ -49,6 +51,8 @@ function mapPlanDoc(id: string, data: DocumentData): SubscriptionPlan {
 
   return {
     id,
+    offerType: offerType(data),
+    aiMinutes: validAiMinutes(data.aiMinutes) ? data.aiMinutes : null,
     name: typeof data.name === "string" ? data.name : "Plan",
     price,
     priceLabel:
@@ -91,6 +95,7 @@ function mapPlanDoc(id: string, data: DocumentData): SubscriptionPlan {
 }
 
 function normalisePlanInput(input: SubscriptionPlanInput): Record<string, unknown> {
+  if (input.aiMinutes != null && !validAiMinutes(input.aiMinutes)) throw new Error("AI minutes must be a whole number between 0 and 10,000,000.");
   const billingCycle = normalizeBillingCycle(input.billingCycle);
   const validityDays = validityDaysForCycle(billingCycle);
   const price = Number.isFinite(input.price) ? input.price : 0;
@@ -101,6 +106,8 @@ function normalisePlanInput(input: SubscriptionPlanInput): Record<string, unknow
     priceLabel:
       input.priceLabel?.trim() || formatPriceLabel(price, billingCycle),
     staff: Number.isFinite(input.staff) ? input.staff : 5,
+    offerType: offerType(input),
+    aiMinutes: offerType(input) !== "software_only" && validAiMinutes(input.aiMinutes) ? input.aiMinutes : null,
     features: Array.isArray(input.features)
       ? input.features.filter((f) => typeof f === "string" && f.trim())
       : [],
@@ -310,6 +317,8 @@ export async function updateSubscriptionPlan(
 
   const existing = mapPlanDoc(snap.id, snap.data() ?? {});
   const merged: SubscriptionPlanInput = {
+    offerType: input.offerType ?? existing.offerType,
+    aiMinutes: input.aiMinutes !== undefined ? input.aiMinutes : existing.aiMinutes ?? null,
     name: input.name?.trim() || existing.name,
     price: input.price ?? existing.price,
     priceLabel: input.priceLabel ?? existing.priceLabel,
@@ -368,6 +377,10 @@ export function buildTenantSubscriptionFields(plan: SubscriptionPlan): {
   const periodMs = plan.validityDays * 24 * 60 * 60 * 1000;
 
   const businessPlan = {
+    offerType: offerType(plan),
+    aiMinutes: offerType(plan) === "ai_agent" && validAiMinutes(plan.aiMinutes) ? plan.aiMinutes : null,
+    softwareIncluded: offerType(plan) === "ai_agent",
+    softwareBundleValue: offerType(plan) === "ai_agent" ? SOFTWARE_PACKAGE_VALUE_AUD : null,
     id: plan.id,
     name: plan.name,
     price: plan.price,

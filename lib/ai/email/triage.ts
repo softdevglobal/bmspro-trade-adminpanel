@@ -1,6 +1,8 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import { taskUsage } from "@/lib/ai/usage/calculation";
+import { setUsageEvent, usageEventRef } from "@/lib/ai/usage/server";
 import { FieldValue, Timestamp, type DocumentData, type DocumentReference, type Firestore } from "firebase-admin/firestore";
 
 import type { AgentHandler } from "@/lib/ai/agent/agent";
@@ -214,7 +216,7 @@ export async function triageEmail(
     const precheckOutcome = (row.precheck as string | undefined) ?? "none";
     const waiting = status === "new" && precheckOutcome !== "blocked";
     const urgency: EmailUrgency | null = waiting ? (result?.urgency ?? "routine") : null;
-    await ref.set({
+    const completedRow = {
       businessId: event.businessId,
       connectionId: connection.id,
       messageId: event.entityId,
@@ -257,7 +259,19 @@ export async function triageEmail(
       ...(content ?? {}),
       ...row,
       updatedAt: Timestamp.fromMillis(now),
-    }, { merge: true });
+    };
+    // One service minute for a successful live email workflow. Approvals, sending,
+    // retrieval and retries belong to this same workflow, with no extra deduction.
+    if (!shadow && result && status !== "ignored" && !row.aiError) {
+      const usage = taskUsage("email", ref.id, now);
+      await db.runTransaction(async tx => {
+        const recorded = await tx.get(usageEventRef(db, event.businessId, usage));
+        if (!recorded.exists) setUsageEvent(tx, db, event.businessId, usage);
+        tx.set(ref, completedRow, { merge: true });
+      });
+    } else {
+      await ref.set(completedRow, { merge: true });
+    }
     await recordAgentAction(db, {
       businessId: event.businessId,
       eventId: event.id,

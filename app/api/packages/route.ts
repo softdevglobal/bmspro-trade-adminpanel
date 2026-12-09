@@ -10,6 +10,7 @@ import { enrichPlansWithBundledSms } from "@/lib/sms-packages/server";
 import type { SubscriptionPlanInput } from "@/lib/subscription-plans/types";
 import { validatePlanDescription } from "@/lib/subscription-plans/helpers";
 import { NextResponse } from "next/server";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
 
 export const runtime = "nodejs";
 
@@ -20,6 +21,10 @@ function parsePlanBody(
     return { ok: false, error: "Invalid request body." };
   }
   const raw = body as Record<string, unknown>;
+  if (raw.offerType !== undefined && (typeof raw.offerType !== "string" || !["software_only", "ai_agent", "legacy"].includes(raw.offerType))) return { ok: false, error: "Choose a valid package type." };
+  if (raw.aiMinutes !== undefined && raw.aiMinutes !== null && !validAiMinutes(raw.aiMinutes)) {
+    return { ok: false, error: "AI minutes must be a whole number between 0 and 10,000,000, or blank." };
+  }
   const name = typeof raw.name === "string" ? raw.name.trim() : "";
   if (!name) {
     return { ok: false, error: "Plan name is required." };
@@ -33,6 +38,8 @@ function parsePlanBody(
   return {
     ok: true,
     input: {
+      ...(raw.offerType !== undefined ? { offerType: raw.offerType as SubscriptionPlanInput["offerType"] } : {}),
+      ...(raw.aiMinutes !== undefined ? { aiMinutes: raw.aiMinutes as number | null } : {}),
       name,
       price:
         typeof raw.price === "number" && Number.isFinite(raw.price) ? raw.price : 0,

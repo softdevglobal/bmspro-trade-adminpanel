@@ -230,6 +230,20 @@ function pipeline(options: {
   return { db, table, deps, calls, row, audit, run: (event = EVENT) => triageEmail(deps, event, NOW) };
 }
 
+test("live email workflows record one service minute, excluding dry runs and failures", async () => {
+  const env = { ...ON, AI_EMAIL_TRIAGE_DRY_RUN: "false", AI_AGENT_DRY_RUN: "false" };
+  const live = pipeline({ deps: { env } });
+  await live.run();
+  await live.run();
+  const events = [...live.table("ai_usage_accounts/business-a/events").values()];
+  assert.equal(events.length, 1);
+  assert.equal(events[0].serviceMs, 60_000);
+  for (const p of [pipeline(), pipeline({ answer: "fail", deps: { env } })]) {
+    await p.run();
+    assert.equal(p.table("ai_usage_accounts/business-a/events").size, 0);
+  }
+});
+
 test("a new email is sorted in shadow mode: one triage row, one audit row, nothing acted on", async () => {
   const p = pipeline();
   assert.equal(await p.run(), "sorted:job_request");

@@ -444,6 +444,12 @@ for (const collection of ["account_activations", "security_rate_limits", "paymen
 }
 
 console.log("\nSales Agent and Super Agent link data is server-only (Admin SDK)");
+for (const [name, db] of [["owner", asOwnerA], ["other owner", asOwnerB], ["super admin", asSuperAdmin], ["anonymous", anonymous]]) {
+  for (const path of [`ai_usage_accounts/${BUSINESS_A}`, `ai_usage_accounts/${BUSINESS_A}/events/usage-1`, `ai_usage_accounts/${BUSINESS_A}/sessions/session-1`, `ai_usage_accounts/${BUSINESS_A}/allowance_history/change-1`, `ai_usage_accounts/${BUSINESS_A}/package_history/change-1`, `ai_usage_accounts/${BUSINESS_A}/periods/period-1`]) {
+    await expect(`${name} cannot read usage ledger ${path}`, assertFails(getDoc(doc(db, path))));
+    await expect(`${name} cannot alter usage ledger ${path}`, assertFails(setDoc(doc(db, path), { allowanceMinutes: 999999, serviceMs: 0 })));
+  }
+}
 for (const collection of ["internal_trade_sales_leads", "internal_sales_suppression", "internal_sales_outbound_leases", "ai_agent_link_actions", "ai_agent_link_outbox"]) {
   await expect("super admin client cannot read " + collection, assertFails(getDoc(doc(asSuperAdmin, collection, "any"))));
   await expect("super admin client cannot write " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));

@@ -1,6 +1,7 @@
 "use client";
 
 import { CheckoutConfirmModal } from "@/components/checkout-confirm-modal";
+import { PlanBundleDetails } from "@/components/plan-bundle-details";
 import { readJsonResponse } from "@/lib/api/read-json-response";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useTenantSubscription } from "@/lib/subscription/tenant-subscription-context";
@@ -352,6 +353,7 @@ function SubscriptionRenewalBanner({
             </div>
           </div>
 
+          <div className="mt-4"><PlanBundleDetails plan={subscription} /></div>
           <div className="mt-4 grid gap-3 sm:grid-cols-2">
             <div className="rounded-xl border border-outline-variant bg-surface-container-low px-3 py-2.5">
               <p className="font-body text-[10px] font-semibold uppercase tracking-wide text-on-surface-variant">
@@ -587,6 +589,7 @@ function PlanChangeCard({
           </div>
 
           <div className="mt-4">
+            <div className="mb-3"><PlanBundleDetails plan={plan} /></div>
             <p className="font-body text-[11px] font-medium uppercase tracking-[0.12em] text-on-surface-variant">
               Staff limit
             </p>

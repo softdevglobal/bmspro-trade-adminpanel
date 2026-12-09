@@ -3,6 +3,9 @@
 import { PlanBuildWizardShell, PLAN_WIZARD_FIELD_CLASS, PLAN_WIZARD_TEXTAREA_CLASS } from "@/components/plan-build-wizard-shell";
 import { PackageWizardStepIntro } from "@/components/package-wizard-step-intro";
 import { validatePlanDescription } from "@/lib/subscription-plans/helpers";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
+import { offerType, TRADE_OFFER_PRESETS, type OfferType } from "@/lib/subscription-plans/offers";
+import { PlanBundleDetails } from "@/components/plan-bundle-details";
 import {
   PLAN_THEME_OPTIONS,
   formatLimitLabel,
@@ -25,7 +28,7 @@ const PACKAGE_STEP_META: Record<PackageStep, { title: string; subtitle: string }
   },
   2: {
     title: "Limits & settings",
-    subtitle: "Staff limits, trial period, plan key, and bundled SMS package.",
+    subtitle: "AI minutes, staff limits, trial period, and bundled SMS package.",
   },
   3: {
     title: "Features & appearance",
@@ -43,10 +46,12 @@ function validatePackageStep(form: PackageFormState, step: PackageStep): string 
     const description = validatePlanDescription(form.description);
     return description.ok ? null : description.error;
   }
+  if (step === 2 && form.aiMinutes.trim() && !validAiMinutes(Number(form.aiMinutes))) return "AI minutes must be a whole number between 0 and 10,000,000.";
   return null;
 }
 
 export type PackageFormState = {
+  offerType: OfferType;
   name: string;
   price: string;
   priceLabel: string;
@@ -62,16 +67,18 @@ export type PackageFormState = {
   hidden: boolean;
   color: PlanThemeId;
   smsPackageId: string;
+  aiMinutes: string;
 };
 
 export const EMPTY_PACKAGE_FORM: PackageFormState = {
+  offerType: "software_only",
   name: "",
-  price: "99",
-  priceLabel: "AU$99/28-day",
-  staff: "1",
+  price: "29",
+  priceLabel: "AU$29/month",
+  staff: "5",
   unlimitedStaff: false,
   trialDays: "0",
-  plan_key: "SOLO",
+  plan_key: "SOFTWARE_STARTER",
   billingCycle: "monthly",
   description: "",
   featuresText:
@@ -81,10 +88,12 @@ export const EMPTY_PACKAGE_FORM: PackageFormState = {
   hidden: false,
   color: "blue",
   smsPackageId: "",
+  aiMinutes: "",
 };
 
 export function packageFormFromPlan(plan: SubscriptionPlan): PackageFormState {
   return {
+    offerType: offerType(plan),
     name: plan.name,
     price: String(plan.price),
     priceLabel: plan.priceLabel,
@@ -100,10 +109,13 @@ export function packageFormFromPlan(plan: SubscriptionPlan): PackageFormState {
     hidden: plan.hidden,
     color: (plan.color as PlanThemeId) || "blue",
     smsPackageId: plan.smsPackageId ?? "",
+    aiMinutes: plan.aiMinutes == null ? "" : String(plan.aiMinutes),
   };
 }
 
 export function validatePackageForm(form: PackageFormState): string | null {
+  const minutesError = validatePackageStep(form, 2);
+  if (minutesError) return minutesError;
   if (!form.name.trim()) return "Package name is required.";
   const description = validatePlanDescription(form.description);
   return description.ok ? null : description.error;
@@ -117,6 +129,7 @@ export function packageBodyFromForm(form: PackageFormState, id?: string) {
 
   return {
     ...(id ? { id } : {}),
+    offerType: form.offerType,
     name: form.name.trim(),
     price,
     priceLabel: form.priceLabel.trim() || autoLabel,
@@ -135,6 +148,7 @@ export function packageBodyFromForm(form: PackageFormState, id?: string) {
     color: form.color,
     icon: "inventory_2",
     smsPackageId: form.smsPackageId.trim() || null,
+    aiMinutes: form.offerType === "software_only" || form.aiMinutes.trim() === "" ? null : Number(form.aiMinutes),
   };
 }
 
@@ -273,6 +287,9 @@ export function PackageBuildModal({
 
       {step === 1 ? (
         <div className="space-y-4">
+          {!editingId && <div><FieldLabel>Start from an offer</FieldLabel><div className="mt-2 grid grid-cols-2 gap-2">{TRADE_OFFER_PRESETS.map(preset => <button key={preset.key} type="button" className="rounded-lg border border-outline-variant p-2 text-left font-body text-xs hover:border-primary" onClick={() => onFormChange({ ...form, offerType: preset.offerType, name: preset.name, price: String(preset.price), priceLabel: `AU$${preset.price}/month`, staff: String(preset.staff), unlimitedStaff: false, plan_key: preset.key, aiMinutes: preset.aiMinutes === null ? "" : String(preset.aiMinutes), billingCycle: "monthly", description: preset.description, color: preset.color })}>{preset.name}<span className="mt-1 block font-semibold">AU${preset.price}/month</span></button>)}</div></div>}
+          <label className="block"><FieldLabel>Package type</FieldLabel><select value={form.offerType} onChange={e => onFormChange({ ...form, offerType: e.target.value as OfferType, ...(e.target.value === "software_only" ? { aiMinutes: "" } : {}) })} className={PLAN_WIZARD_FIELD_CLASS}><option value="software_only">Software only</option><option value="ai_agent">AI Agent + software included free</option><option value="legacy">Legacy package</option></select></label>
+          <PlanBundleDetails plan={{ offerType: form.offerType, aiMinutes: form.aiMinutes.trim() ? Number(form.aiMinutes) : null }} />
           <label className="block">
             <FieldLabel required>Package name</FieldLabel>
             <input
@@ -346,6 +363,12 @@ export function PackageBuildModal({
 
       {step === 2 ? (
         <div className="space-y-6">
+          <label className="block">
+            <FieldLabel>Included AI service minutes</FieldLabel>
+            <input type="number" min="0" max="10000000" step="1" disabled={form.offerType === "software_only"} value={form.aiMinutes} onChange={e => set("aiMinutes", e.target.value)} placeholder={form.offerType === "software_only" ? "AI Agent not included" : "Not configured"} className={PLAN_WIZARD_FIELD_CLASS} />
+            <p className="mt-2 font-body text-[12px] text-on-surface-variant">Shared across business calls, Talk to Sophie and email. Renews every {validityDays} days without rollover. Leave blank to exclude this package from AI selection; 0 means no included minutes.</p>
+            <p className="mt-1 font-body text-[12px] text-on-surface-variant">Owners can activate the AI allowance without payment during this phase. Existing allowances keep their current values until renewal.</p>
+          </label>
           <div>
             <FieldLabel>Staff</FieldLabel>
             <div className="relative mt-1.5">
@@ -482,6 +505,7 @@ export function PackageBuildModal({
             <p className="mb-3 font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
               Live preview
             </p>
+            <div className="mb-3"><PlanBundleDetails plan={{ offerType: form.offerType, aiMinutes: form.aiMinutes.trim() ? Number(form.aiMinutes) : null }} /></div>
             <div className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
               <div
                 className={`relative bg-gradient-to-br ${planThemeGradient(form.color)} px-4 py-5 text-white`}
@@ -512,6 +536,7 @@ export function PackageBuildModal({
                       {selectedSmsPackage.name}
                     </span>
                   ) : null}
+                  {form.aiMinutes.trim() !== "" ? <span className="flex items-center gap-1"><span className="material-symbols-outlined text-[14px]">timer</span>{Number(form.aiMinutes).toLocaleString()} AI min</span> : null}
                 </div>
               </div>
               {form.description.trim() ? (

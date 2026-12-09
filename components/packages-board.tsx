@@ -19,6 +19,7 @@ import {
   planThemeSurface,
 } from "@/lib/subscription-plans/theme";
 import type { SubscriptionPlanDisplay } from "@/lib/subscription-plans/display";
+import { PlanBundleDetails } from "@/components/plan-bundle-details";
 import {
   formatBundledSmsInclusionLabel,
   SMS_BUNDLE_RENEWS_NOTE,
@@ -72,6 +73,7 @@ function PlanShowcaseCard({
               <span className="material-symbols-outlined text-[16px]">groups</span>
               {formatLimitLabel(plan.staff, "Staff", "Staff")}
             </span>
+            {plan.aiMinutes != null ? <span className="flex items-center gap-1.5"><span className="material-symbols-outlined text-[16px]">timer</span>{plan.aiMinutes.toLocaleString()} AI min</span> : null}
             {plan.bundledSmsPackage ? (
               <span className="flex items-center gap-1.5">
                 <span className="material-symbols-outlined text-[16px]">sms</span>
@@ -81,6 +83,7 @@ function PlanShowcaseCard({
           </div>
         </div>
         <div className={`${planThemeSurface(plan.color)} px-5 py-4`}>
+          <div className="mb-3"><PlanBundleDetails plan={plan} /></div>
           {plan.description ? (
             <p className="font-body text-[13px] leading-relaxed text-on-surface-variant">
               {plan.description}
@@ -167,6 +170,7 @@ function SummaryPlanCard({
             <span className="material-symbols-outlined text-[14px]">groups</span>
             {formatLimitLabel(plan.staff, "Staff", "Staff")}
           </span>
+          {plan.aiMinutes != null ? <span className="flex items-center gap-1"><span className="material-symbols-outlined text-[14px]">timer</span>{plan.aiMinutes.toLocaleString()} AI min</span> : null}
           {plan.bundledSmsPackage ? (
             <span className="flex items-center gap-1">
               <span className="material-symbols-outlined text-[14px]">sms</span>

@@ -227,9 +227,14 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     href: "/dashboard/subscription",
-    label: "Subscription",
+    label: "Packages",
     icon: "workspace_premium",
     businessOwner: true,
+    children: [
+      { href: "/dashboard/subscription", label: "Subscription", icon: "workspace_premium", businessOwner: true, exact: true },
+      { href: "/dashboard/subscription/ai-packages", label: "AI packages", icon: "inventory_2", businessOwner: true },
+      { href: "/dashboard/subscription/ai-usage", label: "AI time usage", icon: "timer", businessOwner: true },
+    ],
   },
   {
     href: "/dashboard/tenants",
@@ -277,6 +282,12 @@ const NAV_ITEMS: NavItem[] = [
         href: "/dashboard/packages/usage",
         label: "Usage & purchases",
         icon: "assignment",
+        superAdmin: true,
+      },
+      {
+        href: "/dashboard/packages/ai-usage",
+        label: "AI time usage",
+        icon: "timer",
         superAdmin: true,
       },
     ],
@@ -360,7 +371,7 @@ export function Sidebar({
         current.SMS ? current : { ...current, SMS: true },
       );
     }
-    if (pathname.startsWith("/dashboard/packages")) {
+    if (pathname.startsWith("/dashboard/packages") || pathname.startsWith("/dashboard/subscription")) {
       setOpenNavGroups((current) =>
         current.Packages ? current : { ...current, Packages: true },
       );
