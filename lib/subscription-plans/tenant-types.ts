@@ -12,6 +12,7 @@ export type BundledSmsSnapshot = {
 export type TenantSubscriptionSnapshot = {
   offerType?: import("./offers").OfferType;
   aiMinutes?: number | null;
+  includedSoftwarePackage?: import("./types").IncludedSoftwarePackage | null;
   planId: string | null;
   planName: string | null;
   planPriceLabel: string | null;

@@ -29,7 +29,7 @@ const STEP_COPY: Record<
   },
   3: {
     title: "Choose your plan",
-    description: "Choose an AI Agent package with the $29 software package included free, or software only.",
+    description: "Choose an AI Agent package with software included free, or software only.",
   },
 };
 

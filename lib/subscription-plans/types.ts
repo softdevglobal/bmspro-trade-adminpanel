@@ -2,9 +2,12 @@
 export const SUBSCRIPTION_PLANS_COLLECTION = "subscription_plans";
 
 export type BillingCycle = "weekly" | "monthly";
+export type IncludedSoftwarePackage = { id: string; name: string; price: number; priceLabel: string };
 
 export type SubscriptionPlan = {
   offerType?: import("./offers").OfferType;
+  includedSoftwarePlanId?: string | null;
+  includedSoftwarePackage?: IncludedSoftwarePackage | null;
   id: string;
   name: string;
   price: number;
@@ -32,6 +35,7 @@ export type SubscriptionPlan = {
 
 export type SubscriptionPlanInput = {
   offerType?: import("./offers").OfferType;
+  includedSoftwarePlanId?: string | null;
   name: string;
   price: number;
   priceLabel?: string;

@@ -273,10 +273,16 @@ const NAV_ITEMS: NavItem[] = [
     children: [
       {
         href: "/dashboard/packages",
-        label: "Subscription packages",
+        label: "Software packages",
         icon: "workspace_premium",
         superAdmin: true,
         exact: true,
+      },
+      {
+        href: "/dashboard/packages/ai",
+        label: "AI packages",
+        icon: "smart_toy",
+        superAdmin: true,
       },
       {
         href: "/dashboard/packages/usage",

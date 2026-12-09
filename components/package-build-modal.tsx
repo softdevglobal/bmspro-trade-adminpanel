@@ -2,9 +2,9 @@
 
 import { PlanBuildWizardShell, PLAN_WIZARD_FIELD_CLASS, PLAN_WIZARD_TEXTAREA_CLASS } from "@/components/plan-build-wizard-shell";
 import { PackageWizardStepIntro } from "@/components/package-wizard-step-intro";
-import { validatePlanDescription } from "@/lib/subscription-plans/helpers";
+import { validatePlanDescription, formatPriceLabel, isAutomaticPriceLabel } from "@/lib/subscription-plans/helpers";
 import { validAiMinutes } from "@/lib/ai/usage/packages";
-import { offerType, TRADE_OFFER_PRESETS, type OfferType } from "@/lib/subscription-plans/offers";
+import { offerType, type OfferType } from "@/lib/subscription-plans/offers";
 import { PlanBundleDetails } from "@/components/plan-bundle-details";
 import {
   PLAN_THEME_OPTIONS,
@@ -43,14 +43,18 @@ const PACKAGE_STEP_META: Record<PackageStep, { title: string; subtitle: string }
 function validatePackageStep(form: PackageFormState, step: PackageStep): string | null {
   if (step === 1) {
     if (!form.name.trim()) return "Package name is required.";
+    if (!form.price.trim() || !Number.isFinite(Number(form.price)) || Number(form.price) < 0) return "Enter a valid package price of zero or more.";
+    if (form.offerType === "ai_agent" && !form.includedSoftwarePlanId) return "Select the software package included free with this AI package.";
     const description = validatePlanDescription(form.description);
     return description.ok ? null : description.error;
   }
   if (step === 2 && form.aiMinutes.trim() && !validAiMinutes(Number(form.aiMinutes))) return "AI minutes must be a whole number between 0 and 10,000,000.";
+  if (step === 2 && form.offerType === "ai_agent" && !form.aiMinutes.trim()) return "Enter the included AI minutes for this package.";
   return null;
 }
 
 export type PackageFormState = {
+  includedSoftwarePlanId: string;
   offerType: OfferType;
   name: string;
   price: string;
@@ -71,14 +75,15 @@ export type PackageFormState = {
 };
 
 export const EMPTY_PACKAGE_FORM: PackageFormState = {
+  includedSoftwarePlanId: "",
   offerType: "software_only",
   name: "",
-  price: "29",
-  priceLabel: "AU$29/month",
+  price: "",
+  priceLabel: "",
   staff: "5",
   unlimitedStaff: false,
   trialDays: "0",
-  plan_key: "SOFTWARE_STARTER",
+  plan_key: "",
   billingCycle: "monthly",
   description: "",
   featuresText:
@@ -94,9 +99,10 @@ export const EMPTY_PACKAGE_FORM: PackageFormState = {
 export function packageFormFromPlan(plan: SubscriptionPlan): PackageFormState {
   return {
     offerType: offerType(plan),
+    includedSoftwarePlanId: plan.includedSoftwarePlanId ?? "",
     name: plan.name,
     price: String(plan.price),
-    priceLabel: plan.priceLabel,
+    priceLabel: isAutomaticPriceLabel(plan.priceLabel, plan.price, plan.billingCycle) ? "" : plan.priceLabel,
     staff: plan.staff < 0 ? "1" : String(plan.staff),
     unlimitedStaff: plan.staff < 0,
     trialDays: String(plan.trialDays),
@@ -114,6 +120,8 @@ export function packageFormFromPlan(plan: SubscriptionPlan): PackageFormState {
 }
 
 export function validatePackageForm(form: PackageFormState): string | null {
+  const basicError = validatePackageStep(form, 1);
+  if (basicError) return basicError;
   const minutesError = validatePackageStep(form, 2);
   if (minutesError) return minutesError;
   if (!form.name.trim()) return "Package name is required.";
@@ -123,13 +131,13 @@ export function validatePackageForm(form: PackageFormState): string | null {
 
 export function packageBodyFromForm(form: PackageFormState, id?: string) {
   const billingCycle = form.billingCycle;
-  const validityDays = billingCycle === "monthly" ? 28 : 7;
   const price = Number.parseFloat(form.price) || 0;
-  const autoLabel = `AU$${price}/${validityDays}-day`;
+  const autoLabel = formatPriceLabel(price, billingCycle);
 
   return {
     ...(id ? { id } : {}),
     offerType: form.offerType,
+    includedSoftwarePlanId: form.offerType === "ai_agent" ? form.includedSoftwarePlanId || null : null,
     name: form.name.trim(),
     price,
     priceLabel: form.priceLabel.trim() || autoLabel,
@@ -158,6 +166,7 @@ type Props = {
   form: PackageFormState;
   saving: boolean;
   smsPackages: SmsPackage[];
+  softwarePlans: SubscriptionPlan[];
   onClose: () => void;
   onSave: () => void;
   onFormChange: (next: PackageFormState) => void;
@@ -185,6 +194,7 @@ export function PackageBuildModal({
   form,
   saving,
   smsPackages,
+  softwarePlans,
   onClose,
   onSave,
   onFormChange,
@@ -201,9 +211,12 @@ export function PackageBuildModal({
   }, [open, editingId]);
 
   const validityDays = form.billingCycle === "monthly" ? 28 : 7;
+  const selectedSoftware = softwarePlans.find(plan => plan.id === form.includedSoftwarePlanId);
+  const bundlePreview = { offerType: form.offerType, aiMinutes: form.aiMinutes.trim() ? Number(form.aiMinutes) : null,
+    includedSoftwarePackage: selectedSoftware ? { id: selectedSoftware.id, name: selectedSoftware.name, price: selectedSoftware.price, priceLabel: selectedSoftware.priceLabel } : null };
   const previewPrice =
     form.priceLabel.trim() ||
-    `AU$${Number.parseFloat(form.price) || 0}/${validityDays}-day`;
+    formatPriceLabel(Number.parseFloat(form.price) || 0, form.billingCycle);
   const staffCount = form.unlimitedStaff
     ? -1
     : Number.parseInt(form.staff, 10) || 1;
@@ -264,8 +277,8 @@ export function PackageBuildModal({
   return (
     <PlanBuildWizardShell
       open={open}
-      title={editingId ? "Edit subscription package" : "Build new package"}
-      subtitle="Create a subscription plan for workshops."
+      title={`${editingId ? "Edit" : "Create"} ${form.offerType === "ai_agent" ? "AI" : "software"} package`}
+      subtitle={form.offerType === "ai_agent" ? "Set the AI price, included minutes and software bundle." : "Set the software package price, staff capacity and features."}
       step={step}
       maxStep={PACKAGE_MAX_STEP}
       stepError={stepError}
@@ -287,9 +300,9 @@ export function PackageBuildModal({
 
       {step === 1 ? (
         <div className="space-y-4">
-          {!editingId && <div><FieldLabel>Start from an offer</FieldLabel><div className="mt-2 grid grid-cols-2 gap-2">{TRADE_OFFER_PRESETS.map(preset => <button key={preset.key} type="button" className="rounded-lg border border-outline-variant p-2 text-left font-body text-xs hover:border-primary" onClick={() => onFormChange({ ...form, offerType: preset.offerType, name: preset.name, price: String(preset.price), priceLabel: `AU$${preset.price}/month`, staff: String(preset.staff), unlimitedStaff: false, plan_key: preset.key, aiMinutes: preset.aiMinutes === null ? "" : String(preset.aiMinutes), billingCycle: "monthly", description: preset.description, color: preset.color })}>{preset.name}<span className="mt-1 block font-semibold">AU${preset.price}/month</span></button>)}</div></div>}
           <label className="block"><FieldLabel>Package type</FieldLabel><select value={form.offerType} onChange={e => onFormChange({ ...form, offerType: e.target.value as OfferType, ...(e.target.value === "software_only" ? { aiMinutes: "" } : {}) })} className={PLAN_WIZARD_FIELD_CLASS}><option value="software_only">Software only</option><option value="ai_agent">AI Agent + software included free</option><option value="legacy">Legacy package</option></select></label>
-          <PlanBundleDetails plan={{ offerType: form.offerType, aiMinutes: form.aiMinutes.trim() ? Number(form.aiMinutes) : null }} />
+          {form.offerType === "ai_agent" && <label className="block"><FieldLabel required>Software package included free</FieldLabel><select value={form.includedSoftwarePlanId} onChange={e => set("includedSoftwarePlanId", e.target.value)} className={PLAN_WIZARD_FIELD_CLASS}><option value="">Choose a software package</option>{softwarePlans.filter(plan => plan.active || plan.id === form.includedSoftwarePlanId).map(plan => <option key={plan.id} value={plan.id}>{plan.name} — {plan.priceLabel}{!plan.active ? " (inactive)" : ""}</option>)}</select><p className="mt-2 font-body text-xs text-on-surface-variant">Included at no extra charge. The AI package price is the complete bundled price; staff capacity is not added twice.</p>{softwarePlans.length === 0 && <p className="mt-2 font-body text-xs text-error">Create a software package first.</p>}</label>}
+          <PlanBundleDetails plan={bundlePreview} />
           <label className="block">
             <FieldLabel required>Package name</FieldLabel>
             <input
@@ -304,6 +317,8 @@ export function PackageBuildModal({
               <FieldLabel required>Price (AUD)</FieldLabel>
               <input
                 type="number"
+                min="0"
+                step="0.01"
                 value={form.price}
                 onChange={(e) => set("price", e.target.value)}
                 className={PLAN_WIZARD_FIELD_CLASS}
@@ -314,7 +329,7 @@ export function PackageBuildModal({
               <input
                 value={form.priceLabel}
                 onChange={(e) => set("priceLabel", e.target.value)}
-                placeholder="AU$99/28-day"
+                placeholder="Leave blank to generate from the price"
                 className={PLAN_WIZARD_FIELD_CLASS}
               />
             </label>
@@ -505,7 +520,7 @@ export function PackageBuildModal({
             <p className="mb-3 font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
               Live preview
             </p>
-            <div className="mb-3"><PlanBundleDetails plan={{ offerType: form.offerType, aiMinutes: form.aiMinutes.trim() ? Number(form.aiMinutes) : null }} /></div>
+            <div className="mb-3"><PlanBundleDetails plan={bundlePreview} /></div>
             <div className="overflow-hidden rounded-2xl border border-outline-variant bg-surface shadow-sm">
               <div
                 className={`relative bg-gradient-to-br ${planThemeGradient(form.color)} px-4 py-5 text-white`}

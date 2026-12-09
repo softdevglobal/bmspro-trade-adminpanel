@@ -3,7 +3,8 @@ import test from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { PlanBundleDetails } from "../components/plan-bundle-details";
-import { offerType, onboardingPlanGroups, TRADE_OFFER_PRESETS } from "../lib/subscription-plans/offers";
+import { offerType, onboardingPlanGroups } from "../lib/subscription-plans/offers";
+import { TRADE_OFFER_PRESETS } from "../lib/subscription-plans/offer-seed-data";
 import { planTradeOfferSeed, seedTradeOffers } from "../lib/subscription-plans/seed-trade-offers";
 import { fakeFirestore } from "./fake-firestore";
 import { getBusinessUsage } from "../lib/ai/usage/server";
@@ -12,14 +13,23 @@ test("confirmed AI offers include one software bundle, five seats and the agreed
   const agents = TRADE_OFFER_PRESETS.filter(plan => plan.offerType === "ai_agent");
   assert.deepEqual(agents.map(plan => [plan.price, plan.aiMinutes, plan.staff]), [[299, 2000, 5], [399, 3000, 5], [599, 5000, 5]]);
   for (const plan of agents) {
-    const html = renderToStaticMarkup(createElement(PlanBundleDetails, { plan }));
-    assert.match(html, /AU\$29 software package included FREE/);
-    assert.match(html, /No additional \$29/);
+    const html = renderToStaticMarkup(createElement(PlanBundleDetails, { plan: { ...plan, includedSoftwarePackage: { id: "software", name: "Software Starter", price: 29, priceLabel: "AU$29/month" } } }));
+    assert.match(html, /Software Starter included FREE/);
+    assert.match(html, /AU\$29\/month software value/);
+    assert.match(html, /No additional software subscription/);
     assert.match(html, new RegExp(plan.aiMinutes.toLocaleString()));
   }
   const software = TRADE_OFFER_PRESETS[0];
   assert.equal(software.price, 29);
   assert.match(renderToStaticMarkup(createElement(PlanBundleDetails, { plan: software })), /AI Agent is not included/);
+});
+
+test("bundle labels use the selected software package and its actual catalogue value", () => {
+  const html = renderToStaticMarkup(createElement(PlanBundleDetails, { plan: { offerType: "ai_agent", aiMinutes: 4321,
+    includedSoftwarePackage: { id: "custom", name: "Business Suite", price: 79, priceLabel: "AU$79/month" } } }));
+  assert.match(html, /Business Suite included FREE/);
+  assert.match(html, /AU\$79\/month/);
+  assert.ok(!html.includes("$29"));
 });
 
 test("a historical $299 staff plan is never inferred to be an AI bundle", () => {

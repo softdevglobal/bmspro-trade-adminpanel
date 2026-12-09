@@ -20,6 +20,7 @@ import {
 } from "@/lib/subscription-plans/theme";
 import type { SubscriptionPlanDisplay } from "@/lib/subscription-plans/display";
 import { PlanBundleDetails } from "@/components/plan-bundle-details";
+import { offerType } from "@/lib/subscription-plans/offers";
 import {
   formatBundledSmsInclusionLabel,
   SMS_BUNDLE_RENEWS_NOTE,
@@ -186,9 +187,10 @@ function SummaryPlanCard({
   );
 }
 
-export function PackagesBoard() {
+export function PackagesBoard({ initialTab = "software" }: { initialTab?: "software" | "ai" }) {
   const { user } = useAuth();
   const [plans, setPlans] = useState<SubscriptionPlanDisplay[]>([]);
+  const [packageTab, setPackageTab] = useState<"software" | "ai">(initialTab);
   const [smsPackages, setSmsPackages] = useState<SmsPackage[]>([]);
   const [tenantCounts, setTenantCounts] = useState<Record<string, number>>({});
   const [loading, setLoading] = useState(true);
@@ -246,11 +248,12 @@ export function PackagesBoard() {
 
   function openCreate() {
     setEditingId(null);
-    setForm(EMPTY_PACKAGE_FORM);
+    setForm({ ...EMPTY_PACKAGE_FORM, offerType: packageTab === "ai" ? "ai_agent" : "software_only" });
     setModalOpen(true);
   }
 
   function openEdit(plan: SubscriptionPlan) {
+    setPackageTab(offerType(plan) === "ai_agent" ? "ai" : "software");
     setEditingId(plan.id);
     setForm(packageFormFromPlan(plan));
     setModalOpen(true);
@@ -281,6 +284,7 @@ export function PackagesBoard() {
         return;
       }
       setModalOpen(false);
+      setPackageTab(form.offerType === "ai_agent" ? "ai" : "software");
       await load();
     } catch {
       setError("Could not save package.");
@@ -319,9 +323,15 @@ export function PackagesBoard() {
     plans.find((plan) => plan.id === deleteTargetId)?.name?.trim() ||
     form.name.trim() ||
     "this package";
+  const softwarePlans = plans.filter(plan => offerType(plan) !== "ai_agent");
+  const aiPlans = plans.filter(plan => offerType(plan) === "ai_agent");
+  const visiblePlans = packageTab === "ai" ? aiPlans : softwarePlans;
 
   return (
     <div className="space-y-8">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Package type">
+        {(["software", "ai"] as const).map(tab => <button key={tab} type="button" aria-pressed={packageTab === tab} onClick={() => setPackageTab(tab)} className={`rounded-xl border px-4 py-2.5 font-body text-sm font-semibold ${packageTab === tab ? "border-primary bg-primary text-on-primary" : "border-outline-variant bg-surface text-on-surface-variant hover:bg-surface-container-low"}`}>{tab === "ai" ? "AI packages" : "Software packages"} ({tab === "ai" ? aiPlans.length : softwarePlans.length})</button>)}
+      </div>
       {error ? (
         <p className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 font-body text-[12px] font-semibold text-rose-700">
           {error}
@@ -340,14 +350,14 @@ export function PackagesBoard() {
           <section>
             <div className="mb-4">
               <h2 className="font-display text-[18px] font-semibold text-on-surface">
-                Subscription Packages
+                {packageTab === "ai" ? "AI Agent Packages" : "Software Packages"}
               </h2>
               <p className="mt-1 font-body text-[13px] text-on-surface-variant">
-                Manage subscription plans for workshops
+                {packageTab === "ai" ? "Create and edit AI packages, included minutes and free software bundles." : "Create and edit your software packages, prices and staff limits."}
               </p>
             </div>
             <div className="grid gap-3 lg:grid-cols-3">
-              {plans.map((plan) => (
+              {visiblePlans.map((plan) => (
                 <SummaryPlanCard
                   key={plan.id}
                   plan={plan}
@@ -362,7 +372,7 @@ export function PackagesBoard() {
           <section>
             <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <h2 className="font-display text-[18px] font-semibold text-on-surface">
-                Available Plans
+                {packageTab === "ai" ? "Available AI packages" : "Available software packages"}
               </h2>
               <button
                 type="button"
@@ -370,11 +380,11 @@ export function PackagesBoard() {
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1a1d24] px-4 py-2.5 font-body text-[13px] font-semibold text-white shadow-sm transition-colors hover:bg-[#2a2f3a]"
               >
                 <span className="material-symbols-outlined text-[18px]">add</span>
-                New Package
+                {packageTab === "ai" ? "New AI package" : "New software package"}
               </button>
             </div>
             <div className="grid gap-5 lg:grid-cols-3">
-              {plans.map((plan) => (
+              {visiblePlans.map((plan) => (
                 <PlanShowcaseCard
                   key={plan.id}
                   plan={plan}
@@ -382,6 +392,7 @@ export function PackagesBoard() {
                 />
               ))}
             </div>
+            {visiblePlans.length === 0 && <p className="rounded-xl border border-outline-variant bg-surface p-5 font-body text-sm text-on-surface-variant">No {packageTab === "ai" ? "AI" : "software"} packages yet. Use the button above to create one.</p>}
           </section>
         </>
       )}
@@ -392,6 +403,7 @@ export function PackagesBoard() {
         form={form}
         saving={saving}
         smsPackages={smsPackages}
+        softwarePlans={softwarePlans.filter(plan => plan.id !== editingId)}
         onClose={() => setModalOpen(false)}
         onSave={() => void handleSave()}
         onFormChange={setForm}

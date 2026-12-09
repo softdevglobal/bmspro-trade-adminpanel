@@ -71,7 +71,8 @@ test("AI package API authenticates reads and writes, rejects spoofed scope, and 
 
 test("the real package catalogue persists AI minutes, preserves omitted values and supports explicit clearing", async () => {
   const { createSubscriptionPlan, updateSubscriptionPlan, getSubscriptionPlanById } = await import("../lib/subscription-plans/server");
-  const plan = await createSubscriptionPlan({ name: "AI test", description: "AI package test", price: 99, staff: 1, billingCycle: "monthly", aiMinutes: 100 });
+  const software = await createSubscriptionPlan({ name: "Software", offerType: "software_only", description: "Software package", price: 29, staff: 5 });
+  const plan = await createSubscriptionPlan({ name: "AI test", includedSoftwarePlanId: software.id, description: "AI package test", price: 99, staff: 1, billingCycle: "monthly", aiMinutes: 100 });
   assert.equal(plan.aiMinutes, 100);
   await updateSubscriptionPlan(plan.id, { name: "AI test renamed" });
   assert.equal((await getSubscriptionPlanById(plan.id))?.aiMinutes, 100);
@@ -85,7 +86,8 @@ test("the real package catalogue persists AI minutes, preserves omitted values a
 
 test("onboarding subscription snapshots contain one AI base price and included software, not a second software subscription", async () => {
   const { buildTenantSubscriptionFields, createSubscriptionPlan } = await import("../lib/subscription-plans/server");
-  const plan = await createSubscriptionPlan({ name: "AI Agent Starter", offerType: "ai_agent", description: "Software included free", price: 299, staff: 5, billingCycle: "monthly", aiMinutes: 2000 });
+  const software = await createSubscriptionPlan({ name: "Software Starter", offerType: "software_only", description: "Software package", price: 29, staff: 5 });
+  const plan = await createSubscriptionPlan({ name: "AI Agent Starter", includedSoftwarePlanId: software.id, offerType: "ai_agent", description: "Software included free", price: 299, staff: 5, billingCycle: "monthly", aiMinutes: 2000 });
   const fields = buildTenantSubscriptionFields(plan);
   const snapshot = fields.business.plan as Record<string, unknown>;
   assert.equal(snapshot.price, 299);
@@ -94,4 +96,27 @@ test("onboarding subscription snapshots contain one AI base price and included s
   assert.equal(snapshot.aiMinutes, 2000);
   assert.equal(fields.business.staffLimit, 5);
   assert.equal(fields.ownerUser.planId, plan.id);
+});
+
+test("super-admin CRUD supports custom AI prices, minutes and included software without code presets", async () => {
+  const { createSubscriptionPlan, updateSubscriptionPlan, getSubscriptionPlanById, listSubscriptionPlans, deleteSubscriptionPlan } = await import("../lib/subscription-plans/server");
+  const software = await createSubscriptionPlan({ name: "Custom Software", offerType: "software_only", description: "Custom software features", price: 79, staff: 12 });
+  const ai = await createSubscriptionPlan({ name: "Custom Agent", offerType: "ai_agent", description: "Custom agent features", price: 479, aiMinutes: 4321, includedSoftwarePlanId: software.id, staff: 12 });
+  assert.equal(ai.price, 479);
+  assert.equal(ai.aiMinutes, 4321);
+  assert.equal(ai.includedSoftwarePlanId, software.id);
+  assert.equal(ai.includedSoftwarePackage?.price, 79);
+  await updateSubscriptionPlan(software.id, { price: 89 });
+  assert.equal((await getSubscriptionPlanById(ai.id))?.includedSoftwarePackage?.price, 89);
+  assert.equal((await getSubscriptionPlanById(ai.id))?.includedSoftwarePackage?.priceLabel, "AU$89/week");
+  assert.equal((await listSubscriptionPlans()).find(plan => plan.id === ai.id)?.includedSoftwarePackage?.price, 89);
+  assert.equal((await getSubscriptionPlanById(ai.id))?.price, 479);
+  await assert.rejects(deleteSubscriptionPlan(software.id), /included in an AI package/);
+  await assert.rejects(createSubscriptionPlan({ name: "Missing software", offerType: "ai_agent", description: "Invalid bundle", price: 499, aiMinutes: 5000, staff: 5 }), /Select the software/);
+  await assert.rejects(updateSubscriptionPlan(ai.id, { includedSoftwarePlanId: ai.id }), /include itself/);
+  await assert.rejects(createSubscriptionPlan({ name: "AI nesting", offerType: "ai_agent", description: "Invalid bundle", price: 499, aiMinutes: 5000, includedSoftwarePlanId: ai.id, staff: 5 }), /not another AI package/);
+  await updateSubscriptionPlan(ai.id, { price: 519, aiMinutes: 6000, active: false });
+  assert.equal((await getSubscriptionPlanById(ai.id))?.aiMinutes, 6000);
+  assert.equal(await deleteSubscriptionPlan(ai.id), true);
+  assert.equal(await deleteSubscriptionPlan(software.id), true);
 });
