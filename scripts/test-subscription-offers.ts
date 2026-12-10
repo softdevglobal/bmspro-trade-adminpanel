@@ -50,7 +50,8 @@ test("offer setup is idempotent and preserves legacy prices, seats and contracts
   assert.equal(preview.length, 4);
   assert.equal(table("subscription_plans").size, 2);
   await seedTradeOffers(db, true);
-  assert.equal(table("subscription_plans").size, 5);
+  assert.equal(table("subscription_plans").size, 2);
+  assert.equal(table("ai_subscription_plans").size, 3);
   assert.equal(table("subscription_plans").get("software-29")?.offerType, "software_only");
   assert.deepEqual(table("subscription_plans").get("legacy-299"), before);
   assert.equal((await seedTradeOffers(db, true)).length, 0);

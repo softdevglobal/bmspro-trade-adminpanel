@@ -1,5 +1,7 @@
 /** Firestore collection for sellable subscription packages. */
 export const SUBSCRIPTION_PLANS_COLLECTION = "subscription_plans";
+/** Isolated AI catalogue; never exposed by the public software-plan list. */
+export const AI_SUBSCRIPTION_PLANS_COLLECTION = "ai_subscription_plans";
 
 export type BillingCycle = "weekly" | "monthly";
 export type IncludedSoftwarePackage = { id: string; name: string; price: number; priceLabel: string };

@@ -10,6 +10,8 @@ export type BundledSmsSnapshot = {
 } | null;
 
 export type TenantSubscriptionSnapshot = {
+  hasAiPackage?: boolean;
+  softwareUpgrade?: import("./software-upgrade").SoftwareUpgrade | null;
   offerType?: import("./offers").OfferType;
   aiMinutes?: number | null;
   includedSoftwarePackage?: import("./types").IncludedSoftwarePackage | null;
@@ -45,6 +47,7 @@ export type TenantSubscriptionSnapshot = {
 };
 
 export type PlanChangeAssessment = {
+  purchaseKind?: "software_upgrade";
   direction: PlanChangeDirection;
   allowed: boolean;
   blockReason: string | null;
@@ -54,6 +57,7 @@ export type PlanChangeAssessment = {
 };
 
 export type AvailablePlanOption = SubscriptionPlanDisplay & {
+  purchaseKind?: "software_upgrade";
   direction: PlanChangeDirection;
   changeAllowed: boolean;
   blockReason: string | null;

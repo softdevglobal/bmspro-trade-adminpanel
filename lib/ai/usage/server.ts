@@ -42,7 +42,7 @@ export async function getBusinessUsage(db: Firestore, businessId: string, busine
   // Never display a partial balance as an accurate one.
   if (rows.size > 10_000) throw new Error("Usage period exceeds reporting limit");
   const override = validAiMinutes(settings.allowanceMinutes) ? settings.allowanceMinutes : null;
-  const allowance = override ?? enrollment?.package.minutes ?? null;
+  const allowance = override ?? (settings.sandboxBilling && enrollment && now >= enrollment.period.end ? 0 : enrollment?.package.minutes ?? null);
   return { ...summarizeUsage(businessId, String(business.businessName ?? business.name ?? businessId), period, allowance, rows.docs.map(doc => doc.data() as UsageEvent)),
     package: enrollment?.package ?? null, pendingPackage: enrollment?.pending ?? null, adminOverrideMinutes: override,
     allowanceSource: override !== null ? "admin_override" as const : enrollment ? "package" as const : "not_configured" as const };

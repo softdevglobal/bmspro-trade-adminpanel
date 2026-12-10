@@ -522,9 +522,9 @@ function PlanChangeCard({
   onChange: () => void;
 }) {
   const theme = planCardTheme(plan.color);
-  const featurePreview = planFeatureItems(plan);
+  const featurePreview = planFeatureItems(plan.purchaseKind === "software_upgrade" ? { ...plan, bundledSmsPackage: null } : plan);
   const directionLabel =
-    plan.direction === "upgrade"
+    plan.purchaseKind === "software_upgrade" ? "Upgrade software" : plan.direction === "upgrade"
       ? "Upgrade"
       : plan.direction === "downgrade"
         ? "Downgrade"
@@ -566,7 +566,7 @@ function PlanChangeCard({
                 </h3>
                 {isCurrent ? (
                   <span className="shrink-0 rounded-full bg-primary px-2.5 py-1 font-body text-[10px] font-bold uppercase tracking-wide text-on-primary">
-                    Current
+                    {plan.purchaseKind === "software_upgrade" ? "Current software" : "Current"}
                   </span>
                 ) : plan.popular ? (
                   <span
@@ -584,7 +584,7 @@ function PlanChangeCard({
               {plan.priceLabel}
             </p>
             <p className="mt-1 font-body text-[11px] text-on-surface-variant">
-              {formatRenewalLabel(plan.billingCycle, plan.validityDays)}
+              {plan.purchaseKind === "software_upgrade" ? `Additional charge every ${plan.validityDays} days` : formatRenewalLabel(plan.billingCycle, plan.validityDays)}
             </p>
           </div>
 
@@ -601,7 +601,7 @@ function PlanChangeCard({
             </p>
           </div>
 
-          {plan.description ? (
+          {plan.description && plan.purchaseKind !== "software_upgrade" ? (
             <p className="mt-3 line-clamp-2 break-words font-body text-[12px] leading-relaxed text-on-surface-variant">
               {plan.description}
             </p>
@@ -635,7 +635,7 @@ function PlanChangeCard({
                 <span className="material-symbols-outlined text-[18px]">
                   check_circle
                 </span>
-                Your current plan
+                {plan.purchaseKind === "software_upgrade" ? "Your current software tier" : "Your current plan"}
               </span>
             ) : (
               <button
@@ -659,7 +659,7 @@ function PlanChangeCard({
                           ? "arrow_downward"
                           : "arrow_upward"}
                       </span>
-                      {directionLabel} to this plan
+                      {plan.purchaseKind === "software_upgrade" ? directionLabel : `${directionLabel} to this plan`}
                     </span>
                     <span className="text-[11px] font-medium text-white/75">
                       {plan.priceLabel}
@@ -735,8 +735,8 @@ export function OwnerSubscriptionBoard() {
   }, [load]);
 
   useStripeCheckoutReturn({
-    onSuccess: () => {
-      setNotice("Subscription renewed successfully. Welcome back!");
+    onSuccess: (result) => {
+      setNotice(result.type === "software_upgrade" ? "Software upgrade activated. Your AI package and minutes are unchanged." : "Subscription renewed successfully. Welcome back!");
       void load();
       void refreshSubscriptionAccess();
     },
@@ -812,7 +812,7 @@ export function OwnerSubscriptionBoard() {
       const token = await user.getIdToken();
       const useStripe = stripeEnabled && isStripeCheckoutEnabled();
 
-      if (useStripe) {
+      if (useStripe || plan.purchaseKind === "software_upgrade") {
         const started = await startSubscriptionCheckout(plan.id);
         if (started) {
           redirecting = true;
@@ -922,6 +922,11 @@ export function OwnerSubscriptionBoard() {
         />
       ) : null}
 
+      {subscription?.hasAiPackage && <section className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 font-body text-[13px] text-emerald-950">
+        <p>Your AI package stays active when you buy a separate software tier. The software price is charged in full, with no deduction for the included Starter package. Staff limits replace the included allowance; they are not added together.</p>
+        {subscription.softwareUpgrade && <p className="mt-2 font-semibold">Current software: {subscription.softwareUpgrade.name} · {subscription.softwareUpgrade.priceLabel} · {subscription.staffLimit < 0 ? "Unlimited" : subscription.staffLimit} staff total · paid through {new Date(subscription.softwareUpgrade.periodEnd).toLocaleDateString()}.</p>}
+      </section>}
+
       {subscription &&
       subscription.staffLimit >= 0 &&
       subscription.staffCount > subscription.staffLimit ? (
@@ -971,7 +976,7 @@ export function OwnerSubscriptionBoard() {
             <PlanChangeCard
               key={plan.id}
               plan={plan}
-              isCurrent={plan.id === subscription?.planId}
+              isCurrent={plan.id === subscription?.planId || plan.id === subscription?.softwareUpgrade?.planId}
               changing={changingId === plan.id}
               onChange={() => requestPlanChange(plan)}
             />
@@ -987,7 +992,7 @@ export function OwnerSubscriptionBoard() {
       <CheckoutConfirmModal
         open={confirmPlan !== null}
         title={
-          confirmPlan?.direction === "downgrade"
+          confirmPlan?.purchaseKind === "software_upgrade" ? "Upgrade software — keep AI package" : confirmPlan?.direction === "downgrade"
             ? "Confirm downgrade"
             : confirmPlan?.direction === "upgrade"
               ? "Confirm upgrade"
@@ -996,6 +1001,7 @@ export function OwnerSubscriptionBoard() {
         description={
           confirmPlan
             ? (() => {
+                if (confirmPlan.purchaseKind === "software_upgrade") return `Buy ${confirmPlan.name} separately for AU$${confirmPlan.price} every ${confirmPlan.validityDays} days? Your staff limit becomes ${confirmPlan.staff < 0 ? "unlimited" : `${confirmPlan.staff} total`}. Your current AI package, AI minutes and SMS balance stay unchanged. This is an additional recurring software charge at the full listed price. You will be redirected to Stripe for payment.`;
                 const stripeNote =
                   stripeEnabled && isStripeCheckoutEnabled()
                     ? " You will be redirected to Stripe to complete payment."

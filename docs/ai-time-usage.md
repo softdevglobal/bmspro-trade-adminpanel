@@ -2,6 +2,8 @@
 
 Usage tracking does not collect payment, change Stripe subscriptions, charge overages or enforce usage limits. The onboarding catalogue below contains the separately confirmed offer prices.
 
+The [AI Stripe sandbox integration](ai-stripe-sandbox.md) replaces free selection when this server uses Stripe test keys, without a business ID allowlist. Its allowances follow verified paid invoice periods and do not renew lazily. The no-payment flow below remains available when sandbox checkout is disabled.
+
 ## Onboarding offer bundles
 
 The confirmed onboarding catalogue has Software Starter (AU$29, five staff seats, no AI Agent), AI Agent Starter (AU$299, 2,000 minutes), AI Agent Pro (AU$399, 3,000 minutes) and AI Agent Premium (AU$599, 5,000 minutes). Each AI offer includes the AU$29 software package free and five staff seats. The three AI prices are complete base prices, not add-ons to AU$29.

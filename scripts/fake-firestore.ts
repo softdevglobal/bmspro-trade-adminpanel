@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { FieldValue, Timestamp, type Firestore } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type Firestore, type DocumentSnapshot } from "firebase-admin/firestore";
 
 export type Row = Record<string, unknown>;
 
@@ -29,18 +29,21 @@ function deepMerge(target: Row, patch: Row): Row {
 
 export function fakeFirestore() {
   const tables = new Map<string, Map<string, Row>>();
+  const versions = new Map<string, number>();
   const table = (name: string) => {
     if (!tables.has(name)) tables.set(name, new Map());
     return tables.get(name)!;
   };
-  const snapshot = (collection: string, id: string) => {
+  const snapshot = (collection: string, id: string): DocumentSnapshot => {
     const data = table(collection).get(id);
-    return { id, exists: data !== undefined, get: (field: string) => data?.[field], data: () => (data ? { ...data } : undefined) };
+    return { id, ref: ref(collection, id), updateTime: Timestamp.fromMillis(versions.get(`${collection}/${id}`) ?? 0), exists: data !== undefined, get: (field: string) => data?.[field], data: () => (data ? { ...data } : undefined) } as unknown as DocumentSnapshot;
   };
   const write = (collection: string, id: string, data: Row, options?: { merge?: boolean }) => {
+    versions.set(`${collection}/${id}`, (versions.get(`${collection}/${id}`) ?? 0) + 1);
     table(collection).set(id, options?.merge ? deepMerge(table(collection).get(id) ?? {}, data) : { ...data });
   };
   const ref = (collection: string, id: string) => ({
+    path: `${collection}/${id}`,
     collectionName: collection,
     collection: (name: string): ReturnType<Firestore["collection"]> => collectionRef(`${collection}/${id}/${name}`) as unknown as ReturnType<Firestore["collection"]>,
     id,

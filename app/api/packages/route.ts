@@ -84,7 +84,7 @@ export async function GET(request: Request) {
     );
   }
 
-  const plans = await listSubscriptionPlans({
+  const plans = await listSubscriptionPlans({ includeAi: true,
     includeInactive: true,
     includeHidden: true,
   });

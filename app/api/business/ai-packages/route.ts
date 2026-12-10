@@ -1,11 +1,13 @@
 import { z } from "zod";
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
-import { SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
+import { AI_SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
 import { aiPackageFromPlan } from "@/lib/ai/usage/packages";
 import { activateAiPackage, AiPackageError, cancelPendingAiPackage } from "@/lib/ai/usage/package-server";
 import { getBusinessUsage } from "@/lib/ai/usage/server";
 import { consumeRateLimits } from "@/lib/security/rate-limit";
+import { aiSandboxEnabled } from "@/lib/stripe/ai-sandbox-config";
+import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -17,12 +19,15 @@ export async function GET(request: Request) {
   try {
     const [business, catalog] = await Promise.all([
       adminDb.collection("businesses").doc(auth.businessId).get(),
-      adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).select("name", "offerType", "aiMinutes", "billingCycle", "description", "color", "active", "hidden").get(),
+      adminDb.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).select("name", "offerType", "aiMinutes", "billingCycle", "description", "color", "active", "hidden", "price").get(),
     ]);
     if (!business.exists) return json({ ok: false, error: "Business not found." }, 404);
     const packages = catalog.docs.flatMap(doc => { const pkg = aiPackageFromPlan(doc.id, doc.data()); return pkg ? [pkg] : []; })
       .sort((a, b) => a.minutes - b.minutes || a.validityDays - b.validityDays || a.name.localeCompare(b.name));
-    return json({ ok: true, packages, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+    const sandbox = aiSandboxEnabled();
+    const account = (await adminDb.collection(AI_USAGE_COLLECTION).doc(auth.businessId).get()).data();
+    const prices = sandbox ? Object.fromEntries(catalog.docs.map(doc => [doc.id, { price: doc.data().price, billingCycle: doc.data().billingCycle }])) : undefined;
+    return json({ ok: true, packages, prices, sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
   } catch {
     return json({ ok: false, error: "Could not load AI packages. Please retry." }, 503);
   }
@@ -36,6 +41,7 @@ const bodySchema = z.discriminatedUnion("action", [
 export async function POST(request: Request) {
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  if (aiSandboxEnabled()) return json({ ok: false, error: "Use Stripe sandbox checkout to activate this package." }, 409);
   try {
     const raw = await request.text();
     if (raw.length > 2048) return json({ ok: false, error: "Invalid package request." }, 400);

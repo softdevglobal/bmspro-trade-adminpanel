@@ -43,9 +43,9 @@ const request = (body?: unknown, signedIn = true) => new Request("http://localho
 test("AI package API authenticates reads and writes, rejects spoofed scope, and activates without touching billing", async () => {
   fake.table("businesses").set("a", { ownerUid: "owner-a", businessName: "A", planId: "paid-plan", stripeSubscriptionId: "sub-existing", staffLimit: 5 });
   fake.table("businesses").set("other", { ownerUid: "other-owner" });
-  fake.table("subscription_plans").set("available", { name: "AI", aiMinutes: 100, billingCycle: "monthly", active: true, price: 999, stripePriceId: "price-existing" });
-  fake.table("subscription_plans").set("hidden", { name: "Hidden", aiMinutes: 200, hidden: true });
-  fake.table("subscription_plans").set("legacy", { name: "Legacy" });
+  fake.table("ai_subscription_plans").set("available", { name: "AI", aiMinutes: 100, billingCycle: "monthly", active: true, price: 999, stripePriceId: "price-existing" });
+  fake.table("ai_subscription_plans").set("hidden", { name: "Hidden", aiMinutes: 200, hidden: true });
+  fake.table("ai_subscription_plans").set("legacy", { name: "Legacy" });
   const { GET, POST } = await import("../app/api/business/ai-packages/route");
   assert.equal((await GET(request(undefined, false))).status, 401);
   assert.equal((await POST(request({ action: "cancel_pending" }, false))).status, 401);
@@ -109,7 +109,10 @@ test("super-admin CRUD supports custom AI prices, minutes and included software 
   await updateSubscriptionPlan(software.id, { price: 89 });
   assert.equal((await getSubscriptionPlanById(ai.id))?.includedSoftwarePackage?.price, 89);
   assert.equal((await getSubscriptionPlanById(ai.id))?.includedSoftwarePackage?.priceLabel, "AU$89/week");
-  assert.equal((await listSubscriptionPlans()).find(plan => plan.id === ai.id)?.includedSoftwarePackage?.price, 89);
+  assert.equal((await listSubscriptionPlans({ includeAi: true })).find(plan => plan.id === ai.id)?.includedSoftwarePackage?.price, 89);
+  assert.ok(!(await listSubscriptionPlans()).some(plan => plan.id === ai.id));
+  assert.ok(fake.table("ai_subscription_plans").has(ai.id));
+  assert.ok(!fake.table("subscription_plans").has(ai.id));
   assert.equal((await getSubscriptionPlanById(ai.id))?.price, 479);
   await assert.rejects(deleteSubscriptionPlan(software.id), /included in an AI package/);
   await assert.rejects(createSubscriptionPlan({ name: "Missing software", offerType: "ai_agent", description: "Invalid bundle", price: 499, aiMinutes: 5000, staff: 5 }), /Select the software/);
