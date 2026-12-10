@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
 import { DemoTimesPanel } from "./sales/demo-times-panel";
+import { BlockedContactsPanel } from "./sales/blocked-contacts-panel";
 import { PilotControlsPanel } from "./sales/pilot-controls-panel";
 import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
 import { LeadFormModal } from "./sales/lead-form-modal";
@@ -198,6 +199,7 @@ export function TradeSalesBoard() {
     )}
 
     <DemoTimesPanel api={api} agent={agent} onMessage={setMessage} />
+    <BlockedContactsPanel api={api} revision={loadedAt} onMessage={setMessage} onChanged={() => load()} />
     <PilotControlsPanel api={api} onMessage={setMessage} onChanged={() => void loadAgent()} />
 
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">

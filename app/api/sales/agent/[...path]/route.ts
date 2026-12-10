@@ -6,11 +6,11 @@ export const dynamic = "force-dynamic";
 
 /**
  * Sales Agent controls for Trade super admins, forwarded to Command Center's /sales/trade API:
- * GET settings, POST settings/pause, GET tasks (due follow-ups), POST tasks/:taskId/done.
+ * GET settings, POST settings/pause, GET tasks (due follow-ups), POST tasks/:taskId/done, GET suppressions (do not call list).
  */
 function upstreamPath(method: string, path: string[]): string | null {
   const [first, second, third] = path;
-  if (method === "GET" && path.length === 1 && (first === "settings" || first === "tasks")) return `/${first}`;
+  if (method === "GET" && path.length === 1 && (first === "settings" || first === "tasks" || first === "suppressions")) return `/${first}`;
   if (method === "POST" && path.length === 2 && first === "settings" && second === "pause") return "/settings/pause";
   if (method === "POST" && path.length === 3 && first === "tasks" && third === "done" && /^[0-9a-f-]{36}$/.test(second ?? "")) return `/tasks/${second}/done`;
   return null;
