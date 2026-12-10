@@ -1,4 +1,6 @@
 "use client";
+import { AI_PACKAGE_REQUIRED } from "@/lib/ai/package-access-message";
+import { AiPackageRequiredNotice } from "@/components/ai-settings-gate";
 
 import { useAuth } from "@/lib/auth/auth-context";
 import { useState } from "react";
@@ -109,7 +111,7 @@ export function BusinessAiBookingSettings({ enabled, jobsEnabled, loading = fals
               onChange={(next) => { setJobsValue(next); setSaved(false); setError(null); }}
             />
           </div>
-          {error ? <p role="alert" className="font-body text-[12px] text-error">{error}</p> : null}
+          {error ? error === AI_PACKAGE_REQUIRED ? <AiPackageRequiredNotice /> : <p role="alert" className="font-body text-[12px] text-error">{error}</p> : null}
           {saved ? <p role="status" className="font-body text-[12px] text-primary">Booking permissions saved.</p> : null}
           <button
             type="button"

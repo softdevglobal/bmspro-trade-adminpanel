@@ -6,6 +6,9 @@
  */
 
 import { parseSlotCapacityInput } from "@/lib/calendar/slot-capacity";
+import { adminDb } from "@/lib/firebase/admin";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { aiPackageRequiredBody } from "@/lib/ai/package-access-message";
 import { parseOpenDays, parseWorkingHoursInput } from "@/lib/calendar/working-hours";
 import {
   mergeModuleSettings,
@@ -120,6 +123,11 @@ export async function PATCH(request: Request) {
   }
 
   const raw = (body ?? {}) as Record<string, unknown>;
+  if ("sophieBookingAuthority" in raw || "sophieJobAuthority" in raw) {
+    try {
+      if (!await hasActiveAiPackage(adminDb, auth.businessId)) return NextResponse.json({ ok: false, ...aiPackageRequiredBody }, { status: 403 });
+    } catch { return NextResponse.json({ ok: false, error: "Could not check your AI package. Please retry." }, { status: 503 }); }
+  }
   const updates: {
     businessName?: string | null;
     businessAddress?: string | null;

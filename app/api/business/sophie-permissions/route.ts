@@ -4,6 +4,8 @@ import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
 import { isTenantAccessAllowed } from "@/lib/onboarding/business-status";
 import { AGENT_VOICES } from "@/lib/ai/agent-identity";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { aiPackageRequiredBody } from "@/lib/ai/package-access-message";
 
 export const runtime = "nodejs";
 
@@ -29,6 +31,7 @@ export async function PATCH(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
+    if (!await hasActiveAiPackage(adminDb, auth.businessId)) return json(aiPackageRequiredBody, 403);
     const values = permissions.safeParse(await request.json().catch(() => null));
     if (!values.success) return json({ error: "Enter valid assistant permissions." }, 400);
     const business = adminDb.collection("businesses").doc(auth.businessId);
