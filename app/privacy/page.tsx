@@ -1,5 +1,5 @@
 import { Callout, LegalDocument, LegalList, LegalSection } from "@/components/legal-shell";
-import { LEGAL_LAST_UPDATED, PRIVACY_CONTACT, PRODUCT_NAME } from "@/lib/legal/site";
+import { PRIVACY_CONTACT, PRODUCT_NAME } from "@/lib/legal/site";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -21,6 +21,7 @@ const TOC = [
   { id: "collect", title: "What we collect", icon: "inventory_2" },
   { id: "gmail", title: "Your Gmail account", icon: "mail" },
   { id: "use", title: "How we use it", icon: "tune" },
+  { id: "ai", title: "AI and automated features", icon: "psychology_alt" },
   { id: "share", title: "Who we share with", icon: "diversity_3" },
   { id: "security", title: "How we protect it", icon: "shield_lock" },
   { id: "retention", title: "Keeping and deleting", icon: "auto_delete" },
@@ -60,7 +61,7 @@ export default function PrivacyPolicyPage() {
       eyebrow="Privacy Policy"
       title="Your business and your email stay yours"
       intro={`${PRODUCT_NAME} helps trade businesses manage site inspections, quotations, jobs, invoices, customers and email. This policy explains what we handle, why, and the choices you have.`}
-      updated={LEGAL_LAST_UPDATED}
+      updated="11 December 2026"
       glance={GLANCE}
       toc={TOC}
     >
@@ -165,6 +166,18 @@ export default function PrivacyPolicyPage() {
         <p className="font-semibold text-on-surface">We do not sell personal information.</p>
       </LegalSection>
 
+      <LegalSection id="ai" icon="psychology_alt" title="AI and automated features">
+        <p>
+          Where a business has access to and enables an AI assistant, its configured features can help handle enquiries and prepare replies or summaries. Availability and the actions the assistant is allowed to take depend on the business&rsquo;s setup.
+        </p>
+        <p>
+          Depending on the feature, the information used can include contact details, what you tell the business in a call or message, and relevant enquiry, booking or job details. The assistant uses that information to help the business respond or prepare a record of the interaction. This section does not change the limits on how we use Google user data described above.
+        </p>
+        <p>
+          If an assistant gives you incorrect information or you want a person to look at an outcome, contact the business directly. You can also use the contact details below to ask about information held by BMS Pro Trade or to raise a privacy concern.
+        </p>
+      </LegalSection>
+
       <LegalSection id="share" icon="diversity_3" title="Who we share information with">
         <p>
           Only with service providers that run the platform for us and are bound
@@ -226,7 +239,7 @@ export default function PrivacyPolicyPage() {
           hold about you, or ask a question or make a complaint about how we
           handle it, by contacting us below. If you are in Australia, we handle
           personal information in line with the Australian Privacy Principles.
-          Customers of a business can also contact that business directly.
+          Customers of a business can also contact that business directly. If you raise a privacy complaint with us, we will review it and explain our response. If you are not satisfied, you can contact the <a className={link} href="https://www.oaic.gov.au/privacy/privacy-complaints">Office of the Australian Information Commissioner</a>.
         </p>
       </LegalSection>
 
