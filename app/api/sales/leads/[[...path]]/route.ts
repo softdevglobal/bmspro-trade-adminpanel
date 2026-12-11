@@ -9,13 +9,14 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
   if (!access.ok) return Response.json({ error: access.error }, { status: access.status });
   if (!access.isSuperAdmin) return Response.json({ error: "Super-admin access required." }, { status: 403 });
   const { path = [] } = await context.params;
-  // Paths: none (list or create), /:id (edit or delete), and /:id/<action>: timeline and call-readiness (read),
-  // dncr-check and suppress (save).
-  const READ_ACTIONS = ["timeline", "call-readiness"], WRITE_ACTIONS = ["dncr-check", "suppress"];
+  // Paths: none (list or create), /:id (edit or delete), and /:id/<action>. Each action allows only the methods listed here.
+  const ACTION_METHODS: Record<string, readonly string[]> = {
+    timeline: ["GET"], "call-readiness": ["GET"], "dncr-check": ["POST"], suppress: ["POST"], unsuppress: ["POST"], handoff: ["GET", "POST"], "provision-request": ["POST"],
+  };
   const action = path.length === 2 ? path[1] : "";
-  const readAction = READ_ACTIONS.includes(action), writeAction = WRITE_ACTIONS.includes(action);
-  if (path.length > 2 || (path.length === 2 && !readAction && !writeAction) || (path.length >= 1 && !/^[a-f0-9]{64}$/.test(path[0]))) return Response.json({ error: "Invalid lead path." }, { status: 400 });
-  if (readAction ? request.method !== "GET" : writeAction ? request.method !== "POST" : (["PATCH", "DELETE"].includes(request.method)) !== (path.length === 1)) return Response.json({ error: "Unsupported sales action." }, { status: 405 });
+  const known = Object.hasOwn(ACTION_METHODS, action);
+  if (path.length > 2 || (path.length === 2 && !known) || (path.length >= 1 && !/^[a-f0-9]{64}$/.test(path[0]))) return Response.json({ error: "Invalid lead path." }, { status: 400 });
+  if (known ? !ACTION_METHODS[action]!.includes(request.method) : (["PATCH", "DELETE"].includes(request.method)) !== (path.length === 1)) return Response.json({ error: "Unsupported sales action." }, { status: 405 });
   try {
     const base = commandCentreBackendUrl(process.env.COMMAND_CENTRE_BACKEND_URL ?? process.env.NEXT_PUBLIC_COMMAND_CENTRE_BACKEND_URL, process.env.NODE_ENV !== "production");
     const url = new URL(`${base}/sales/trade/leads${path.length ? `/${path.join("/")}` : ""}`);
