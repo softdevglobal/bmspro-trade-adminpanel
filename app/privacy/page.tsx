@@ -1,5 +1,5 @@
 import { Callout, LegalDocument, LegalList, LegalSection } from "@/components/legal-shell";
-import { LEGAL_LAST_UPDATED, PRIVACY_CONTACT, PRODUCT_NAME } from "@/lib/legal/site";
+import { PRIVACY_CONTACT, PRODUCT_NAME } from "@/lib/legal/site";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -61,7 +61,7 @@ export default function PrivacyPolicyPage() {
       eyebrow="Privacy Policy"
       title="Your business and your email stay yours"
       intro={`${PRODUCT_NAME} helps trade businesses manage site inspections, quotations, jobs, invoices, customers and email. This policy explains what we handle, why, and the choices you have.`}
-      updated={LEGAL_LAST_UPDATED}
+      updated="11 December 2026"
       glance={GLANCE}
       toc={TOC}
     >
