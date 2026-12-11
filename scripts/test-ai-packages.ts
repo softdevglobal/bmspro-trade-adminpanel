@@ -14,10 +14,10 @@ function fixture() {
   const fake = fakeFirestore();
   const business = { ownerUid: "owner-a", businessName: "A", subscriptionPeriodStart: start, subscriptionPeriodEnd: end, planId: "paid-plan", stripeSubscriptionId: "sub-existing", staffLimit: 5, smsMessageLimit: 100 };
   fake.table("businesses").set("a", { ...business });
-  fake.table("subscription_plans").set("small", { name: "Small", aiMinutes: 100, billingCycle: "monthly", active: true });
-  fake.table("subscription_plans").set("large", { name: "Large", aiMinutes: 200, billingCycle: "monthly", active: true });
-  fake.table("subscription_plans").set("weekly", { name: "Weekly", aiMinutes: 50, billingCycle: "weekly", active: true });
-  fake.table("subscription_plans").set("tiny", { name: "Tiny", aiMinutes: 50, billingCycle: "monthly", active: true });
+  fake.table("ai_subscription_plans").set("small", { name: "Small", aiMinutes: 100, billingCycle: "monthly", active: true });
+  fake.table("ai_subscription_plans").set("large", { name: "Large", aiMinutes: 200, billingCycle: "monthly", active: true });
+  fake.table("ai_subscription_plans").set("weekly", { name: "Weekly", aiMinutes: 50, billingCycle: "weekly", active: true });
+  fake.table("ai_subscription_plans").set("tiny", { name: "Tiny", aiMinutes: 50, billingCycle: "monthly", active: true });
   const usage = (at = now) => getBusinessUsage(fake.db, "a", business, at);
   const select = (id: string, at = now) => activateAiPackage(fake.db, "a", "owner-a", id, at);
   const record = async (id: string, at: number) => fake.db.runTransaction(async tx => { setUsageEvent(tx, fake.db, "a", taskUsage("email", id, at)); });
@@ -99,7 +99,7 @@ test("cycle changes wait for the boundary and missed renewals keep a stable anch
 test("catalogue edits apply at renewal, not halfway through a selected package", async () => {
   const f = fixture();
   await f.select("small");
-  f.table("subscription_plans").get("small")!.aiMinutes = 300;
+  f.table("ai_subscription_plans").get("small")!.aiMinutes = 300;
   assert.equal((await f.usage()).allowanceMinutes, 100);
   assert.equal((await f.usage(end)).allowanceMinutes, 300);
 });
@@ -107,8 +107,8 @@ test("catalogue edits apply at renewal, not halfway through a selected package",
 test("unavailable pending packages cannot be activated at renewal; archived current packages retain their snapshot", async () => {
   const f = fixture();
   await f.select("small"); await f.select("tiny");
-  f.table("subscription_plans").get("tiny")!.hidden = true;
-  f.table("subscription_plans").delete("small");
+  f.table("ai_subscription_plans").get("tiny")!.hidden = true;
+  f.table("ai_subscription_plans").delete("small");
   const after = await f.usage(end);
   assert.equal(after.package?.id, "small");
   assert.equal(after.allowanceMinutes, 100);
@@ -141,7 +141,7 @@ test("ownership, availability and stale-catalogue checks reject unsafe changes",
   const f = fixture();
   await assert.rejects(activateAiPackage(f.db, "a", "other-owner", "small", now), /owner access/);
   await assert.rejects(activateAiPackage(f.db, "other-business", "owner-a", "small", now), /owner access/);
-  f.table("subscription_plans").get("tiny")!.active = false;
+  f.table("ai_subscription_plans").get("tiny")!.active = false;
   await assert.rejects(f.select("tiny"), /no longer available/);
   await assert.rejects(activateAiPackage(f.db, "a", "owner-a", "small", now, { minutes: 99, validityDays: 28 }), /changed since/);
   assert.equal(f.table("ai_usage_accounts").size, 0);

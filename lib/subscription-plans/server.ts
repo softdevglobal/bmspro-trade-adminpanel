@@ -22,6 +22,7 @@ import {
 import { normalizePlanThemeId } from "@/lib/subscription-plans/theme";
 import {
   SUBSCRIPTION_PLANS_COLLECTION,
+  AI_SUBSCRIPTION_PLANS_COLLECTION,
   type SubscriptionPlan,
   type SubscriptionPlanInput,
   type IncludedSoftwarePackage,
@@ -137,11 +138,14 @@ function normalisePlanInput(input: SubscriptionPlanInput, software: IncludedSoft
 }
 
 export async function listSubscriptionPlans(options?: {
+  includeAi?: boolean;
   includeInactive?: boolean;
   includeHidden?: boolean;
 }): Promise<SubscriptionPlan[]> {
   const snap = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).get();
-  let plans = snap.docs.map((doc) => mapPlanDoc(doc.id, doc.data() ?? {}));
+  const aiSnap = options?.includeAi ? await adminDb.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).get() : null;
+  const softwareDocs = snap.docs.filter(doc => offerType(doc.data()) !== "ai_agent");
+  let plans = [...softwareDocs, ...(aiSnap?.docs ?? [])].map(doc => mapPlanDoc(doc.id, doc.data() ?? {}));
   const documents = new Map(snap.docs.map(doc => [doc.id, doc.data()]));
   plans = plans.map(plan => offerType(plan) === "ai_agent" && plan.includedSoftwarePlanId
     ? { ...plan, includedSoftwarePackage: softwarePackageSummary(plan.includedSoftwarePlanId, documents.get(plan.includedSoftwarePlanId)) ?? plan.includedSoftwarePackage ?? null }
@@ -158,16 +162,18 @@ export async function listSubscriptionPlans(options?: {
   return plans;
 }
 
+async function findPlanSnapshot(planId: string) {
+  const software = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(planId).get();
+  return software.exists ? software : adminDb.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).doc(planId).get();
+}
+
 export async function getSubscriptionPlanById(
   planId: string,
 ): Promise<SubscriptionPlan | null> {
   const trimmed = planId.trim();
   if (!trimmed) return null;
 
-  const snap = await adminDb
-    .collection(SUBSCRIPTION_PLANS_COLLECTION)
-    .doc(trimmed)
-    .get();
+  const snap = await findPlanSnapshot(trimmed);
   if (!snap.exists) return null;
   const plan = mapPlanDoc(snap.id, snap.data() ?? {});
   if (offerType(plan) === "ai_agent" && plan.includedSoftwarePlanId) {
@@ -325,7 +331,7 @@ export async function createSubscriptionPlan(
     throw new Error(description.error);
   }
 
-  const ref = adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc();
+  const ref = adminDb.collection(offerType(input) === "ai_agent" ? AI_SUBSCRIPTION_PLANS_COLLECTION : SUBSCRIPTION_PLANS_COLLECTION).doc();
   const baseInput: SubscriptionPlanInput = {
     ...input,
     name,
@@ -344,8 +350,8 @@ export async function updateSubscriptionPlan(
   planId: string,
   input: Partial<SubscriptionPlanInput>,
 ): Promise<SubscriptionPlan | null> {
-  const ref = adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(planId);
-  const snap = await ref.get();
+  const snap = await findPlanSnapshot(planId);
+  const ref = snap.ref;
   if (!snap.exists) return null;
 
   const existing = mapPlanDoc(snap.id, snap.data() ?? {});
@@ -380,19 +386,28 @@ export async function updateSubscriptionPlan(
   }
   merged.description = description.value;
 
-  await ref.update({
-    ...normalisePlanInput(merged, await resolveIncludedSoftware(merged, existing)),
-    ...REMOVE_STRIPE_CATALOG_FIELDS,
-  });
-  const updated = await ref.get();
+  const normalized = normalisePlanInput(merged, await resolveIncludedSoftware(merged, existing));
+  const target = adminDb.collection(offerType(merged) === "ai_agent" ? AI_SUBSCRIPTION_PLANS_COLLECTION : SUBSCRIPTION_PLANS_COLLECTION).doc(planId);
+  if (target.path !== ref.path) {
+    await adminDb.runTransaction(async tx => {
+      const [current, destination] = await Promise.all([tx.get(ref), tx.get(target)]);
+      if (!current.exists || !current.updateTime?.isEqual(snap.updateTime!)) throw new Error("Package changed. Refresh and try again.");
+      if (destination.exists) throw new Error("A package with this ID already exists in the destination catalogue.");
+      tx.create(target, { ...current.data(), ...normalized, stripePriceId: null, stripeProductId: null });
+      tx.delete(ref);
+    });
+  } else {
+    await ref.update({ ...normalized, ...REMOVE_STRIPE_CATALOG_FIELDS });
+  }
+  const updated = await target.get();
   return mapPlanDoc(planId, updated.data() ?? {});
 }
 
 export async function deleteSubscriptionPlan(planId: string): Promise<boolean> {
-  const ref = adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(planId);
-  const snap = await ref.get();
+  const snap = await findPlanSnapshot(planId);
+  const ref = snap.ref;
   if (!snap.exists) return false;
-  const references = await adminDb.collection(SUBSCRIPTION_PLANS_COLLECTION).where("includedSoftwarePlanId", "==", planId).limit(1).get();
+  const references = await adminDb.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).where("includedSoftwarePlanId", "==", planId).limit(1).get();
   if (references.docs.length) throw new Error("This software package is included in an AI package. Update those bundles or hide the software package instead.");
   await ref.delete();
   return true;

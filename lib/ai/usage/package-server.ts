@@ -1,7 +1,7 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
 import type { DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
-import { SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
+import { AI_SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
 import { AI_USAGE_COLLECTION } from "./collections";
 import { usagePeriod } from "./calculation";
 import { aiPackageFromPlan, renewAiPackage, selectAiPackage, type AiPackageEnrollment } from "./packages";
@@ -18,9 +18,9 @@ function history(tx: Transaction, ref: DocumentReference, action: string, enroll
 /** Reads only; callers must finish all transaction reads before committing this result. */
 async function advance(db: Firestore, tx: Transaction, enrollment: AiPackageEnrollment, now: number) {
   if (now < enrollment.period.end) return enrollment;
-  const current = (await tx.get(db.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(enrollment.package.id))).data();
+  const current = (await tx.get(db.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).doc(enrollment.package.id))).data();
   const pending = enrollment.pending
-    ? (await tx.get(db.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(enrollment.pending.id))).data()
+    ? (await tx.get(db.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).doc(enrollment.pending.id))).data()
     : null;
   const availablePending = pending && enrollment.pending ? aiPackageFromPlan(enrollment.pending.id, pending) : null;
   // Archiving a catalogue entry prevents new selection but does not revoke an
@@ -38,9 +38,10 @@ function commitRenewal(tx: Transaction, ref: DocumentReference, old: AiPackageEn
 export async function getAiPackageAccount(db: Firestore, businessId: string, now: number): Promise<Account> {
   const ref = db.collection(AI_USAGE_COLLECTION).doc(businessId);
   const initial = (await ref.get()).data() as Account | undefined;
-  if (!initial?.packageEnrollment || now < initial.packageEnrollment.period.end) return initial ?? {};
+  if (initial?.sandboxBilling || !initial?.packageEnrollment || now < initial.packageEnrollment.period.end) return initial ?? {};
   return db.runTransaction(async tx => {
     const account = (await tx.get(ref)).data() as Account | undefined ?? {};
+    if (account.sandboxBilling) return account;
     const old = account.packageEnrollment;
     if (!old || now < old.period.end) return account;
     const next = await advance(db, tx, old, now);
@@ -75,7 +76,8 @@ export async function activateAiPackage(db: Firestore, businessId: string, owner
     const business = (await tx.get(db.collection("businesses").doc(businessId))).data();
     if (!business || business.ownerUid !== ownerUid) throw new AiPackageError("Business owner access required.", 403);
     const account = ((await tx.get(ref)).data() ?? {}) as Account;
-    const plan = (await tx.get(db.collection(SUBSCRIPTION_PLANS_COLLECTION).doc(packageId))).data();
+    if (account.sandboxBilling) throw new AiPackageError("Manage this AI sandbox subscription through Stripe.", 409);
+    const plan = (await tx.get(db.collection(AI_SUBSCRIPTION_PLANS_COLLECTION).doc(packageId))).data();
     const target = plan ? aiPackageFromPlan(packageId, plan) : null;
     if (!target) throw new AiPackageError("This AI package is no longer available. Refresh and choose another.", 409);
     if (expected && (expected.minutes !== target.minutes || expected.validityDays !== target.validityDays)) throw new AiPackageError("This AI package changed since you opened the page. Refresh and review its allowance before activating.", 409);
@@ -95,6 +97,7 @@ export async function cancelPendingAiPackage(db: Firestore, businessId: string, 
     const business = (await tx.get(db.collection("businesses").doc(businessId))).data();
     if (!business || business.ownerUid !== ownerUid) throw new AiPackageError("Business owner access required.", 403);
     const account = ((await tx.get(ref)).data() ?? {}) as Account;
+    if (account.sandboxBilling) throw new AiPackageError("Manage this AI sandbox subscription through Stripe.", 409);
     const old = account.packageEnrollment;
     if (!old) return "unchanged";
     const current = await advance(db, tx, old, now);

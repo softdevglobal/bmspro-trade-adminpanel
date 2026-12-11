@@ -3,7 +3,7 @@ import type { Firestore } from "firebase-admin/firestore";
 import { FieldValue } from "firebase-admin/firestore";
 import { offerType } from "./offers";
 import { TRADE_OFFER_PRESETS } from "./offer-seed-data";
-import { SUBSCRIPTION_PLANS_COLLECTION } from "./types";
+import { SUBSCRIPTION_PLANS_COLLECTION, AI_SUBSCRIPTION_PLANS_COLLECTION } from "./types";
 import { softwarePackageSummary } from "./software-bundle";
 import type { IncludedSoftwarePackage } from "./types";
 
@@ -52,17 +52,21 @@ export function planTradeOfferSeed(rows: RecordRow[]): Change[] {
 
 export async function seedTradeOffers(db: Firestore, apply = false) {
   const collection = db.collection(SUBSCRIPTION_PLANS_COLLECTION);
-  const snapshot = await collection.get();
-  const changes = planTradeOfferSeed(snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() })));
+  const aiCollection = db.collection(AI_SUBSCRIPTION_PLANS_COLLECTION);
+  const [snapshot, aiSnapshot] = await Promise.all([collection.get(), aiCollection.get()]);
+  if (snapshot.docs.some(doc => offerType(doc.data()) === "ai_agent")) throw new Error("Migrate AI plans to ai_subscription_plans before seeding.");
+  const rows = [...snapshot.docs, ...aiSnapshot.docs].map(doc => ({ id: doc.id, data: doc.data() }));
+  const changes = planTradeOfferSeed(rows);
+  const targetFor = (change: Change) => db.collection(offerType(change.action === "create" ? change.data : change.expected!) === "ai_agent" ? AI_SUBSCRIPTION_PLANS_COLLECTION : SUBSCRIPTION_PLANS_COLLECTION);
   if (apply && changes.length) await db.runTransaction(async tx => {
     // Check all preconditions before writing. A concurrent catalogue edit aborts
     // instead of changing prices, limits or availability behind the operator.
     for (const change of changes) {
-      const current = await tx.get(collection.doc(change.id));
+      const current = await tx.get(targetFor(change).doc(change.id));
       if (change.action === "create" ? current.exists : !current.exists || fingerprint(current.data() ?? {}) !== fingerprint(change.expected!)) throw new Error("Catalogue changed during preparation. Re-run the preview.");
     }
     for (const change of changes) {
-      const ref = collection.doc(change.id);
+      const ref = targetFor(change).doc(change.id);
       if (change.action === "create") tx.create(ref, { ...change.data, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
       else tx.update(ref, { ...change.data, updatedAt: FieldValue.serverTimestamp() });
     }

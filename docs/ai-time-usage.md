@@ -1,6 +1,10 @@
 # AI service-time tracking
 
+AI settings now require an active AI package. The business settings AI section shows an activation warning and links to `/dashboard/subscription/ai-packages` for software-only owners. Voice permissions, AI booking/job permissions and email automation settings also enforce this server-side, returning HTTP 403 with `code: AI_PACKAGE_REQUIRED`. Existing software settings and non-AI email connection settings remain accessible. A manual minutes override or an enabled voice permission does not grant package access. This settings guard is separate from comprehensive enforcement across call execution, tools and background workers.
+
 Usage tracking does not collect payment, change Stripe subscriptions, charge overages or enforce usage limits. The onboarding catalogue below contains the separately confirmed offer prices.
+
+The [AI Stripe sandbox integration](ai-stripe-sandbox.md) replaces free selection when this server uses Stripe test keys, without a business ID allowlist. Its allowances follow verified paid invoice periods and do not renew lazily. The no-payment flow below remains available when sandbox checkout is disabled.
 
 ## Onboarding offer bundles
 

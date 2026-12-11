@@ -19,6 +19,7 @@ import { SettingsIdentityHero } from "@/components/settings-identity-hero";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { SophieVoicePermissions } from "@/components/sophie-voice-permissions";
+import { AiSettingsGate } from "@/components/ai-settings-gate";
 import { SettingsSection } from "@/components/settings-section";
 import type { BusinessProfilePlan } from "@/lib/onboarding/server";
 import type { BusinessWorkingHours } from "@/lib/calendar/working-hours";
@@ -273,18 +274,20 @@ export function BusinessSettingsPanel() {
       />
 
       <SettingsSection title={`${agentLabel} settings`} icon="smart_toy">
-        <div className="space-y-5">
-          <BusinessAiBookingSettings
-            enabled={meta.sophieBookingAuthority}
-            jobsEnabled={meta.sophieJobAuthority}
-            loading={metaLoading}
-            onSaved={handleSophieBookingAuthoritySaved}
-          />
-          <div className="border-t border-outline-variant/50 pt-5">
-            <SophieVoicePermissions />
+        <AiSettingsGate>
+          <div className="space-y-5">
+            <BusinessAiBookingSettings
+              enabled={meta.sophieBookingAuthority}
+              jobsEnabled={meta.sophieJobAuthority}
+              loading={metaLoading}
+              onSaved={handleSophieBookingAuthoritySaved}
+            />
+            <div className="border-t border-outline-variant/50 pt-5">
+              <SophieVoicePermissions />
+            </div>
+            <EmailSophieSettings />
           </div>
-          <EmailSophieSettings />
-        </div>
+        </AiSettingsGate>
       </SettingsSection>
       <BusinessGstSettings />
       <BusinessPaymentsSettings />

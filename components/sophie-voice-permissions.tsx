@@ -8,6 +8,8 @@ import { AGENT_VOICES, agentVoiceMedia } from "@/lib/ai/agent-identity";
 import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
 import { useAgentName } from "@/lib/business/use-agent-name";
 import { withAgentName } from "@/lib/ai/agent-identity";
+import { AI_PACKAGE_REQUIRED } from "@/lib/ai/package-access-message";
+import { AiPackageRequiredNotice } from "@/components/ai-settings-gate";
 
 type Permission = "sophieTalkEnabled" | "sophieLiveListenEnabled" | "sophieMissedCallbacksEnabled" | "sophieInvoiceCallsEnabled";
 const options: { key: Permission; label: string; description: string }[] = [
@@ -184,7 +186,7 @@ export function SophieVoicePermissions() {
           {hours.start >= hours.end && <p role="alert" className="text-xs text-error">The end time must be later than the start time.</p>}
         </div>
         {saving && <p role="status" className="text-xs text-on-surface-variant">Saving permissions…</p>}
-        {error && <p role="alert" className="text-xs text-error">{error}</p>}
+        {error && (error === AI_PACKAGE_REQUIRED ? <AiPackageRequiredNotice /> : <p role="alert" className="text-xs text-error">{error}</p>)}
       </div>
     </div>
   );
