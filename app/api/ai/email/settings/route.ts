@@ -26,6 +26,8 @@ import {
 import { groundedTrial } from "@/lib/ai/email/grounded-trial";
 import { requireSophieOwner } from "@/lib/ai/owner-call/auth";
 import { adminDb } from "@/lib/firebase/admin";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { aiPackageRequiredBody } from "@/lib/ai/package-access-message";
 
 export const runtime = "nodejs";
 
@@ -163,6 +165,7 @@ export async function GET(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
+    if (!await hasActiveAiPackage(adminDb, auth.businessId)) return json(aiPackageRequiredBody, 403);
     if (!emailTriageAvailable()) return json({ available: false });
     const settings = await getEmailSettings(adminDb, auth.businessId);
     const [safetyText, suggestion] = await Promise.all([
@@ -185,6 +188,7 @@ export async function PATCH(request: Request) {
   try {
     const auth = await requireSophieOwner(request);
     if (!auth.ok) return json({ error: auth.error }, auth.status);
+    if (!await hasActiveAiPackage(adminDb, auth.businessId)) return json(aiPackageRequiredBody, 403);
     if (!emailTriageAvailable()) return json({ error: "Email sorting isn't available yet." }, 404);
     const patch = patchSchema.safeParse(await request.json().catch(() => null));
     if (!patch.success) return json({ error: "Enter valid email settings." }, 400);

@@ -11,6 +11,7 @@ import {
 } from "@/lib/stripe/billing";
 import { resolveBusinessOwnerInfo } from "@/lib/catalog/tenant-package-usage";
 import { getStripe } from "@/lib/stripe/client";
+import { confirmSoftwareUpgradeSession } from "./software-upgrade";
 
 const FULFILLED_SESSIONS = "stripe_fulfilled_sessions";
 
@@ -185,7 +186,7 @@ export async function confirmCheckoutSessionForBusiness(
   businessId: string,
 ): Promise<{
   alreadyFulfilled: boolean;
-  type: "sms_topup" | "subscription" | "skipped";
+  type: "sms_topup" | "subscription" | "software_upgrade" | "skipped";
 }> {
   const trimmedId = sessionId.trim();
   if (!trimmedId) {
@@ -207,6 +208,10 @@ export async function confirmCheckoutSessionForBusiness(
 
   if (!isCheckoutSessionComplete(session)) {
     throw new Error("Payment is not complete yet. Please wait and refresh.");
+  }
+
+  if (session.metadata?.type === "software_upgrade") {
+    return { type: "software_upgrade", alreadyFulfilled: await confirmSoftwareUpgradeSession(session, businessId) };
   }
 
   const type = resolveCheckoutSessionType(session);

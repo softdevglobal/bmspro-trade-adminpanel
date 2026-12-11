@@ -6,7 +6,7 @@
 
 import assert from "node:assert/strict";
 
-import { FieldValue, Timestamp, type Firestore } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type Firestore, type DocumentSnapshot } from "firebase-admin/firestore";
 
 export type Row = Record<string, unknown>;
 
@@ -29,19 +29,23 @@ function deepMerge(target: Row, patch: Row): Row {
 
 export function fakeFirestore() {
   const tables = new Map<string, Map<string, Row>>();
+  const versions = new Map<string, number>();
   const table = (name: string) => {
     if (!tables.has(name)) tables.set(name, new Map());
     return tables.get(name)!;
   };
-  const snapshot = (collection: string, id: string) => {
+  const snapshot = (collection: string, id: string): DocumentSnapshot => {
     const data = table(collection).get(id);
-    return { id, exists: data !== undefined, data: () => (data ? { ...data } : undefined) };
+    return { id, ref: ref(collection, id), updateTime: Timestamp.fromMillis(versions.get(`${collection}/${id}`) ?? 0), exists: data !== undefined, get: (field: string) => data?.[field], data: () => (data ? { ...data } : undefined) } as unknown as DocumentSnapshot;
   };
   const write = (collection: string, id: string, data: Row, options?: { merge?: boolean }) => {
+    versions.set(`${collection}/${id}`, (versions.get(`${collection}/${id}`) ?? 0) + 1);
     table(collection).set(id, options?.merge ? deepMerge(table(collection).get(id) ?? {}, data) : { ...data });
   };
   const ref = (collection: string, id: string) => ({
-    collection,
+    path: `${collection}/${id}`,
+    collectionName: collection,
+    collection: (name: string): ReturnType<Firestore["collection"]> => collectionRef(`${collection}/${id}/${name}`) as unknown as ReturnType<Firestore["collection"]>,
     id,
     async get() { return snapshot(collection, id); },
     async create(data: Row) {
@@ -49,6 +53,10 @@ export function fakeFirestore() {
       write(collection, id, data);
     },
     async set(data: Row, options?: { merge?: boolean }) { write(collection, id, data, options); },
+    async update(data: Row) {
+      assert.ok(table(collection).has(id), "update of a missing document");
+      write(collection, id, data, { merge: true });
+    },
     async delete() { table(collection).delete(id); },
   });
   type Ref = ReturnType<typeof ref>;
@@ -71,41 +79,55 @@ export function fakeFirestore() {
         if (op === "in") return Array.isArray(value) && value.includes(left);
         if (op === "<") return typeof left === "number" && left < (right as number);
         if (op === ">") return typeof left === "number" && left > (right as number);
+        if (op === ">=") return typeof left === "number" && left >= (right as number);
         throw new Error(`Unsupported operator ${op}`);
       }));
       if (order) {
         const value = (row: Row) => millis(row[order.field]) as number;
         rows.sort(([, a], [, b]) => (order.desc ? value(b) - value(a) : value(a) - value(b)));
       }
-      return { docs: rows.slice(0, max).map(([id, row]) => ({ id, ref: ref(collection, id), data: () => ({ ...row }) })) };
+      return { size: Math.min(rows.length, max), docs: rows.slice(0, max).map(([id, row]) => ({ id, ref: ref(collection, id), data: () => ({ ...row }) })) };
     },
   });
   let queue: Promise<unknown> = Promise.resolve();
+  let nextId = 0;
+  const collectionRef = (name: string) => ({
+    doc: (id = `auto-${++nextId}`) => ref(name, id),
+    where: (field: string, op: string, value: unknown) => query(name, [], null, Infinity).where(field, op, value),
+    get: () => query(name, [], null, Infinity).get(),
+    select: (...fields: string[]) => ({
+      async get() {
+        const result = await query(name, [], null, Infinity).get();
+        return { ...result, docs: result.docs.map(doc => ({ ...doc, data: () => Object.fromEntries(fields.filter(field => doc.data()[field] !== undefined).map(field => [field, doc.data()[field]])) })) };
+      },
+    }),
+  });
   const db = {
     batch() {
       const writes: (() => void)[] = [];
       return {
-        set: (target: Ref, data: Row, options?: { merge?: boolean }) => { writes.push(() => write(target.collection, target.id, data, options)); },
-        delete: (target: Ref) => { writes.push(() => { table(target.collection).delete(target.id); }); },
+        set: (target: Ref, data: Row, options?: { merge?: boolean }) => { writes.push(() => write(target.collectionName, target.id, data, options)); },
+        delete: (target: Ref) => { writes.push(() => { table(target.collectionName).delete(target.id); }); },
         async commit() { for (const apply of writes) apply(); },
       };
     },
-    collection: (name: string) => ({
-      doc: (id: string) => ref(name, id),
-      where: (field: string, op: string, value: unknown) => query(name, [], null, Infinity).where(field, op, value),
-    }),
+    collection: collectionRef,
     runTransaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
       const result = queue.then(async () => {
         const writes: (() => void)[] = [];
         const tx = {
-          get: async (target: Ref) => snapshot(target.collection, target.id),
+          get: async (target: Ref) => snapshot(target.collectionName, target.id),
+          create: (target: Ref, data: Row) => {
+            assert.ok(!table(target.collectionName).has(target.id), "create of an existing document");
+            writes.push(() => write(target.collectionName, target.id, data));
+          },
           update: (target: Ref, patch: Row) => writes.push(() => {
-            assert.ok(table(target.collection).has(target.id), "update of a missing document");
-            write(target.collection, target.id, patch, { merge: true });
+            assert.ok(table(target.collectionName).has(target.id), "update of a missing document");
+            write(target.collectionName, target.id, patch, { merge: true });
           }),
           set: (target: Ref, data: Row, options?: { merge?: boolean }) =>
-            writes.push(() => write(target.collection, target.id, data, options)),
-          delete: (target: Ref) => writes.push(() => { table(target.collection).delete(target.id); }),
+            writes.push(() => write(target.collectionName, target.id, data, options)),
+          delete: (target: Ref) => writes.push(() => { table(target.collectionName).delete(target.id); }),
         };
         const value = await run(tx);
         for (const apply of writes) apply();

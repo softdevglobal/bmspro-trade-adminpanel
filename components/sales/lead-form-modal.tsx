@@ -2,11 +2,12 @@
 
 import { AnimatePresence, motion } from "framer-motion";
 import { useMemo, useRef, useState } from "react";
+import { z } from "zod";
 import { BUSINESS_TYPES } from "@/lib/onboarding/types";
 import { DateTimeFields, Icon, nowIn, selectArrowStyle, timeOptions, usePageScrollLock, type Lead, type LeadInput, type SalesApi } from "./sales-shared";
 
 const AUSTRALIAN_ZONES = ["Australia/Sydney", "Australia/Melbourne", "Australia/Brisbane", "Australia/Adelaide", "Australia/Darwin", "Australia/Perth", "Australia/Hobart"];
-const NEXT_ACTION_TIMES = timeOptions(6 * 60, 22 * 60);
+const NEXT_ACTION_TIMES = timeOptions(0, 24 * 60, 1);
 const TRADE_IDS: string[] = BUSINESS_TYPES.filter(type => type.id !== "Other").map(type => type.id);
 const SOURCES = [
   { id: "Website", icon: "language" }, { id: "Referral", icon: "group" }, { id: "Phone call", icon: "call" }, { id: "Event", icon: "event" },
@@ -103,6 +104,7 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
   const [otherSource, setOtherSource] = useState(() => Boolean(lead && lead.source && !SOURCE_IDS.includes(lead.source)));
   const [dueDate, setDueDate] = useState(() => lead ? localParts(lead.nextActionAt).date : daysFromToday(1));
   const [dueTime, setDueTime] = useState(() => lead ? localParts(lead.nextActionAt).time : "09:00");
+  const originalDue = useMemo(() => lead ? localParts(lead.nextActionAt) : null, [lead]);
   const [step, setStep] = useState<Step>(0), [direction, setDirection] = useState(1);
   const [saving, setSaving] = useState(false), [error, setError] = useState("");
   // The same key is reused if a new lead's save is retried, so it is never created twice.
@@ -123,10 +125,14 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
     else { setOtherSource(false); set("source", id); }
   }
 
+  let phone = draft.phone.trim().replace(/[\s().-]/g, "");
+  if (phone.startsWith("00")) phone = `+${phone.slice(2)}`;
+  if (/^0[23478]\d{8}$/.test(phone)) phone = `+61${phone.slice(1)}`;
+  if (/^61[23478]\d{8}$/.test(phone)) phone = `+${phone}`;
   const problems: [string | null, string | null, string | null] = [
-    !draft.businessName.trim() ? "Add the business name." : !draft.location.trim() ? "Add the service area." : !draft.tradeType.trim() ? (otherTrade ? "Type the trade." : "Choose the trade.") : !draft.source.trim() ? (otherSource ? "Type where the lead came from." : "Choose where the lead came from.") : null,
-    !draft.phone.trim() && !draft.email.trim() ? "Add a phone number or an email." : null,
-    !draft.nextAction.trim() ? "Say what to do next." : !dueDate || !dueTime ? "Choose when it is due." : null,
+    !draft.businessName.trim() ? "Add the business name." : draft.businessName.trim().length > 160 ? "Keep the business name within 160 characters." : !draft.location.trim() ? "Add the service area." : draft.location.trim().length > 160 ? "Keep the service area within 160 characters." : !draft.tradeType.trim() ? (otherTrade ? "Type the trade." : "Choose the trade.") : draft.tradeType.trim().length > 80 ? "Keep the trade within 80 characters." : !draft.source.trim() ? (otherSource ? "Type where the lead came from." : "Choose where the lead came from.") : draft.source.trim().length > 80 ? "Keep the lead source within 80 characters." : null,
+    !phone && !draft.email.trim() ? "Add a phone number or an email." : draft.contactName.trim().length > 120 ? "Keep the contact name within 120 characters." : phone && !/^\+[1-9]\d{6,14}$/.test(phone) ? "Enter a valid international phone number, for example +61412345678." : draft.email.trim() && !z.string().email().max(254).safeParse(draft.email.trim()).success ? "Enter a valid email address." : null,
+    !draft.nextAction.trim() ? "Say what to do next." : draft.nextAction.trim().length > 500 ? "Keep the next action within 500 characters." : draft.notes.trim().length > 4000 ? "Keep notes within 4,000 characters." : !dueDate || !dueTime ? "Choose when it is due." : null,
   ];
 
   function show(target: Step, message = "") {
@@ -141,14 +147,16 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault(); if (saving) return;
-    if (!lead && step < 2) { goTo((step + 1) as Step); return; }
+    if (step < 2) { goTo((step + 1) as Step); return; }
     const firstProblem = problems.findIndex(problem => problem !== null);
     if (firstProblem !== -1) { show(firstProblem as Step, problems[firstProblem]!); return; }
     const due = new Date(`${dueDate}T${dueTime}`);
     if (Number.isNaN(due.getTime())) { show(2, "Choose a valid due date and time."); return; }
     setSaving(true); setError("");
     try {
-      const input = { ...draft, nextActionAt: due.toISOString() };
+      // An unrelated edit must not round the original instant to the minute.
+      const nextActionAt = lead && originalDue?.date === dueDate && originalDue.time === dueTime ? lead.nextActionAt : due.toISOString();
+      const input = { ...draft, phone, email: draft.email.trim(), nextActionAt };
       const saved = await api.leads(lead ? `/${lead.id}` : "", {
         method: lead ? "PATCH" : "POST",
         body: JSON.stringify(lead ? { expectedVersion: lead.version, lead: input } : { requestKey, lead: input }),
@@ -164,7 +172,7 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
 
   return <div className="fixed inset-0 z-[110] flex items-end justify-center overflow-hidden overscroll-contain p-0 sm:items-center sm:p-4">
     <motion.button type="button" aria-label="Close lead form" onClick={() => { if (!saving) onClose(); }} initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="absolute inset-0 bg-on-background/50 backdrop-blur-sm" />
-    <motion.form role="dialog" aria-modal="true" aria-labelledby="lead-form-title" onSubmit={submit}
+    <motion.form role="dialog" aria-modal="true" aria-labelledby="lead-form-title" onSubmit={submit} noValidate
       initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ type: "spring", damping: 30, stiffness: 360 }}
       className="relative z-10 grid h-[94dvh] max-h-[94dvh] w-full max-w-4xl grid-rows-[auto_1fr_auto] overflow-hidden rounded-t-2xl border border-outline-variant bg-background shadow-2xl sm:h-[min(92dvh,calc(100dvh-2rem))] sm:max-h-[min(92dvh,calc(100dvh-2rem))] sm:rounded-2xl">
 
@@ -196,14 +204,14 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
             {step === 0 ? <>
               <Section icon="storefront" title="Business details" subtitle="The business name and where it works">
                 <div className="flex flex-col gap-4">
-                  <Field label="Business name" required><input autoFocus className={FIELD_CLASS} maxLength={254} autoComplete="organization" placeholder="e.g. Smith Plumbing" {...bind("businessName")} /></Field>
+                  <Field label="Business name" required><input autoFocus className={FIELD_CLASS} maxLength={160} autoComplete="organization" placeholder="e.g. Smith Plumbing" {...bind("businessName")} /></Field>
                   <div className="grid gap-4 sm:grid-cols-2">
-                    <Field label="Service area" required><input className={FIELD_CLASS} maxLength={254} placeholder="e.g. Melbourne VIC" {...bind("location")} /></Field>
+                    <Field label="Service area" required><input className={FIELD_CLASS} maxLength={160} placeholder="e.g. Melbourne VIC" {...bind("location")} /></Field>
                     <Field label="Business time zone" required>
                       <select className={SELECT_CLASS} style={selectArrowStyle} required {...bind("timezone")}>
                         <optgroup label="Australia">{AUSTRALIAN_ZONES.map(zone => <option key={zone} value={zone}>{zone.replace("Australia/", "")}</option>)}</optgroup>
-                        {zones.length > 0 ? <optgroup label="Other time zones">{zones.map(zone => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}</optgroup>
-                          : !AUSTRALIAN_ZONES.includes(draft.timezone) ? <option value={draft.timezone}>{draft.timezone}</option> : null}
+                        {zones.length > 0 ? <optgroup label="Other time zones">{zones.map(zone => <option key={zone} value={zone}>{zone.replaceAll("_", " ")}</option>)}</optgroup> : null}
+                        {!AUSTRALIAN_ZONES.includes(draft.timezone) && !zones.includes(draft.timezone) ? <option value={draft.timezone}>{draft.timezone}</option> : null}
                       </select>
                     </Field>
                   </div>
@@ -215,7 +223,7 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
                   {BUSINESS_TYPES.map(type => <Tile key={type.id} icon={type.icon} label={type.id} disabled={saving} onClick={() => pickTrade(type.id)}
                     active={type.id === "Other" ? otherTrade : !otherTrade && draft.tradeType === type.id} />)}
                 </div>
-                {otherTrade ? <div className="mt-4"><Field label="Trade" required><input autoFocus className={FIELD_CLASS} maxLength={254} placeholder="e.g. Roofing" {...bind("tradeType")} /></Field></div> : null}
+                {otherTrade ? <div className="mt-4"><Field label="Trade" required><input autoFocus className={FIELD_CLASS} maxLength={80} placeholder="e.g. Roofing" {...bind("tradeType")} /></Field></div> : null}
               </Section>
 
               <Section icon="campaign" title="Lead source" subtitle="How the business found us">
@@ -223,13 +231,13 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
                   {SOURCES.map(source => <Tile key={source.id} icon={source.icon} label={source.id} disabled={saving} onClick={() => pickSource(source.id)}
                     active={source.id === "Other" ? otherSource : !otherSource && draft.source === source.id} />)}
                 </div>
-                {otherSource ? <div className="mt-4"><Field label="Where did the lead come from?" required><input autoFocus className={FIELD_CLASS} maxLength={254} placeholder="e.g. Trade show in Sydney" {...bind("source")} /></Field></div> : null}
+                {otherSource ? <div className="mt-4"><Field label="Where did the lead come from?" required><input autoFocus className={FIELD_CLASS} maxLength={80} placeholder="e.g. Trade show in Sydney" {...bind("source")} /></Field></div> : null}
               </Section>
             </> : null}
 
             {step === 1 ? <>
               <Section icon="person" title="Contact person" subtitle="Who to ask for at the business">
-                <Field label="Contact name" optional><input autoFocus className={FIELD_CLASS} maxLength={254} autoComplete="name" placeholder="e.g. Sam Smith" {...bind("contactName")} /></Field>
+                <Field label="Contact name" optional><input autoFocus className={FIELD_CLASS} maxLength={120} autoComplete="name" placeholder="e.g. Sam Smith" {...bind("contactName")} /></Field>
               </Section>
               <Section icon="contact_phone" title="How to reach them" subtitle="A phone number or an email, or both">
                 <div className="grid gap-4 sm:grid-cols-2">
@@ -267,11 +275,10 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
         <button type="button" onClick={step === 0 ? onClose : () => goTo((step - 1) as Step)} disabled={saving}
           className="rounded-lg border border-outline-variant px-4 py-2.5 font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container-low disabled:opacity-60">{step === 0 ? "Cancel" : "Back"}</button>
         <div className="flex items-center gap-2">
-          {/* An existing lead can be saved from any step. */}
-          {lead && step < 2 ? <button type="submit" disabled={saving} className="flex items-center gap-2 rounded-lg border border-outline-variant px-4 py-2.5 font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container-low disabled:opacity-60">{saving ? "Saving…" : "Save changes"}</button> : null}
+          {/* Distinct keys prevent a Continue click from becoming a submit as the final step renders. */}
           {step < 2
-            ? <button type={lead ? "button" : "submit"} onClick={lead ? () => goTo((step + 1) as Step) : undefined} disabled={saving} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 font-body text-[13px] font-semibold text-on-primary disabled:opacity-60">Continue<Icon name="arrow_forward" className="text-[18px]" /></button>
-            : <button type="submit" disabled={saving} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 font-body text-[13px] font-semibold text-on-primary disabled:opacity-60">
+            ? <button key="continue" type="button" onClick={() => goTo((step + 1) as Step)} disabled={saving} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 font-body text-[13px] font-semibold text-on-primary disabled:opacity-60">Continue<Icon name="arrow_forward" className="text-[18px]" /></button>
+            : <button key="save" type="submit" disabled={saving} className="flex items-center gap-2 rounded-lg bg-primary px-5 py-2.5 font-body text-[13px] font-semibold text-on-primary disabled:opacity-60">
               {saving ? <><Icon name="progress_activity" className="animate-spin text-[18px]" />Saving…</> : <><Icon name="save" className="text-[18px]" />{lead ? "Save changes" : "Add lead"}</>}
             </button>}
         </div>

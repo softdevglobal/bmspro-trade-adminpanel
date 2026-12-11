@@ -1,6 +1,7 @@
 "use client";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { createOwnerUsageReporter, type OwnerUsageReporter } from "@/lib/ai/usage/owner-reporter";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { AGENT_VOICES, agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
@@ -45,6 +46,7 @@ type RealtimeEvent = {
   delta?: string;
   transcript?: string;
   response?: {
+    id?: string;
     status?: string;
     output?: { type: string; name: string; arguments: string; call_id: string;
       content?: { type: string; text?: string }[];
@@ -114,6 +116,9 @@ export function OwnerVoiceSession() {
     let deepgramAudio: Awaited<ReturnType<typeof createOwnerDeepgramAudio>> | undefined;
     let timer: ReturnType<typeof setTimeout>;
     let responseInProgress = false;
+    let usage: OwnerUsageReporter | undefined;
+    let usageTimer: ReturnType<typeof setInterval> | undefined;
+    const onPageHide = () => session.close();
     /**
      * Confirmation guardrail for save_knowledge_draft: which note is on screen, how many
      * times the owner has spoken since it was shown, and what they said last.
@@ -159,6 +164,9 @@ export function OwnerVoiceSession() {
       close() {
         if (current.current !== session) return;
         current.current = null;
+        usage?.close();
+        clearInterval(usageTimer);
+        window.removeEventListener("pagehide", onPageHide);
         controller.abort();
         clearTimeout(timer);
         peer?.close();
@@ -335,6 +343,9 @@ export function OwnerVoiceSession() {
         if (controller.signal.aborted) return;
         clearTimeout(timer);
         setState("connected");
+        usage?.connected();
+        if (!chatMode) usageTimer = setInterval(() => usage?.heartbeat(), 15_000);
+        window.addEventListener("pagehide", onPageHide);
         timer = setTimeout(() => fail("This briefing ended after 10 minutes. Start a new session to continue."), 600_000);
         // Turn on speech-to-text for the owner's side, for the live transcript and the
         // save confirmation check. If it is not available, Sophie still works normally.
@@ -749,7 +760,10 @@ export function OwnerVoiceSession() {
           const text = (event.response.output ?? []).flatMap(item =>
             (item.content ?? []).filter(part => part.type === "output_text" && typeof part.text === "string")
               .map(part => part.text)).join("\n").trim();
-          if (text) setChat(messages => [...messages, { role: "sophie", text }]);
+          if (text) {
+            usage?.reply(event.response.id);
+            setChat(messages => [...messages, { role: "sophie", text }]);
+          }
           else setMessage(`${agentLabel} did not return an answer. Try asking again.`);
           chatTurnPending = false;
           setWaiting(false);
@@ -758,9 +772,10 @@ export function OwnerVoiceSession() {
 
       const offer = peer ? await peer.createOffer() : { sdp: "v=0\r\n" };
       if (peer) await peer.setLocalDescription(offer);
+      const ownerToken = await user.getIdToken();
       const response = await fetch("/api/ai/owner-call", {
         method: "POST",
-        headers: { Authorization: `Bearer ${await user.getIdToken()}`, "Content-Type": "application/sdp",
+        headers: { Authorization: `Bearer ${ownerToken}`, "Content-Type": "application/sdp",
           ...(chatMode && { "X-Sophie-Mode": "chat" }) },
         body: offer.sdp,
         signal: controller.signal,
@@ -769,6 +784,28 @@ export function OwnerVoiceSession() {
         const body = await response.json().catch(() => null);
         throw new Error(body?.error || `Could not connect to ${agentLabel}.`);
       }
+      const usageSessionId = response.headers.get("x-sophie-usage-session");
+      if (!usageSessionId) throw new Error("The assistant usage session is unavailable. Refresh Trade and reconnect.");
+      let usageToken = ownerToken;
+      usage = createOwnerUsageReporter({
+        sessionId: usageSessionId, mode: chatMode ? "chat" : "voice",
+        async send(receipt) {
+          const post = () => fetch("/api/ai/owner-call/usage", {
+            method: "POST", keepalive: true,
+            headers: { Authorization: `Bearer ${usageToken}`, "Content-Type": "application/json" },
+            body: JSON.stringify(receipt),
+          });
+          let saved = await post();
+          if (saved.status === 401) {
+            usageToken = await user.getIdToken(true);
+            saved = await post();
+          }
+          if (!saved.ok) throw new Error("Usage sync failed");
+        },
+        onError() {
+          if (!current.current || current.current === session) setMessage("AI usage could not sync. Check your connection and refresh the AI time usage page.");
+        },
+      });
       const audioTicketResponse = response.headers.get("content-type")?.split(";")[0] === "application/json";
       if (audioTicketResponse) {
         const ticket = await response.json();

@@ -489,6 +489,11 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // AI test catalogue is accessed through authenticated backend APIs only.
+    match /ai_subscription_plans/{planId} {
+      allow read, write: if false;
+    }
+
     // SMS package catalog — public read for onboarding; writes via Admin SDK.
     match /sms_packages/{packageId} {
       allow read: if true;
@@ -575,7 +580,7 @@ service cloud.firestore {
     }
 
     function isAdminSdkOnlyCollection() {
-      return request.path[3] in ['internal_trade_sales_leads', 'internal_sales_suppression', 'internal_sales_outbound_leases', 'ai_agent_link_actions', 'ai_agent_link_outbox']
+      return request.path[3] in ['ai_subscription_plans', 'software_upgrade_checkouts', 'software_upgrade_invoices', 'ai_stripe_sandbox_checkouts', 'ai_stripe_sandbox_events', 'ai_stripe_sandbox_subscriptions', 'ai_usage_accounts', 'internal_trade_sales_leads', 'internal_sales_suppression', 'internal_sales_outbound_leases', 'ai_agent_link_actions', 'ai_agent_link_outbox']
         || isCareplusCollection()
         || isEmailIntegrationCollection()
         || isSophieServerCollection()

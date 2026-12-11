@@ -106,10 +106,32 @@ export const ACTIVITY_LABELS: Record<string, string> = {
   "product_event": "Trade account update", "product_event.superseded": "Earlier unmatched account update settled",
 };
 export const OUTCOME_LABELS: Record<string, string> = {
-  interested: "Interested", not_interested: "Not interested", call_back_later: "Call back later", wrong_person: "Wrong person",
-  no_decision: "No decision yet", voicemail: "Voicemail", other: "Other",
-  demo_booked: "Demo booked", needs_human: "Asked for a person", gatekeeper: "Reached someone else", already_customer: "Already a customer",
+  interested: "Interested", not_interested: "Not interested", call_back_later: "Call back later", wrong_person: "Other · Wrong person",
+  no_decision: "Undecided", voicemail: "Other · Voicemail", other: "Other",
+  demo_booked: "Interested · Demo booked", needs_human: "Other · Needs a human", gatekeeper: "Other · Reached someone else", already_customer: "Other · Already a customer",
 };
+export const RESPONSE_OPTIONS = [
+  { value: "interested", label: "Interested", description: "Wants a demo, trial, or more information." },
+  { value: "not_interested", label: "Not interested", description: "Explicitly declines Trade." },
+  { value: "call_back_later", label: "Call back later", description: "Agrees to another call time. Save the agreed follow-up separately." },
+  { value: "no_decision", label: "Undecided", description: "Needs time or has not given a clear answer." },
+  { value: "other", label: "Other", description: "Voicemail, wrong person, or needs a human. Explain in the response summary." },
+] as const;
+export function responseDescription(outcome: string) {
+  const group = outcome === "demo_booked" ? "interested" : ["wrong_person", "voicemail", "needs_human", "gatekeeper", "already_customer"].includes(outcome) ? "other" : outcome;
+  return RESPONSE_OPTIONS.find(option => option.value === group)?.description;
+}
+export function responseAppearance(outcome?: string) {
+  if (outcome === "interested" || outcome === "demo_booked") return { badge:"border-emerald-300 bg-emerald-100 text-emerald-900", panel:"border-emerald-200 bg-emerald-50", icon:"thumb_up" };
+  if (outcome === "not_interested") return { badge:"border-rose-300 bg-rose-100 text-rose-900", panel:"border-rose-200 bg-rose-50", icon:"thumb_down" };
+  if (outcome === "call_back_later") return { badge:"border-sky-300 bg-sky-100 text-sky-900", panel:"border-sky-200 bg-sky-50", icon:"schedule" };
+  if (outcome === "no_decision") return { badge:"border-amber-300 bg-amber-100 text-amber-900", panel:"border-amber-200 bg-amber-50", icon:"help" };
+  return { badge:"border-slate-300 bg-slate-100 text-slate-800", panel:"border-slate-200 bg-slate-50", icon:"chat_bubble" };
+}
+export function OutcomePill({outcome}:{outcome?:string}) {
+  const appearance = responseAppearance(outcome);
+  return <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 font-body text-[12px] font-bold ${appearance.badge}`}><Icon name={appearance.icon} className="text-[16px]" />{outcome ? OUTCOME_LABELS[outcome] ?? outcome : "No response recorded"}</span>;
+}
 export const PLAN_STATE_LABELS: Record<CallPlan["state"], string> = {
   PENDING_REVIEW: "Not scheduled", APPROVED: "Scheduled", DIAL_REQUESTED: "Dialling", ANSWERED: "Answered",
   NO_ANSWER: "No answer", FAILED: "Failed", UNKNOWN: "Result unknown", CANCELLED: "Cancelled",

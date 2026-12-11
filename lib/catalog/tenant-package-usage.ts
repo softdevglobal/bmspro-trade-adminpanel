@@ -321,7 +321,7 @@ async function listPurchaseLogs(
 export async function getTenantPackageUsageCatalog(): Promise<TenantPackageUsageCatalog> {
   const [businessSnap, plans, smsPackages] = await Promise.all([
     adminDb.collection("businesses").get(),
-    listSubscriptionPlans({ includeInactive: true, includeHidden: true }),
+    listSubscriptionPlans({ includeAi: true, includeInactive: true, includeHidden: true }),
     listSmsPackages({ includeInactive: true, includeHidden: true }),
   ]);
 

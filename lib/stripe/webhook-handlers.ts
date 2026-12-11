@@ -11,6 +11,7 @@ import {
   markTenantSubscriptionCanceled,
 } from "@/lib/stripe/billing";
 import { getStripe } from "@/lib/stripe/client";
+import { fulfillSoftwareUpgradeInvoice, cancelSoftwareUpgrade } from "./software-upgrade";
 import { isStripeWebhookConfigured } from "@/lib/stripe/config";
 import { markConnectAccountOnboarded } from "@/lib/stripe/connect";
 import { fulfillPaymentCheckoutSession } from "@/lib/stripe/payment-fulfillment";
@@ -88,6 +89,12 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
   const subscriptionId = subscriptionIdFromInvoice(invoice);
   if (!subscriptionId) return;
 
+  // AI sandbox invoices may also reach this account's existing webhook.
+  // Their dedicated handler owns the test allowance; never renew software billing.
+  const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
+  if (subscription.metadata?.type === "ai_sandbox") return;
+  if (subscription.metadata?.type === "software_upgrade") { await fulfillSoftwareUpgradeInvoice(invoice, subscription); return; }
+
   if (await isInvoiceProcessed(invoice.id)) return;
 
   const businessId = await resolveBusinessIdFromSubscription(subscriptionId);
@@ -142,6 +149,8 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
 async function handleSubscriptionDeleted(
   subscription: Stripe.Subscription,
 ): Promise<void> {
+  if (subscription.metadata?.type === "ai_sandbox") return;
+  if (subscription.metadata?.type === "software_upgrade") { await cancelSoftwareUpgrade(subscription); return; }
   const businessId = await resolveBusinessIdFromSubscription(subscription.id);
   if (!businessId) return;
   await markTenantSubscriptionCanceled(businessId);

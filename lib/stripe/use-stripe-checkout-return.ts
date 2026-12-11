@@ -15,7 +15,7 @@ function cleanCheckoutParamsFromUrl() {
 type ConfirmResult = {
   ok?: boolean;
   alreadyFulfilled?: boolean;
-  type?: "sms_topup" | "subscription" | "skipped";
+  type?: "sms_topup" | "subscription" | "software_upgrade" | "skipped";
   balance?: BusinessSmsBalance;
   error?: string;
 };

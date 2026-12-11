@@ -5,6 +5,8 @@ import type { VoiceBusiness } from "../config";
 import { CALL_LOGS_COLLECTION, callConversationHighlights, callLogRetentionDays, callOutcome, type CallLogInput } from "../data/call-logs";
 import { phoneComparisonKey } from "@/lib/users/phone-uniqueness";
 import {callbackState} from "./callback-state";
+import { voiceUsage } from "../usage/calculation";
+import { createMeteredVoiceLog } from "../usage/server";
 
 /**
  * Saves one finished call. The document id is the bridge's call id, so a retry
@@ -16,7 +18,9 @@ export async function saveCallLog(binding: VoiceBusiness, input: CallLogInput): 
   const firstCaller = input.transcript.find(turn => turn.speaker === "caller")?.text.trim() ?? null;
   let created = true;
   try {
-    await adminDb.collection(CALL_LOGS_COLLECTION).doc(input.callId).create({
+    const logRef = adminDb.collection(CALL_LOGS_COLLECTION).doc(input.callId);
+    // The log and usage commit together. Sales calls use a separate endpoint.
+    created = await createMeteredVoiceLog(adminDb, binding.businessId, logRef, {
       businessId: binding.businessId,
       did: binding.did,
       callId: input.callId,
@@ -43,7 +47,7 @@ export async function saveCallLog(binding: VoiceBusiness, input: CallLogInput): 
       receivedAt: FieldValue.serverTimestamp(),
       // Firestore's TTL policy on expireAt deletes the log after the retention period.
       expireAt: Timestamp.fromMillis(endedAt.getTime() + callLogRetentionDays() * 86_400_000),
-    });
+    }, voiceUsage(input));
   } catch (error) {
     if ((error as { code?: number })?.code === 6) created = false;
     else throw error;

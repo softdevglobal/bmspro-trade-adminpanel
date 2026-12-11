@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { HandoffCard } from "./handoff-card";
 import {
-  ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
+  ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, OutcomePill, RESPONSE_OPTIONS, responseDescription, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
   DateTimeFields, Icon, PlanStatePill, StagePill, callingTimeOptions, dangerButtonClass, formatDateTime, inputClass, labelClass, nowIn,
   primaryButtonClass, secondaryButtonClass, selectArrowStyle, selectClass, usePageScrollLock,
@@ -298,7 +298,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
                 {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
                 {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
                 <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : anyNumber ? "Scheduled" : "Scheduled test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
-                {plan.callResult ? <p className="mt-1 font-body text-[12px] text-on-surface"><span className="font-semibold">How it went:</span> {OUTCOME_LABELS[plan.callResult.outcome] ?? plan.callResult.outcome}{plan.callResult.summary ? <span className="text-on-surface-variant"> · {plan.callResult.summary}</span> : null}</p> : null}
+                {plan.callResult ? <div className="mt-2 font-body text-[12px] text-on-surface"><OutcomePill outcome={plan.callResult.outcome} />{plan.callResult.summary ? <p className="mt-2 text-on-surface-variant">{plan.callResult.summary}</p> : null}</div> : null}
               </div>
               <div className="flex flex-wrap gap-1.5">
                 {plan.state === "PENDING_REVIEW" ? <button type="button" className={primaryButtonClass} disabled={planBusy} onClick={() => void approvePlan(plan)}>Schedule {callWord.toLowerCase()}</button> : null}
@@ -325,13 +325,14 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
                 <select id={`result-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-48`} style={selectArrowStyle} disabled={planBusy} value={resultDraft[plan.id]?.outcome ?? ""}
                   onChange={event => setResultDraft(previous => ({ ...previous, [plan.id]: { outcome: event.target.value, summary: previous[plan.id]?.summary ?? "" } }))}>
                   <option value="">Choose how it went</option>
-                  {Object.entries(OUTCOME_LABELS).map(([outcome, label]) => <option key={outcome} value={outcome}>{label}</option>)}
+                  {RESPONSE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
                 </select>
                 <label className="sr-only" htmlFor={`result-note-${plan.id}`}>Short note</label>
                 <input id={`result-note-${plan.id}`} className={`${inputClass.replace("mt-1 ", "")} min-w-0 flex-1`} maxLength={1000} placeholder="Short note (optional)" disabled={planBusy}
                   value={resultDraft[plan.id]?.summary ?? ""} onChange={event => setResultDraft(previous => ({ ...previous, [plan.id]: { outcome: previous[plan.id]?.outcome ?? "", summary: event.target.value } }))} />
                 <button type="button" className={secondaryButtonClass} disabled={planBusy || !resultDraft[plan.id]?.outcome} onClick={() => void saveCallResult(plan, resultDraft[plan.id]!)}>Save result</button>
               </div>
+              {resultDraft[plan.id]?.outcome && <p className="mt-2 text-xs text-amber-900">{responseDescription(resultDraft[plan.id].outcome)}</p>}
             </div> : null}
           </li>)}</ul> : null}
           {callPlans && callPlans.length === 0 && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">No call plans yet.</p> : null}

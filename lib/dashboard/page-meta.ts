@@ -7,6 +7,10 @@ export type DashboardPageMeta = {
 };
 
 const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
+  "/dashboard/packages/ai": { title: "AI packages", subtitle: "Manage AI Agent packages and included software.", icon: "smart_toy", hidePageHeader: true },
+  "/dashboard/subscription/ai-packages": { title: "AI packages", subtitle: "Choose your AI-minute allowance and track usage.", icon: "inventory_2" },
+  "/dashboard/packages/ai-usage": { title: "AI time usage", subtitle: "Service minutes by business.", icon: "timer" },
+  "/dashboard/subscription/ai-usage": { title: "AI time usage", subtitle: "Your used and remaining service minutes.", icon: "timer" },
   "/dashboard": {
     title: "Dashboard",
     hidePageHeader: true,

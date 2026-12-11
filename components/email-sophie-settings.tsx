@@ -1,4 +1,6 @@
 "use client";
+import { AI_PACKAGE_REQUIRED } from "@/lib/ai/package-access-message";
+import { AiPackageRequiredNotice } from "@/components/ai-settings-gate";
 
 import { useEffect, useState } from "react";
 
@@ -164,7 +166,10 @@ export function EmailSophieSettings() {
           headers: { Authorization: "Bearer " + await user.getIdToken() },
         });
         const result = await response.json();
-        if (!cancelled) setSettings(response.ok ? result : { available: false });
+        if (!cancelled) {
+          setSettings(response.ok ? result : { available: false });
+          if (result.code === "AI_PACKAGE_REQUIRED") setError(AI_PACKAGE_REQUIRED);
+        }
       } catch {
         if (!cancelled) setSettings({ available: false });
       }
@@ -206,6 +211,7 @@ export function EmailSophieSettings() {
     await fetch("/api/ai/email/style-suggestion", { method: "DELETE", headers: { Authorization: "Bearer " + await user.getIdToken() } }).catch(() => undefined);
   }
 
+  if (error === AI_PACKAGE_REQUIRED) return <AiPackageRequiredNotice />;
   if (!settings?.available) return null;
   const since = settings.enabled && settings.enabledAt
     ? formatInPlatformTimeZone(settings.enabledAt, { dateStyle: "medium", timeStyle: "short" }, profile?.timezone)
