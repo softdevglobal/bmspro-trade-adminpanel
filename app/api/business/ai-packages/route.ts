@@ -1,3 +1,5 @@
+import { listSubscriptionPlans } from "@/lib/subscription-plans/server";
+import { offerType } from "@/lib/subscription-plans/offers";
 import { z } from "zod";
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
@@ -27,7 +29,13 @@ export async function GET(request: Request) {
     const sandbox = aiSandboxEnabled();
     const account = (await adminDb.collection(AI_USAGE_COLLECTION).doc(auth.businessId).get()).data();
     const prices = sandbox ? Object.fromEntries(catalog.docs.map(doc => [doc.id, { price: doc.data().price, billingCycle: doc.data().billingCycle }])) : undefined;
-    return json({ ok: true, packages, prices, sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+    const businessData = business.data() ?? {};
+    const existing = businessData.softwareUpgrade?.status === "active" ? businessData.softwareUpgrade.planId
+      : businessData.stripeSubscriptionId && businessData.stripeSubscriptionId !== account?.sandboxBilling?.subscriptionId && offerType(businessData.plan ?? {}) !== "ai_agent"
+        ? businessData.planId : null;
+    const softwareOptions = sandbox && account?.sandboxBilling?.status === "active"
+      ? (await listSubscriptionPlans({ includeInactive: false, includeHidden: false })).filter(plan => offerType(plan) !== "ai_agent" && (!existing || existing === plan.id)).map(plan => ({ id: plan.id, label: plan.name + " · " + plan.priceLabel, existing: Boolean(existing) })) : [];
+    return json({ ok: true, packages, softwareOptions, scheduledSwitch: account?.cancellation?.status === "scheduled" ? { name: account.cancellation.name, effectiveAt: account.cancellation.effectiveAt } : null, prices, sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
   } catch {
     return json({ ok: false, error: "Could not load AI packages. Please retry." }, 503);
   }

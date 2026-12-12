@@ -581,15 +581,15 @@ function PlanChangeCard({
 
           <div className="mt-5 border-b border-dashed border-outline-variant/70 pb-4">
             <p className="font-display text-[28px] font-bold leading-none tracking-tight text-on-surface">
-              {plan.priceLabel}
+              {plan.purchaseKind === "included_software" ? "Included FREE" : plan.priceLabel}
             </p>
             <p className="mt-1 font-body text-[11px] text-on-surface-variant">
-              {plan.purchaseKind === "software_upgrade" ? `Additional charge every ${plan.validityDays} days` : formatRenewalLabel(plan.billingCycle, plan.validityDays)}
+              {plan.purchaseKind === "included_software" ? "Included free with your AI package" : plan.purchaseKind === "software_upgrade" ? `Additional charge every ${plan.validityDays} days` : formatRenewalLabel(plan.billingCycle, plan.validityDays)}
             </p>
           </div>
 
           <div className="mt-4">
-            <div className="mb-3"><PlanBundleDetails plan={plan} /></div>
+            <div className="mb-3">{plan.purchaseKind === "included_software" ? <p className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 font-body text-xs font-semibold text-emerald-900">Software access and {formatStaffShort(plan.staff)} staff seats are already included in your AI package.</p> : <PlanBundleDetails plan={plan} />}</div>
             <p className="font-body text-[11px] font-medium uppercase tracking-[0.12em] text-on-surface-variant">
               Staff limit
             </p>
@@ -623,19 +623,19 @@ function PlanChangeCard({
             </ul>
           ) : null}
 
-          {!plan.changeAllowed && plan.blockReason && !isCurrent ? (
+          {!plan.changeAllowed && plan.blockReason && !isCurrent && plan.purchaseKind !== "included_software" ? (
             <p className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 font-body text-[11px] leading-snug text-amber-900">
               {plan.blockReason}
             </p>
           ) : null}
 
           <div className="mt-auto pt-5">
-            {isCurrent ? (
+            {isCurrent || plan.purchaseKind === "included_software" ? (
               <span className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-primary/25 bg-primary/10 px-4 py-3 font-body text-[13px] font-semibold text-primary">
                 <span className="material-symbols-outlined text-[18px]">
                   check_circle
                 </span>
-                {plan.purchaseKind === "software_upgrade" ? "Your current software tier" : "Your current plan"}
+                {plan.purchaseKind === "included_software" ? "Included with your AI package" : plan.purchaseKind === "software_upgrade" ? "Your current software tier" : "Your current plan"}
               </span>
             ) : (
               <button

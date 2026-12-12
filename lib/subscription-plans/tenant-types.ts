@@ -57,7 +57,7 @@ export type PlanChangeAssessment = {
 };
 
 export type AvailablePlanOption = SubscriptionPlanDisplay & {
-  purchaseKind?: "software_upgrade";
+  purchaseKind?: "software_upgrade" | "included_software";
   direction: PlanChangeDirection;
   changeAllowed: boolean;
   blockReason: string | null;

@@ -165,3 +165,21 @@ test("checkout endpoint rejects unauthenticated, spoofed and malformed requests;
   const signature = stripe.webhooks.generateTestHeaderString({ payload, secret: "whsec_test" });
   assert.equal((await webhook(new Request("http://localhost", { method: "POST", body: payload, headers: { "stripe-signature": signature } }))).status, 200);
 });
+
+
+test("software continuation applies only after expiry and ignores replayed older invoices", async () => {
+  const { reconcileSoftwareContinuation } = await import("../lib/stripe/software-continuation");
+  const start = Math.floor(Date.now() / 1000) - 60;
+  const businessId = "transition-test";
+  const sub = { id: "sub_transition", livemode: false, status: "active", metadata: { type: "software_continuation", businessId, ownerUid: "owner" } } as unknown as Stripe.Subscription;
+  const change = { subscriptionId: sub.id, planId: "pro", plan: { id: "pro", priceLabel: "$99" }, name: "Pro", staff: 10, cents: 9900, effectiveAt: start * 1000 };
+  fake.table("businesses").set(businessId, { ownerUid: "owner", planId: "ai" });
+  fake.table("users").set("owner", { planId: "ai" });
+  fake.table("ai_usage_accounts").set(businessId, { cancellation: change, packageEnrollment: { package: { id: "ai" } } });
+  const invoice = { status: "paid", currency: "aud", amount_paid: 9900, lines: { data: [{ parent: { subscription_item_details: { subscription: sub.id } }, period: { start, end: start + 28 * 86400 } }] } } as unknown as Stripe.Invoice;
+  await reconcileSoftwareContinuation(sub, invoice, "invoice.paid");
+  await reconcileSoftwareContinuation(sub, invoice, "invoice.paid");
+  assert.equal(fake.table("businesses").get(businessId)?.planId, "pro");
+  assert.equal(fake.table("ai_usage_accounts").get(businessId)?.packageEnrollment, null);
+  assert.equal(fake.table("businesses").get(businessId)?.stripeSubscriptionId, sub.id);
+});

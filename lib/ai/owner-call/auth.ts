@@ -1,3 +1,4 @@
+import { aiCancellationEffective } from "@/lib/ai/package-access";
 import "server-only";
 
 import { adminDb } from "@/lib/firebase/admin";
@@ -22,6 +23,7 @@ export async function requireSophieOwner(request: Request) {
       !isTenantAccessAllowed(business.status, business.isActive)) {
     return { ok: false as const, status: 403, error: "Business owner access required." };
   }
+  if (await aiCancellationEffective(adminDb, auth.businessId)) return { ok: false as const, status: 403, error: "Activate an AI package to use this feature." };
   return {
     ...auth,
     timezone: typeof business.timezone === "string" ? business.timezone : null,

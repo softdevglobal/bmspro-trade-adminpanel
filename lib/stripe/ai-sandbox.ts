@@ -1,4 +1,5 @@
 import "server-only";
+import { reconcileSoftwareContinuation } from "./software-continuation";
 import { randomUUID } from "node:crypto";
 import type Stripe from "stripe";
 import { adminDb } from "@/lib/firebase/admin";
@@ -38,6 +39,13 @@ export async function createAiSandboxCheckout(businessId: string, ownerUid: stri
   const ref = adminDb.collection(CHECKOUTS).doc(businessId);
   const attempt = randomUUID();
   const prior = (await ref.get()).data();
+  if (prior?.sessionId && !prior.completed) {
+    const previous = await stripe.checkout.sessions.retrieve(prior.sessionId);
+    if (previous.status === "complete") {
+      await confirmAiSandboxCheckout(businessId, ownerUid, prior.sessionId);
+      return { activated: true };
+    }
+  }
   // An expired local lease must not discard a completed checkout whose webhook
   // is delayed. Stripe, rather than elapsed wall time, decides whether it ended.
   if (prior && !prior.completed && prior.expiresAt <= Date.now() && !prior.sessionId) throw new AiSandboxError("An earlier checkout needs operator reconciliation before another can be created.");
@@ -89,6 +97,11 @@ export async function processAiSandboxEvent(event: Pick<Stripe.Event, "id" | "ty
   const subscriptionId = invoice ? stringId(invoice.parent?.subscription_details?.subscription) ?? stringId((invoice as unknown as { subscription?: unknown }).subscription) : (event.data.object as Stripe.Subscription).id;
   if (!subscriptionId) return;
   const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  if (!subscription.livemode && subscription.metadata.type === "software_continuation") {
+    await reconcileSoftwareContinuation(subscription, invoice, event.type);
+    return;
+  }
+  if (event.type === "customer.subscription.deleted" && subscription.metadata.type === "ai_sandbox") await reconcileSoftwareContinuation(subscription, null, event.type);
   if (subscription.livemode || subscription.metadata.type !== "ai_sandbox") return;
   const { businessId, ownerUid, attempt } = subscription.metadata;
   if (!businessId || !ownerUid || !attempt) throw new AiSandboxError("Sandbox subscription metadata is incomplete.");

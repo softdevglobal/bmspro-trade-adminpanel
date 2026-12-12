@@ -106,3 +106,21 @@ test("ordinary software-only plan changes keep existing behavior", async () => {
   if (check.ok) { assert.equal(check.assessment.purchaseKind, undefined); assert.equal(check.assessment.allowed, true); }
   assert.equal((await listAvailablePlansForTenant("normal")).plans.find(p => p.id === "pro")!.purchaseKind, undefined);
 });
+
+test("an AI package includes Starter without offering a second Starter checkout", async () => {
+  const { assessPlanChange, listAvailablePlansForTenant } = await import("../lib/subscription-plans/tenant-subscription");
+  const now = Date.now();
+  fake.table("subscription_plans").set("starter", { name: "Starter", offerType: "software_only", price: 29, staff: 5, active: true, billingCycle: "monthly" });
+  fake.table("subscription_plans").set("pro", { name: "Trade Pro", offerType: "software_only", price: 99, staff: 10, active: true, billingCycle: "monthly" });
+  fake.table("ai_subscription_plans").set("ai-starter", { name: "AI Agent Starter", offerType: "ai_agent", price: 299, staff: 5, aiMinutes: 2000, active: true, billingCycle: "monthly", includedSoftwarePlanId: "starter", includedSoftwarePackage: { id: "starter", name: "Starter", price: 29, priceLabel: "AU$29/28-day" } });
+  fake.table("businesses").set("included", { ownerUid: "owner", planId: "ai-starter", plan: { id: "ai-starter", offerType: "ai_agent", name: "AI Agent Starter" }, staffLimit: 0, billing_status: "trialing" });
+  fake.table("ai_usage_accounts").set("included", { packageEnrollment: { package: { id: "ai-starter", name: "AI Agent Starter", minutes: 2000, validityDays: 28 }, period: { start: now, end: now + 28 * 86400_000 }, pending: null } });
+  const listed = await listAvailablePlansForTenant("included");
+  const starter = listed.plans.find(plan => plan.id === "starter")!;
+  assert.equal(starter.purchaseKind, "included_software");
+  assert.equal(starter.changeAllowed, false);
+  assert.equal(listed.snapshot.staffLimit, 5);
+  assert.equal(listed.plans.find(plan => plan.id === "pro")!.changeAllowed, true);
+  const checkout = await assessPlanChange("included", "starter");
+  assert.equal(checkout.ok && checkout.assessment.allowed, false);
+});

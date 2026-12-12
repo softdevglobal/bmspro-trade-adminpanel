@@ -1,3 +1,4 @@
+import { aiCancellationEffective } from "@/lib/ai/package-access";
 import "server-only";
 
 import { Timestamp, type DocumentData, type Firestore } from "firebase-admin/firestore";
@@ -165,6 +166,7 @@ export function mapEmailSettings(data: DocumentData | undefined): EmailSettings 
 }
 
 export async function getEmailSettings(db: Firestore, businessId: string): Promise<EmailSettings> {
+  if (await aiCancellationEffective(db, businessId)) return { ...mapEmailSettings(undefined), enabled: false, paused: true };
   return mapEmailSettings((await db.collection(EMAIL_SETTINGS_COLLECTION).doc(businessId).get()).data());
 }
 
