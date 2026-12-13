@@ -13,6 +13,10 @@ import { getStripe } from "@/lib/stripe/client";
 import { isStripeWebhookConfigured } from "@/lib/stripe/config";
 import { markConnectAccountOnboarded } from "@/lib/stripe/connect";
 import { fulfillPaymentCheckoutSession } from "@/lib/stripe/payment-fulfillment";
+import {
+  findReplacementSubscription,
+  periodEndFromInvoice,
+} from "@/lib/stripe/subscription-sync";
 
 const PROCESSED_INVOICES = "stripe_processed_invoices";
 
@@ -102,9 +106,12 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
   const ref = adminDb.collection("businesses").doc(businessId);
   const snap = await ref.get();
   const data = snap.data() ?? {};
+  // Access runs to the end of the period this invoice paid for, so it never
+  // lapses before Stripe charges the next one.
+  const periodEndMs = periodEndFromInvoice(invoice);
 
   if (billingReason === "subscription_cycle") {
-    await handleSubscriptionInvoicePaid(businessId);
+    await handleSubscriptionInvoicePaid(businessId, periodEndMs);
   } else if (billingReason === "subscription_create") {
     const customerId =
       typeof invoice.customer === "string"
@@ -112,25 +119,26 @@ async function handleInvoicePaid(invoice: Stripe.Invoice): Promise<void> {
         : invoice.customer?.id;
     if (!customerId) return;
 
-    if (data.billing_status !== "active" || data.accountStatus !== "active") {
-      const planId =
-        typeof data.planId === "string"
-          ? data.planId
-          : typeof (data.plan as { id?: string } | undefined)?.id === "string"
-            ? (data.plan as { id: string }).id
-            : null;
-      await activateTenantSubscription({
-        businessId,
-        stripeCustomerId: customerId,
-        stripeSubscriptionId: subscriptionId,
-        planId,
-      });
-    }
+    // Always activate: a business whose period has ended still reads "active",
+    // and "Pay & renew" pays through a new subscription.
+    const planId =
+      typeof data.planId === "string"
+        ? data.planId
+        : typeof (data.plan as { id?: string } | undefined)?.id === "string"
+          ? (data.plan as { id: string }).id
+          : null;
+    await activateTenantSubscription({
+      businessId,
+      stripeCustomerId: customerId,
+      stripeSubscriptionId: subscriptionId,
+      planId,
+      periodEndMs,
+    });
   } else if (
     billingReason === "subscription_update" ||
     billingReason === "manual"
   ) {
-    await handleSubscriptionInvoicePaid(businessId);
+    await handleSubscriptionInvoicePaid(businessId, periodEndMs);
   }
 
   await markInvoiceProcessed(invoice.id, businessId, billingReason);
@@ -141,6 +149,30 @@ async function handleSubscriptionDeleted(
 ): Promise<void> {
   const businessId = await resolveBusinessIdFromSubscription(subscription.id);
   if (!businessId) return;
+
+  const ref = adminDb.collection("businesses").doc(businessId);
+  const stored = (await ref.get()).data()?.stripeSubscriptionId;
+  // An old, replaced subscription ending must not cancel the one the business pays for now.
+  if (typeof stored === "string" && stored.trim() && stored.trim() !== subscription.id) {
+    return;
+  }
+
+  const replacement = await findReplacementSubscription({
+    businessId,
+    customerId:
+      typeof subscription.customer === "string"
+        ? subscription.customer
+        : subscription.customer?.id ?? null,
+    endedSubscriptionId: subscription.id,
+  });
+  if (replacement) {
+    await ref.update({
+      stripeSubscriptionId: replacement,
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return;
+  }
+
   await markTenantSubscriptionCanceled(businessId);
 }
 

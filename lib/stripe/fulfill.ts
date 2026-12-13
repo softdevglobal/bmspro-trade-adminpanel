@@ -11,6 +11,7 @@ import {
 } from "@/lib/stripe/billing";
 import { resolveBusinessOwnerInfo } from "@/lib/catalog/tenant-package-usage";
 import { getStripe } from "@/lib/stripe/client";
+import { subscriptionPeriodEndMs } from "@/lib/stripe/subscription-sync";
 
 const FULFILLED_SESSIONS = "stripe_fulfilled_sessions";
 
@@ -161,6 +162,7 @@ export async function fulfillCheckoutSession(
       stripeCustomerId: customerId,
       stripeSubscriptionId: subscriptionId,
       planId: metadataValue(session.metadata, "planId"),
+      periodEndMs: await subscriptionPeriodEndMs(subscriptionId),
     });
     return "subscription";
   }

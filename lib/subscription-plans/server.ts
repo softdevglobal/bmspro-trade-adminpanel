@@ -424,12 +424,25 @@ export function planBillingNote(plan: SubscriptionPlan): string {
   return formatBillingNote(plan.billingCycle, plan.validityDays);
 }
 
+/** A billing period end that is in the future and within about a year, or null. */
+export function validBillingPeriodEnd(
+  periodEndMs: number | null | undefined,
+  now = Date.now(),
+): number | null {
+  if (typeof periodEndMs !== "number" || !Number.isFinite(periodEndMs)) return null;
+  if (periodEndMs <= now || periodEndMs > now + 400 * 24 * 60 * 60 * 1000) return null;
+  return periodEndMs;
+}
+
 /**
  * Advances the subscription billing period and re-grants bundled SMS from the plan.
- * Call from Stripe Checkout confirm or webhook renewal handlers.
+ * Call from Stripe Checkout confirm or webhook renewal handlers. When Stripe's own
+ * period end is known, access runs until then, so it never lapses before Stripe
+ * charges the next payment; otherwise the plan's validity days are used.
  */
 export async function renewTenantSubscription(
   businessId: string,
+  options: { periodEndMs?: number | null } = {},
 ): Promise<void> {
   const trimmedId = businessId.trim();
   if (!trimmedId) {
@@ -460,16 +473,17 @@ export async function renewTenantSubscription(
 
   const now = Date.now();
   const periodMs = validityDays * 24 * 60 * 60 * 1000;
+  const periodEnd = validBillingPeriodEnd(options.periodEndMs, now) ?? now + periodMs;
   const smsPackage = plan ? await resolveSmsPackageForPlan(plan) : null;
   const smsRenewalFields = smsPackage
     ? buildTenantSmsRenewalFields(smsPackage, data, {
-        periodEndMs: now + periodMs,
+        periodEndMs: periodEnd,
       })
     : {};
 
   await ref.update({
     subscriptionPeriodStart: now,
-    subscriptionPeriodEnd: now + periodMs,
+    subscriptionPeriodEnd: periodEnd,
     billing_status: "active",
     accountStatus: "active",
     ...smsRenewalFields,

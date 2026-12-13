@@ -8,6 +8,7 @@ import {
 } from "@/lib/subscription-plans/server";
 import { applyPlanChangeToTenant } from "@/lib/subscription-plans/tenant-subscription";
 import { isTrialCalendarActive } from "@/lib/subscription-plans/access";
+import { cancelReplacedUnpaidSubscription } from "@/lib/stripe/subscription-sync";
 
 function resolveStoredPlanId(data: Record<string, unknown>): string | null {
   if (typeof data.planId === "string" && data.planId.trim()) {
@@ -35,6 +36,8 @@ export async function activateTenantSubscription(input: {
   stripeCustomerId: string;
   stripeSubscriptionId: string;
   planId?: string | null;
+  /** Stripe's current period end (ms). Access runs until then when it is known. */
+  periodEndMs?: number | null;
 }): Promise<void> {
   const ref = adminDb.collection("businesses").doc(input.businessId);
   const snap = await ref.get();
@@ -48,6 +51,8 @@ export async function activateTenantSubscription(input: {
   const targetPlanId = input.planId?.trim() || storedPlanId;
   const samePlan = Boolean(targetPlanId && targetPlanId === storedPlanId);
   const trialEnd = toMillis(data.trial_end);
+  const previousSubscriptionId =
+    typeof data.stripeSubscriptionId === "string" ? data.stripeSubscriptionId : null;
 
   if (isTrialCalendarActive({ trialEnd })) {
     throw new Error(
@@ -56,9 +61,13 @@ export async function activateTenantSubscription(input: {
   }
 
   if (targetPlanId && !samePlan) {
-    await applyPlanChangeToTenant(input.businessId, targetPlanId);
+    await applyPlanChangeToTenant(input.businessId, targetPlanId, {
+      periodEndMs: input.periodEndMs,
+    });
   } else {
-    await renewTenantSubscription(input.businessId);
+    await renewTenantSubscription(input.businessId, {
+      periodEndMs: input.periodEndMs,
+    });
   }
 
   await ref.update({
@@ -78,6 +87,12 @@ export async function activateTenantSubscription(input: {
       updatedAt: FieldValue.serverTimestamp(),
     });
   }
+
+  await cancelReplacedUnpaidSubscription({
+    businessId: input.businessId,
+    previousSubscriptionId,
+    currentSubscriptionId: input.stripeSubscriptionId,
+  });
 }
 
 /** Marks subscription billing as canceled (Stripe subscription ended). */
@@ -109,6 +124,7 @@ export async function markTenantSubscriptionCanceled(
 /** Handles a paid renewal invoice from Stripe. */
 export async function handleSubscriptionInvoicePaid(
   businessId: string,
+  periodEndMs?: number | null,
 ): Promise<void> {
-  await renewTenantSubscription(businessId);
+  await renewTenantSubscription(businessId, { periodEndMs });
 }

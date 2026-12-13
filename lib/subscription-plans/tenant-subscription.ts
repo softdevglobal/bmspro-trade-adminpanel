@@ -7,6 +7,7 @@ import {
   buildTenantSubscriptionFields,
   getSubscriptionPlanById,
   listSubscriptionPlans,
+  validBillingPeriodEnd,
 } from "@/lib/subscription-plans/server";
 import type { SubscriptionPlan } from "@/lib/subscription-plans/types";
 import {
@@ -341,6 +342,7 @@ export async function assessPlanChange(
 export async function applyPlanChangeToTenant(
   businessId: string,
   planId: string,
+  options: { periodEndMs?: number | null } = {},
 ): Promise<void> {
   const check = await assessPlanChange(businessId, planId);
   if (!check.ok) {
@@ -363,10 +365,12 @@ export async function applyPlanChangeToTenant(
   const subscriptionFields = buildTenantSubscriptionFields(plan);
   const now = Date.now();
   const periodMs = plan.validityDays * 24 * 60 * 60 * 1000;
+  // Stripe's own period end when known, so access does not lapse before the next charge.
+  const periodEnd = validBillingPeriodEnd(options.periodEndMs, now) ?? now + periodMs;
   const smsPackage = await resolveSmsPackageForPlan(plan);
   const smsFields = smsPackage
     ? buildTenantSmsRenewalFields(smsPackage, data, {
-        periodEndMs: now + periodMs,
+        periodEndMs: periodEnd,
       })
     : {};
 
@@ -380,7 +384,7 @@ export async function applyPlanChangeToTenant(
     status: "active",
     isActive: true,
     subscriptionPeriodStart: now,
-    subscriptionPeriodEnd: now + periodMs,
+    subscriptionPeriodEnd: periodEnd,
     ...smsFields,
     updatedAt: FieldValue.serverTimestamp(),
   });
