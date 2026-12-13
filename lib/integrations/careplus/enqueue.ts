@@ -339,7 +339,7 @@ export async function enqueueCareplusJobCompleted(
   const written=await writeCareplusOutboxDoc(event,input.id,'system');
   if(written!=='queued')return written;
   const queued=await settleCareplusDelivery(event.eventId,mapping);
-  if (wroteNewEvent(queued)) {
+  if (wroteNewEvent(queued) && !input.id.startsWith("training-")) {
     await persistJobCareplusRevision(input.id, nextRevision(input), true);
   }
   return queued;

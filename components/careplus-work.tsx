@@ -51,6 +51,8 @@ export function CareplusWork() {
         other checks monthly. Record urgent issues immediately through the incident or complaint
         form.
       </p>
+      <div className="border rounded p-3"><strong>Training visit and PDF</strong><p>One simulation per business per UTC day. Uses a fictional match and sends a labelled test file. No appointment, participant contact, consent, claim or invoice. Rehearse stopping when a person withdraws consent.</p>
+{(['start','finish'] as const).map(practice=><button className="my-2 rounded border p-2" type="button" disabled={busy} key={practice} onClick={async()=>{lock(true);set('Checking delivery…');try{set((await call({practice})).message)}catch(e){set(e instanceof Error?e.message:'Check delivery.')}finally{lock(false)}}}>{practice==='start'?'Start training visit':'Finish training visit and send PDF'}</button>)}</div>
       <button
         type="button"
         className="my-2 rounded border p-2"

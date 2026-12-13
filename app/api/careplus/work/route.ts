@@ -1,3 +1,4 @@
+import {trainingVisit} from '@/lib/integrations/careplus/training-visit';
 import { fetchCareplusReceipt } from '@/lib/integrations/careplus/client';
 import { createHash } from 'node:crypto';
 import { requireBusinessMember } from '@/lib/onboarding/server';
@@ -39,6 +40,10 @@ async function run(req: Request) {
     return reply({ items });
   }
   const input = await req.json().catch(() => null);
+  if(input?.practice==='start'||input?.practice==='finish'){
+    try{return reply(await trainingVisit(business,map.careplusProviderId,u.uid,input.practice==='finish'))}
+    catch{return reply({error:'Check the Trade outbox and the test owner before retrying.'},409)}
+  }
   if (input?.deliveryTest === true) {
     const eventId = key(
       business,
