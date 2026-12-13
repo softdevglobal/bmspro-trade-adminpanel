@@ -22,6 +22,7 @@ import {
   getCareplusIntegration,
 } from "@/lib/integrations/careplus/mapping";
 import { deliverCareplusOutboxEvent, parkCareplusOutboxFailure } from "@/lib/integrations/careplus/outbox";
+import {permittedVisit} from './visit-permission';
 import { isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
 import type {
   CareplusEnqueueInput,
@@ -329,12 +330,17 @@ export async function enqueueCareplusRecord(
 export async function enqueueCareplusJobCompleted(
   input: CareplusEnqueueInput,
 ): Promise<CareplusEnqueueResult> {
-  if (!isCareplusOutboundPayloadAllowed({ eventType: "activity.completed" })) return "skipped";
-  if (!input.id || !input.businessId) return "skipped";
-  const payload = await buildCareplusActivityCompletedPayload(input);
-  const queued = await enqueueCareplusRecord(payload, input.id);
+  if(!input.id||!input.businessId||!input.customerId||!input.visitEndedAt||!input.visitStartedAt||input.visitStartedAt>=input.visitEndedAt)return "skipped";
+  const businessId=input.businessId,customerId=await activeCustomerCareplusId(businessId,input.customerId);
+  if(!customerId||!await permittedVisit(businessId,customerId,input.visitEndedAt,input.customerId))return "skipped";
+  const mapping=await getCareplusIntegration(businessId);
+  if(mapping?.status!=='active'||!isCareplusSecretConfigured(businessId))return "skipped";
+  const event={eventId:'visit-v1-'+input.id,businessId,jobId:input.id,eventType:'job.completed' as const,title:'Completed visit reference',customerId,occurredAt:new Date(input.visitEndedAt).toISOString()};
+  const written=await writeCareplusOutboxDoc(event,input.id,'system');
+  if(written!=='queued')return written;
+  const queued=await settleCareplusDelivery(event.eventId,mapping);
   if (wroteNewEvent(queued)) {
-    await persistJobCareplusRevision(input.id, payload.source.revision, true);
+    await persistJobCareplusRevision(input.id, nextRevision(input), true);
   }
   return queued;
 }

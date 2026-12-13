@@ -464,7 +464,10 @@ export async function sendCareplusJobCompleted(_input: {
   businessId: string;
   rawBody: string;
 }): Promise<CareplusSendResult> {
-  throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, "Trade action sync is paused. Only CarePlus records and participant onboardings can be sent.");
+  const v=JSON.parse(_input.rawBody);
+  const {permittedVisit}=await import('./visit-permission');
+  if(!isCareplusOutboundBodyAllowed(_input.rawBody,'job.completed')||v.businessId!==_input.businessId||!await permittedVisit(v.businessId,v.customerId,Date.parse(v.occurredAt)))throw new CareplusClientError(409,CAREPLUS_TRADE_SYNC_PAUSED,'Check the participant link.');
+  return signedCareplusPost({..._input,endpoint:getCareplusEndpoints().eventsEndpoint});
 }
 
 export async function sendCareplusRecord(input: {

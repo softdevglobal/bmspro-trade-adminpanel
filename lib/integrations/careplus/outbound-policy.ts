@@ -17,6 +17,13 @@ export function isCareplusOutboundPayloadAllowed(value: unknown): boolean {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const payload = value as Record<string, unknown>;
   if (typeof payload.eventType !== "string") return false;
+  if (payload.eventType === "compliance.completed" || payload.eventType==="integration.test") {
+    const record = payload.record as Record<string,unknown> | undefined;
+    const source = payload.source as Record<string,unknown> | undefined;
+    return typeof payload.eventId === "string" && /^cp-work-[a-f0-9]{64}$/.test(payload.eventId) &&
+      source?.recordId === payload.eventId && (payload.eventType==="integration.test"?record?.signedOff===false && record?.reference==="TEST-ONLY":record?.signedOff === true) && Boolean(record?.providerId);
+  }
+  if (payload.eventType==='job.completed') return typeof payload.jobId==='string' && !!payload.jobId && payload.eventId==='visit-v1-'+payload.jobId && !!payload.customerId && payload.title==='Completed visit reference' && !payload.staffId;
   if (RECORD_EVENT_TYPES.has(payload.eventType)) return true;
   if (payload.eventType !== "directory.participant") return false;
 
@@ -40,3 +47,4 @@ export function isCareplusOutboundBodyAllowed(rawBody: string, eventType?: strin
     return false;
   }
 }
+

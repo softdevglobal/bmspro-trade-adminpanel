@@ -26,6 +26,7 @@ export type CareplusEnqueueResult = (typeof CAREPLUS_ENQUEUE_RESULTS)[number];
 
 export const CAREPLUS_EVENT_TYPES = [
   "job.completed",
+  "integration.test", "compliance.completed",
   "directory.participant",
   "directory.staff",
   "activity.scheduled",

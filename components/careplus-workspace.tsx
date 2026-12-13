@@ -2,6 +2,7 @@
 
 import { useState, type KeyboardEvent } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
+import { CareplusWork } from '@/components/careplus-work';
 import { CareplusOperationsBoard } from "@/components/careplus-operations-board";
 import { ParticipantOnboardingBoard } from "@/components/participant-onboarding-board";
 
@@ -51,7 +52,7 @@ export function CareplusWorkspace({ initialTab = "records" }: { initialTab?: Car
       </div>
       {/* Keep panels mounted so switching tabs preserves in-progress records and onboarding edits. */}
       <section role="tabpanel" id="careplus-panel-records" aria-labelledby="careplus-tab-records" hidden={activeTab !== "records"} tabIndex={0}>
-        <CareplusOperationsBoard />
+        <CareplusWork/><CareplusOperationsBoard />
       </section>
       {canOnboard && (
         <section role="tabpanel" id="careplus-panel-onboarding" aria-labelledby="careplus-tab-onboarding" hidden={activeTab !== "onboarding"} tabIndex={0}>
