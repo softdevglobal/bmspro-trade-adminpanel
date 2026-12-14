@@ -7,6 +7,7 @@ import { checks, isJob, period, type Check } from '@/lib/trade-checks';
 import { getCareplusIntegration } from '@/lib/integrations/careplus/mapping';
 import { isCareplusSecretConfigured } from '@/lib/integrations/careplus/config';
 import { enqueueCareplusRecord } from '@/lib/integrations/careplus/enqueue';
+import { deliverCareplusOutboxEvent, retryCareplusOutboxEventForBusiness } from '@/lib/integrations/careplus/outbox';
 import { CAREPLUS_OUTBOX_COLLECTION } from '@/lib/integrations/careplus/constants';
 const reply = (body: object, status = 200) =>
   Response.json(body, { status, headers: { 'Cache-Control': 'no-store' } });
@@ -71,7 +72,12 @@ async function run(req: Request) {
       },
       eventId,
     );
-    const saved = (await box.doc(eventId).get()).data();
+    let saved = (await box.doc(eventId).get()).data();
+    if (result === 'exists' && saved?.status === 'failed') {
+      await retryCareplusOutboxEventForBusiness(eventId, business);
+      await deliverCareplusOutboxEvent(eventId, { ignoreBackoff: true, mapping: map });
+      saved = (await box.doc(eventId).get()).data();
+    }
     try {
       const r = await fetchCareplusReceipt({ businessId: business, eventId });
       if (
