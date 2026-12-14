@@ -218,7 +218,7 @@ const NAV_ITEMS: NavItem[] = [
     href: "/dashboard/careplus-records",
     label: "CarePlus",
     icon: "health_and_safety",
-    roles: ["business_owner", "staff"],
+    roles: ["business_owner"],
   },
   {
     href: "/dashboard/ndis",
@@ -276,7 +276,7 @@ export function Sidebar({
   onCloseMobile,
 }: SidebarProps) {
   const pathname = usePathname();
-  const { user, logout, role } = useAuth();
+  const { user, logout, role, businessId } = useAuth();
   const { enabled: emailSendingEnabled } = useEmailSending({
     skip: role !== "business_owner",
   });
@@ -302,11 +302,37 @@ export function Sidebar({
         : role === "staff"
           ? "Staff"
           : "User";
+  const [careplusConnectedBusinessId, setCareplusConnectedBusinessId] =
+    useState<string | null>(null);
   const [signOutOpen, setSignOutOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [openNavGroups, setOpenNavGroups] = useState<Record<string, boolean>>({});
   const [flyoutGroup, setFlyoutGroup] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (role !== "business_owner" || !businessId || !user) return;
+    let active = true;
+    void user
+      .getIdToken()
+      .then((token) =>
+        fetch("/api/careplus/connection", {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        }),
+      )
+      .then(async (response) => (response.ok ? response.json() : null))
+      .then((result) => {
+        if (active) {
+          setCareplusConnectedBusinessId(result?.connected === true ? businessId : null);
+        }
+      })
+      .catch(() => {
+        if (active) setCareplusConnectedBusinessId(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [role, businessId, user, pathname]);
   const showLabels = isExpanded || isMobileOpen;
 
   useEffect(() => {
@@ -447,6 +473,10 @@ export function Sidebar({
             if (role === "business_owner" && subscriptionAccessBlocked) {
               return item.href === "/dashboard/subscription";
             }
+            if (
+              item.href === "/dashboard/careplus-records" &&
+              (!businessId || careplusConnectedBusinessId !== businessId)
+            ) return false;
             if (item.requiresEmailSending && !emailSendingEnabled) return false;
             if (item.requiresNdis && !business?.ndisVisible) return false;
             return isNavItemVisible(item, role);
