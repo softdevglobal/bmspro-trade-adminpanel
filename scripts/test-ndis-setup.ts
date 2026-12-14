@@ -17,6 +17,14 @@ import {
   pairingCodeHash,
 } from "@/lib/ndis/careplus-channel";
 import {
+  clearSignupDraft,
+  mergeSignupDraft,
+  readSignupDraft,
+  saveSignupDraft,
+  SIGNUP_DRAFT_KEY,
+  SIGNUP_DRAFT_TTL_MS,
+} from "@/lib/onboarding/signup-draft";
+import {
   computeNdisStatusRows,
   groupStatusRow,
   linkStatusRow,
@@ -315,5 +323,123 @@ describe("signed CarePlus channel", () => {
     assert.equal(url.pathname, "/trade-signin");
     assert.equal(url.search, "");
     assert.equal(url.hash, `#ticket=${ticket}`);
+  });
+});
+
+function memoryStorage() {
+  const items = new Map<string, string>();
+  return {
+    items,
+    getItem: (key: string) => items.get(key) ?? null,
+    setItem: (key: string, value: string) => void items.set(key, value),
+    removeItem: (key: string) => void items.delete(key),
+  };
+}
+
+describe("Signup draft: leave and resume (QA02)", () => {
+  const initial = {
+    businessName: "",
+    password: "",
+    confirmPassword: "",
+    workspacePath: "standard",
+    serviceAreas: [""],
+    logoUrl: null as string | null,
+    registeredForGst: false,
+    ndisSetup: {
+      registrationStatus: null as string | null,
+      selections: [] as Array<{ code: string; holding: string; servicesConfirmed: boolean; servicesNote: string }>,
+      helpRequested: false,
+      helpNote: "",
+    },
+  };
+  const form = {
+    ...initial,
+    businessName: "Harbour Home Support",
+    password: "Secret-pass-1",
+    confirmPassword: "Secret-pass-1",
+    workspacePath: "ndis",
+    ndisSetup: {
+      registrationStatus: "applying",
+      selections: [
+        { code: "0120", holding: "applying", servicesConfirmed: false, servicesNote: "" },
+        { code: "0107", holding: "help", servicesConfirmed: false, servicesNote: "" },
+      ],
+      helpRequested: false,
+      helpNote: "",
+    },
+  };
+
+  it("keeps the NDIS path, groups and step, and never the password", () => {
+    const storage = memoryStorage();
+    const now = Date.UTC(2026, 11, 14);
+    assert.equal(saveSignupDraft(storage, form, "ndis", now), true);
+    const raw = storage.items.get(SIGNUP_DRAFT_KEY) ?? "";
+    assert.ok(!raw.includes("Secret-pass-1"));
+    assert.ok(!raw.includes("password"));
+    const saved = readSignupDraft(storage, now + 60_000);
+    assert.ok(saved);
+    assert.equal(saved.stepKey, "ndis");
+    const restored = mergeSignupDraft(initial, saved.form);
+    assert.equal(restored.workspacePath, "ndis");
+    assert.equal(restored.businessName, "Harbour Home Support");
+    assert.equal(restored.password, "");
+    assert.deepEqual(
+      restored.ndisSetup.selections.map((row) => row.code),
+      ["0120", "0107"],
+    );
+  });
+
+  it("expires after a week and can be cleared", () => {
+    const storage = memoryStorage();
+    const now = Date.UTC(2026, 11, 14);
+    saveSignupDraft(storage, form, "ndis", now);
+    assert.equal(readSignupDraft(storage, now + SIGNUP_DRAFT_TTL_MS + 1), null);
+    assert.equal(storage.items.has(SIGNUP_DRAFT_KEY), false);
+    saveSignupDraft(storage, form, "ndis", now);
+    clearSignupDraft(storage);
+    assert.equal(readSignupDraft(storage, now), null);
+  });
+
+  it("ignores unreadable drafts and keeps defaults for malformed fields", () => {
+    const storage = memoryStorage();
+    storage.setItem(SIGNUP_DRAFT_KEY, "{not json");
+    assert.equal(readSignupDraft(storage), null);
+    const restored = mergeSignupDraft(
+      initial,
+      {
+        businessName: 42,
+        password: "leaked",
+        serviceAreas: [1, 2],
+        logoUrl: "https://example.com/logo.png",
+        registeredForGst: true,
+        unknownField: "x",
+        ndisSetup: { selections: [{ code: "9999" }] },
+      },
+      { ndisSetup: (value) => (value && typeof value === "object" && "registrationStatus" in value ? value : undefined) },
+    );
+    assert.equal(restored.businessName, "");
+    assert.equal(restored.password, "");
+    assert.deepEqual(restored.serviceAreas, [""]);
+    assert.equal(restored.logoUrl, "https://example.com/logo.png");
+    assert.equal(restored.registeredForGst, true);
+    assert.equal("unknownField" in restored, false);
+    assert.deepEqual(restored.ndisSetup, initial.ndisSetup);
+  });
+
+  it("does not throw when the browser refuses storage", () => {
+    const refusing = {
+      getItem: () => {
+        throw new Error("denied");
+      },
+      setItem: () => {
+        throw new Error("denied");
+      },
+      removeItem: () => {
+        throw new Error("denied");
+      },
+    };
+    assert.equal(saveSignupDraft(refusing, form, "ndis"), false);
+    assert.equal(readSignupDraft(refusing), null);
+    clearSignupDraft(refusing);
   });
 });

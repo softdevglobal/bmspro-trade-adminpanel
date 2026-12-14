@@ -152,6 +152,16 @@ export function NdisSetupBoard() {
     };
   }, [user, call, apply]);
 
+  // Unsaved service choices: ask before the tab closes or reloads.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   // One automatic check when the page opens with a link waiting on CarePlus.
   useEffect(() => {
     if (!view || autoChecked.current || !view.canEdit || !view.enabled) return;
@@ -380,7 +390,12 @@ export function NdisSetupBoard() {
               {withdrawn.map((row) => `${row.code} ${getNdisGroup(row.code)?.label ?? ""}`).join(", ")}
             </div>
           ) : null}
-          <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-outline-variant pt-4">
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-outline-variant pt-4">
+            {dirty ? (
+              <span role="status" className="mr-auto font-body text-[12px] font-semibold text-amber-800">
+                Unsaved changes
+              </span>
+            ) : null}
             <button type="button" className={BUTTON_SECONDARY} disabled={busy} onClick={() => void saveServices("services", "Draft saved. You can come back and finish later.")}>
               Save and finish later
             </button>
