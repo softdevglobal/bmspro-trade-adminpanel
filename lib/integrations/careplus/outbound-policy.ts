@@ -23,7 +23,9 @@ export function isCareplusOutboundPayloadAllowed(value: unknown): boolean {
     return typeof payload.eventId === "string" && /^cp-work-[a-f0-9]{64}$/.test(payload.eventId) &&
       source?.recordId === payload.eventId && (payload.eventType==="integration.test"?record?.signedOff===false && record?.reference==="TEST-ONLY":record?.signedOff === true) && Boolean(record?.providerId);
   }
-  if (payload.eventType==='job.completed') return typeof payload.jobId==='string' && !!payload.jobId && payload.eventId==='visit-v1-'+payload.jobId && !!payload.customerId && payload.title==='Completed visit reference' && !payload.staffId;
+  if (payload.eventType==='job.completed') return typeof payload.jobId==='string' && !!payload.jobId && payload.eventId==='visit-v1-'+payload.jobId && !!payload.customerId && payload.title==='Completed visit reference' &&
+    (payload.staffId === undefined || (typeof payload.staffId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(payload.staffId) && !payload.jobId.startsWith('training-'))) &&
+    Object.keys(payload).every(key=>['eventId','eventType','businessId','jobId','title','customerId','occurredAt','staffId'].includes(key));
   if (RECORD_EVENT_TYPES.has(payload.eventType)) return true;
   if (payload.eventType !== "directory.participant") return false;
 
@@ -48,3 +50,13 @@ export function isCareplusOutboundBodyAllowed(rawBody: string, eventType?: strin
   }
 }
 
+
+import type { CareplusStaffMappingRecord } from './types';
+export function verifiedWorker(rows: CareplusStaffMappingRecord[], at:number, uid?:string, mapped?:string){
+  const active=rows.filter(r=>r.status==='active');
+  const hits=active.filter(r=>uid?r.bmsStaffUid===uid:r.careplusStaffId===mapped);
+  const hit=hits[0];
+  if(hits.length!==1||!hit.verifiedAt||hit.verifiedAt>at||!hit.verifiedBy||!hit.bmsStaffUid||!hit.careplusStaffId)return undefined;
+  if(active.some(r=>r!==hit&&(r.bmsStaffUid===hit.bmsStaffUid||r.careplusStaffId===hit.careplusStaffId)))return undefined;
+  return hit.careplusStaffId;
+}

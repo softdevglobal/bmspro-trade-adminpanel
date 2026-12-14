@@ -467,6 +467,12 @@ export async function sendCareplusJobCompleted(_input: {
   const v=JSON.parse(_input.rawBody);
   const {permittedVisit}=await import('./visit-permission');
   if(!isCareplusOutboundBodyAllowed(_input.rawBody,'job.completed')||v.businessId!==_input.businessId||!await permittedVisit(v.businessId,v.customerId,Date.parse(v.occurredAt)))throw new CareplusClientError(409,CAREPLUS_TRADE_SYNC_PAUSED,'Check the participant link.');
+  if (v.staffId) {
+    const {verifiedWorker}=await import('./outbound-policy');
+    const {listCareplusStaffMappings}=await import('./mapping');
+    if(verifiedWorker(await listCareplusStaffMappings(v.businessId),Date.parse(v.occurredAt),undefined,v.staffId)!==v.staffId)
+      throw new CareplusClientError(409,CAREPLUS_TRADE_SYNC_PAUSED,'Check the staff link before retrying.');
+  }
   return signedCareplusPost({..._input,endpoint:getCareplusEndpoints().eventsEndpoint});
 }
 

@@ -38,3 +38,17 @@ test("queued bodies fail closed for malformed JSON or mismatched event types", (
   assert.equal(isCareplusOutboundBodyAllowed(JSON.stringify(onboarding), "job.completed"), false);
   assert.equal(isCareplusOutboundBodyAllowed(JSON.stringify({ eventType: "activity.completed" })), false);
 });
+
+import {verifiedWorker} from '../lib/integrations/careplus/outbound-policy';
+test('only a unique active verified worker can be matched at visit time',()=>{
+ const row={businessId:'b',id:'1',bmsStaffUid:'u',bmsStaffName:null,careplusStaffId:'c',mappingRevision:1,status:'active' as const,verifiedAt:10,verifiedBy:'owner'};
+ assert.equal(verifiedWorker([row],11,'u'),'c');
+ assert.equal(verifiedWorker([row],11,undefined,'c'),'c');
+ assert.equal(verifiedWorker([row],9,'u'),undefined);
+ assert.equal(verifiedWorker([{...row,status:'revoked'}],11,'u'),undefined);
+ assert.equal(verifiedWorker([row,{...row,bmsStaffUid:'v'}],11,'u'),undefined);
+ const event={eventType:'job.completed',eventId:'visit-v1-j',jobId:'j',customerId:'p',staffId:'c',title:'Completed visit reference'};
+ assert.ok(isCareplusOutboundPayloadAllowed(event));
+ assert.ok(!isCareplusOutboundPayloadAllowed({...event,notes:'private'}));
+ assert.ok(!isCareplusOutboundPayloadAllowed({...event,jobId:'training-j',eventId:'visit-v1-training-j'}));
+});
