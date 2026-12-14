@@ -289,7 +289,9 @@ export function TenantsTable() {
                     <td className="hidden px-5 py-4 font-body text-[13px] text-on-surface-variant md:table-cell">
                       {tenant.source === "self_signup"
                         ? "Self sign-up"
-                        : "Super admin"}
+                        : tenant.source === "careplus"
+                          ? "CarePlus"
+                          : "Super admin"}
                     </td>
                     <td className="hidden px-5 py-4 font-body text-[12px] text-on-surface-variant lg:table-cell">
                       {tenant.createdAt
@@ -375,7 +377,11 @@ function TenantCard({
             <div className="flex justify-between gap-3">
               <dt className="text-on-surface-variant">Source</dt>
               <dd className="text-right font-medium text-on-surface">
-                {tenant.source === "self_signup" ? "Self sign-up" : "Super admin"}
+                {tenant.source === "self_signup"
+                  ? "Self sign-up"
+                  : tenant.source === "careplus"
+                    ? "CarePlus"
+                    : "Super admin"}
               </dd>
             </div>
             {tenant.createdAt ? (

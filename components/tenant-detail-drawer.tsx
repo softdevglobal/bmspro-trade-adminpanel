@@ -13,6 +13,7 @@ import {
 } from "@/lib/business/module-settings";
 import { iconForBusinessType } from "@/lib/onboarding/types";
 import { useAuth } from "@/lib/auth/auth-context";
+import { TenantNdisPanel } from "@/components/ndis/tenant-ndis-panel";
 import { useRegisterRightDrawer } from "@/lib/ui/right-drawer-slot";
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
@@ -316,6 +317,15 @@ function DrawerPanel({
               onTenantUpdated={onTenantUpdated}
             />
           </DetailSection>
+
+          <section className="mb-6">
+            <h3 className="mb-3 font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
+              NDIS with CarePlus
+            </h3>
+            <div className="rounded-xl border border-outline-variant bg-surface-container-lowest">
+              <TenantNdisPanel businessId={tenant.id} />
+            </div>
+          </section>
 
           <DetailSection title="Account">
             <DetailRow

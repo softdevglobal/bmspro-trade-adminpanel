@@ -1,0 +1,89 @@
+import assert from "node:assert/strict";
+import { createHmac } from "node:crypto";
+import { describe, it } from "node:test";
+
+import {
+  CAREPLUS_ACCOUNTS_DOMAIN,
+  CAREPLUS_ACCOUNTS_PATH,
+  careplusAccountSignature,
+  parseCareplusAccountRequest,
+  postcodeFromAddress,
+  timezoneForState,
+  tradeBusinessStructure,
+  verifyCareplusAccountSignature,
+} from "@/lib/integrations/careplus/accounts";
+import { onboardingSignature } from "@/lib/ndis/careplus-channel";
+
+const master = "m".repeat(48);
+const body = JSON.stringify({ a: 1 });
+
+describe("CarePlus account request signature", () => {
+  it("matches the CarePlus signer byte for byte", () => {
+    const ts = "1765700000000";
+    const expected = createHmac("sha256", master)
+      .update([CAREPLUS_ACCOUNTS_DOMAIN, "POST", CAREPLUS_ACCOUNTS_PATH, ts, body].join("\n"))
+      .digest("hex");
+    assert.equal(careplusAccountSignature("post", CAREPLUS_ACCOUNTS_PATH, ts, body, master), expected);
+    assert.equal(CAREPLUS_ACCOUNTS_DOMAIN, "careplus-trade-accounts:v1");
+  });
+
+  it("accepts a fresh signature and refuses stale, altered or cross-direction ones", () => {
+    const now = Date.now();
+    const ts = String(now);
+    const signature = careplusAccountSignature("POST", CAREPLUS_ACCOUNTS_PATH, ts, body, master);
+    const base = { method: "POST", target: CAREPLUS_ACCOUNTS_PATH, timestamp: ts, body, signature, master, now };
+    assert.equal(verifyCareplusAccountSignature(base), true);
+    assert.equal(verifyCareplusAccountSignature({ ...base, body: body + " " }), false);
+    assert.equal(verifyCareplusAccountSignature({ ...base, now: now + 6 * 60 * 1000 }), false);
+    assert.equal(verifyCareplusAccountSignature({ ...base, master: "x".repeat(48) }), false);
+    // A Trade → CarePlus onboarding signature never passes as a CarePlus → Trade one.
+    const other = onboardingSignature("POST", CAREPLUS_ACCOUNTS_PATH, ts, body, master);
+    assert.equal(verifyCareplusAccountSignature({ ...base, signature: other }), false);
+  });
+});
+
+describe("CarePlus account request body", () => {
+  const valid = {
+    careplusUid: "wlOLhXBASQS9ldfD4temKRjNUY53",
+    providerId: "722ad1a2-c4b0-4186-b63b-30c8575f6f51",
+    email: "Owner@Example.test",
+    password: "a-long-password",
+    ownerName: "Sam Taylor",
+    businessName: "DMPK",
+    abn: "51 824 753 556",
+    phone: "0400 000 000",
+    address: "1 Main St, Parramatta NSW 2150",
+    state: "nsw",
+    businessStructure: "Sole trader",
+  };
+
+  it("parses and normalises a valid request", () => {
+    const parsed = parseCareplusAccountRequest(valid);
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.equal(parsed.value.email, "owner@example.test");
+    assert.equal(parsed.value.state, "NSW");
+    assert.equal(parsed.value.abn, "51824753556");
+  });
+
+  it("refuses unknown fields, short passwords and bad states", () => {
+    assert.equal(parseCareplusAccountRequest({ ...valid, role: "owner" }).ok, false);
+    assert.equal(parseCareplusAccountRequest({ ...valid, password: "short" }).ok, false);
+    assert.equal(parseCareplusAccountRequest({ ...valid, state: "XX" }).ok, false);
+    assert.equal(parseCareplusAccountRequest({ ...valid, email: "nope" }).ok, false);
+    assert.equal(parseCareplusAccountRequest(null).ok, false);
+  });
+});
+
+describe("CarePlus → Trade business fields", () => {
+  it("maps structures, timezones and postcodes", () => {
+    assert.equal(tradeBusinessStructure("Sole trader"), "Sole Trader");
+    assert.equal(tradeBusinessStructure("Partnership"), "Partnership");
+    assert.equal(tradeBusinessStructure("Trust"), "Trust");
+    assert.equal(tradeBusinessStructure("Company"), "Pty Ltd");
+    assert.equal(timezoneForState("WA"), "Australia/Perth");
+    assert.equal(timezoneForState("ACT"), "Australia/Sydney");
+    assert.equal(postcodeFromAddress("Unit 4, 12 King St, Newtown NSW 2042"), "2042");
+    assert.equal(postcodeFromAddress("50/D, Sjfkfkrf, SHNjws"), "");
+  });
+});
