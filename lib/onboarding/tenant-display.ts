@@ -39,7 +39,7 @@ export type TenantDetail = {
   bookingPath: string | null;
   plan: TenantPlan | null;
   status: "pending_review" | "active" | "suspended";
-  source: "self_signup" | "super_admin_create";
+  source: "self_signup" | "super_admin_create" | "careplus";
   isActive: boolean;
   onboardingProgress: number | null;
   onboardingStep: string | null;

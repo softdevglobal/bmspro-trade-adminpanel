@@ -39,6 +39,8 @@ type NavItem = {
   roles?: Exclude<AuthRole, null>[];
   /** Hidden unless business-mailbox sending is enabled for this business. */
   requiresEmailSending?: boolean;
+  /** Hidden unless NDIS setup is on and this business asked for it. */
+  requiresNdis?: boolean;
   children?: Array<{
     href: string;
     label: string;
@@ -217,6 +219,13 @@ const NAV_ITEMS: NavItem[] = [
     label: "CarePlus",
     icon: "health_and_safety",
     roles: ["business_owner", "staff"],
+  },
+  {
+    href: "/dashboard/ndis",
+    label: "NDIS setup",
+    icon: "diversity_1",
+    roles: ["business_owner"],
+    requiresNdis: true,
   },
   {
     href: "/dashboard/packages",
@@ -439,6 +448,7 @@ export function Sidebar({
               return item.href === "/dashboard/subscription";
             }
             if (item.requiresEmailSending && !emailSendingEnabled) return false;
+            if (item.requiresNdis && !business?.ndisVisible) return false;
             return isNavItemVisible(item, role);
           }).map((item) => {
             const childItems = filterNavChildren(item.children ?? [], role);

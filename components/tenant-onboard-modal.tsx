@@ -2,12 +2,11 @@
 
 import type {
   BusinessOnboardingFormHandle,
+  OnboardingStepMeta,
   OnboardingWizardStep,
 } from "@/components/business-onboarding-form";
 import { SuperAdminOnboardForm } from "@/components/super-admin-onboard-form";
-import { useEffect, useRef, useState } from "react";
-
-const MAX_STEP = 3;
+import { useCallback, useEffect, useRef, useState } from "react";
 
 type Props = {
   open: boolean;
@@ -18,8 +17,13 @@ type Props = {
 export function TenantOnboardModal({ open, onClose, onCreated }: Props) {
   const formRef = useRef<BusinessOnboardingFormHandle>(null);
   const [step, setStep] = useState<OnboardingWizardStep>(1);
+  const [maxStep, setMaxStep] = useState(3);
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const progressPercent = Math.round((step / MAX_STEP) * 100);
+  const progressPercent = Math.round((step / maxStep) * 100);
+  const handleStepChange = useCallback((next: number, meta: OnboardingStepMeta) => {
+    setStep(next);
+    setMaxStep(meta.total);
+  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -93,7 +97,7 @@ export function TenantOnboardModal({ open, onClose, onCreated }: Props) {
             ref={formRef}
             compact
             externalFooter
-            onStepChange={setStep}
+            onStepChange={handleStepChange}
             onSubmittingChange={setIsSubmitting}
             onSuccess={() => {
               onCreated();
@@ -113,7 +117,7 @@ export function TenantOnboardModal({ open, onClose, onCreated }: Props) {
             {step === 1 ? "Cancel" : "Back"}
           </button>
 
-          {step < MAX_STEP ? (
+          {step < maxStep ? (
             <button
               type="button"
               onClick={() => formRef.current?.goContinue()}

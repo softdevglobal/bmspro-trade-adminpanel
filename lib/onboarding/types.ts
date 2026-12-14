@@ -1,4 +1,9 @@
 import { PLATFORM_TIME_ZONE } from "@/lib/platform/timezone";
+import {
+  parseNdisServicesInput,
+  type NdisOperatingPath,
+  type NdisServicesInput,
+} from "@/lib/ndis/types";
 
 export const BUSINESS_TYPES = [
   { id: "Plumbing", icon: "plumbing" },
@@ -74,6 +79,10 @@ export type OnboardingPayload = {
   serviceAreas: string[];
   /** Optional public HTTPS URL of the uploaded business logo. */
   logoUrl?: string | null;
+  /** How the business will use Trade. Separate from businessType; defaults to standard. */
+  workspacePath?: NdisOperatingPath;
+  /** NDIS service draft when workspacePath is "ndis". Never includes participant details. */
+  ndisSetup?: NdisServicesInput | null;
 };
 
 export const MIN_SERVICE_AREAS = 1;
@@ -110,7 +119,7 @@ export function normaliseServiceAreas(values: string[] | undefined): string[] {
 
 export type TenantStatus = "pending_review" | "active" | "suspended";
 
-export type TenantSource = "self_signup" | "super_admin_create";
+export type TenantSource = "self_signup" | "super_admin_create" | "careplus";
 
 
 export function iconForBusinessType(type: string): string {
@@ -212,6 +221,26 @@ export function validateAccountStep(
   return { ok: true };
 }
 
+/**
+ * Workspace path step. Choosing NDIS only saves a draft: no module, permission
+ * or charge is attached, and the groups may be left for later.
+ */
+export function validateWorkspaceStep(
+  payload: Partial<OnboardingPayload>,
+): { ok: true; path: NdisOperatingPath; ndisSetup: NdisServicesInput | null } | { ok: false; error: string } {
+  const path = payload.workspacePath ?? "standard";
+  if (path !== "standard" && path !== "ndis") {
+    return { ok: false, error: "Choose how you will use BMS Pro Trade." };
+  }
+  if (path === "standard") return { ok: true, path, ndisSetup: null };
+  if (payload.ndisSetup === undefined || payload.ndisSetup === null) {
+    return { ok: true, path, ndisSetup: null };
+  }
+  const parsed = parseNdisServicesInput(payload.ndisSetup);
+  if (!parsed.ok) return parsed;
+  return { ok: true, path, ndisSetup: parsed.value };
+}
+
 export function validatePlanStep(
   payload: Partial<OnboardingPayload>,
   availablePlanIds?: readonly string[],
@@ -239,6 +268,9 @@ export function validateOnboardingPayload(
   const plan = validatePlanStep(payload, options.availablePlanIds);
   if (!plan.ok) return plan;
 
+  const workspace = validateWorkspaceStep(payload);
+  if (!workspace.ok) return workspace;
+
   const value: OnboardingPayload = {
     businessType: payload.businessType as BusinessType,
     businessName: (payload.businessName ?? "").trim(),
@@ -258,6 +290,8 @@ export function validateOnboardingPayload(
       typeof payload.logoUrl === "string" && payload.logoUrl.trim()
         ? payload.logoUrl.trim()
         : null,
+    workspacePath: workspace.path,
+    ndisSetup: workspace.ndisSetup,
   };
 
   if (options.requirePassword) {

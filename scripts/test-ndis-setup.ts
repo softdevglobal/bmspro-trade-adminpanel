@@ -1,0 +1,319 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { describe, it } from "node:test";
+
+import {
+  getNdisGroup,
+  NDIS_GROUPS,
+  searchNdisGroups,
+} from "@/lib/ndis/catalogue";
+import {
+  buildSessionTicket,
+  careplusOnboardingRequest,
+  careplusSignInUrl,
+  checkCareplusReceiver,
+  generatePairingCode,
+  onboardingSignature,
+  pairingCodeHash,
+} from "@/lib/ndis/careplus-channel";
+import {
+  computeNdisStatusRows,
+  groupStatusRow,
+  linkStatusRow,
+  ndisProgress,
+  PLAN_MANAGEMENT_DISPOSITIONS,
+  resumeStep,
+} from "@/lib/ndis/status";
+import {
+  EMPTY_LINK,
+  formatPairingCode,
+  normalizePairingCode,
+  PAIRING_CODE_ALPHABET,
+  parseNdisServicesInput,
+  type NdisEntitlement,
+  type NdisGroupSelection,
+  type NdisSetupRecord,
+} from "@/lib/ndis/types";
+import { validateWorkspaceStep } from "@/lib/onboarding/types";
+
+const MASTER = "test-master-secret-0123456789abcdef0123456789";
+process.env.BMS_CAREPLUS_MASTER_SECRET = MASTER;
+process.env.BMS_CAREPLUS_ORIGIN = "https://careplus.example.test";
+
+const ENTITLED: NdisEntitlement = { ok: true, pilotEnabled: true, reason: null, action: null };
+const NOT_ENTITLED: NdisEntitlement = {
+  ok: false,
+  pilotEnabled: false,
+  reason: "NDIS pilot access has not been turned on for this business.",
+  action: "contact_support",
+};
+
+function selection(code: string, overrides: Partial<NdisGroupSelection> = {}): NdisGroupSelection {
+  return {
+    code,
+    holding: "holds",
+    servicesConfirmed: true,
+    servicesNote: "",
+    selectedAt: 1,
+    confirmedAt: 1,
+    confirmedBy: "owner",
+    withdrawnAt: null,
+    ...overrides,
+  };
+}
+
+function setup(overrides: Partial<NdisSetupRecord> = {}): NdisSetupRecord {
+  return {
+    businessId: "biz-1",
+    catalogueVersion: "test",
+    operatingPath: "ndis",
+    pathRequest: null,
+    ownerOptIn: { uid: "owner", email: null, at: 1 },
+    registrationStatus: "registered",
+    selections: [],
+    helpRequested: false,
+    helpNote: "",
+    step: "services",
+    link: { ...EMPTY_LINK },
+    groupReviews: {},
+    revision: 1,
+    createdAt: 1,
+    updatedAt: 1,
+    ...overrides,
+  };
+}
+
+describe("NDIS catalogue", () => {
+  it("lists all 38 registration groups 0101–0138 once, in order", () => {
+    assert.equal(NDIS_GROUPS.length, 38);
+    const codes = NDIS_GROUPS.map((group) => group.code);
+    const expected = Array.from({ length: 38 }, (_, i) => `01${String(i + 1).padStart(2, "0")}`);
+    assert.deepEqual(codes, expected);
+    for (const group of NDIS_GROUPS) {
+      assert.ok(group.label.trim(), `${group.code} has a label`);
+      assert.ok(group.module.trim(), `${group.code} has a module`);
+      assert.ok(group.boundary.trim(), `${group.code} has a boundary`);
+    }
+  });
+
+  it("only releases 0120 as the pilot; 0127 is individual review; 0138 is gated", () => {
+    const pilots = NDIS_GROUPS.filter((group) => group.releaseState === "pilot").map((g) => g.code);
+    assert.deepEqual(pilots, ["0120"]);
+    assert.equal(getNdisGroup("0127")?.releaseState, "individual_review");
+    assert.equal(getNdisGroup("0138")?.releaseState, "gated");
+    for (const code of ["0104", "0110", "0114", "0118", "0128", "0131", "0132", "0137"]) {
+      assert.equal(getNdisGroup(code)?.releaseState, "specialised_review", code);
+    }
+  });
+
+  it("searches by code and by words", () => {
+    assert.equal(searchNdisGroups("0120")[0]?.code, "0120");
+    assert.ok(searchNdisGroups("plan management").some((group) => group.code === "0127"));
+    assert.equal(searchNdisGroups("").length, 38);
+  });
+});
+
+describe("service input", () => {
+  it("accepts known groups, dedupes, sorts and drops unknown fields", () => {
+    const parsed = parseNdisServicesInput({
+      registrationStatus: "registered",
+      selections: [
+        { code: "0127", holding: "holds", servicesConfirmed: true, participantName: "x" },
+        { code: "0120", servicesNote: "  Fortnightly   gardening  " },
+        { code: "0120" },
+      ],
+      helpRequested: true,
+      helpNote: "Not sure about 0102",
+      medication: "should be ignored",
+    });
+    assert.equal(parsed.ok, true);
+    if (!parsed.ok) return;
+    assert.deepEqual(parsed.value.selections.map((row) => row.code), ["0120", "0127"]);
+    assert.equal(parsed.value.selections[0].holding, "holds");
+    assert.equal(parsed.value.selections[0].servicesNote, "Fortnightly gardening");
+    assert.equal(parsed.value.selections[0].servicesConfirmed, false);
+    assert.equal("participantName" in parsed.value.selections[1], false);
+    assert.equal("medication" in parsed.value, false);
+  });
+
+  it("rejects unknown codes and registration states", () => {
+    assert.equal(parseNdisServicesInput({ registrationStatus: "registered", selections: [{ code: "0199" }] }).ok, false);
+    assert.equal(parseNdisServicesInput({ registrationStatus: "maybe", selections: [] }).ok, false);
+    assert.equal(parseNdisServicesInput(null).ok, false);
+  });
+
+  it("keeps the business type separate from the workspace path at signup", () => {
+    assert.deepEqual(validateWorkspaceStep({}), { ok: true, path: "standard", ndisSetup: null });
+    const ndis = validateWorkspaceStep({
+      workspacePath: "ndis",
+      ndisSetup: { registrationStatus: "applying", selections: [{ code: "0120" }] } as never,
+    });
+    assert.equal(ndis.ok, true);
+    if (ndis.ok) {
+      assert.equal(ndis.path, "ndis");
+      assert.equal(ndis.ndisSetup?.selections[0].holding, "applying");
+    }
+    assert.equal(validateWorkspaceStep({ workspacePath: "care" as never }).ok, false);
+  });
+});
+
+describe("review rows", () => {
+  it("never activates without a verified owner opt-in", () => {
+    const row = groupStatusRow(setup({ ownerOptIn: null }), selection("0120"), ENTITLED);
+    assert.equal(row?.state, "selected");
+    assert.equal(row?.nextStep, "Confirm NDIS setup");
+  });
+
+  it("asks for service confirmation before anything else", () => {
+    const row = groupStatusRow(setup(), selection("0120", { servicesConfirmed: false }), ENTITLED);
+    assert.equal(row?.state, "setup_incomplete");
+    assert.equal(row?.whoCanAct, "You (business owner)");
+  });
+
+  it("gives 0127 the R04 disposition for each holding", () => {
+    const add = groupStatusRow(setup(), selection("0127", { holding: "adding" }), ENTITLED);
+    const existing = groupStatusRow(setup(), selection("0127", { holding: "holds" }), ENTITLED);
+    const unclear = groupStatusRow(setup(), selection("0127", { holding: "help" }), ENTITLED);
+    assert.equal(add?.disposition, PLAN_MANAGEMENT_DISPOSITIONS.add);
+    assert.equal(existing?.disposition, PLAN_MANAGEMENT_DISPOSITIONS.existing);
+    assert.equal(unclear?.disposition, PLAN_MANAGEMENT_DISPOSITIONS.unclear);
+    assert.equal(add?.state, "hold");
+  });
+
+  it("keeps the pilot group pending until the link, review and entitlement are all in place", () => {
+    const base = setup({ selections: [selection("0120")] });
+    assert.equal(groupStatusRow(base, selection("0120"), ENTITLED)?.nextStep, "Connect CarePlus");
+
+    const linked = setup({ link: { ...EMPTY_LINK, status: "linked" } });
+    assert.equal(groupStatusRow(linked, selection("0120"), ENTITLED)?.state, "pending_review");
+
+    const reviewed = setup({
+      link: { ...EMPTY_LINK, status: "linked" },
+      groupReviews: { "0120": { reviewedAt: 1, reviewedBy: "support", note: "" } },
+    });
+    const noPlan = groupStatusRow(reviewed, selection("0120"), NOT_ENTITLED);
+    assert.equal(noPlan?.state, "ready");
+    assert.equal(noPlan?.nextStep, "Contact support");
+    assert.equal(groupStatusRow(reviewed, selection("0120"), ENTITLED)?.state, "ready");
+
+    const active = { ...reviewed, link: { ...EMPTY_LINK, status: "active" as const } };
+    assert.equal(groupStatusRow(active, selection("0120"), ENTITLED)?.state, "active");
+  });
+
+  it("holds every group while the link is paused", () => {
+    const paused = setup({ link: { ...EMPTY_LINK, status: "paused" } });
+    assert.equal(groupStatusRow(paused, selection("0120"), ENTITLED)?.state, "paused");
+  });
+
+  it("always shows medication as locked and ordinary work as available", () => {
+    const rows = computeNdisStatusRows(setup({ selections: [selection("0120"), selection("0104")] }), ENTITLED);
+    assert.equal(rows[0].key, "link");
+    const medication = rows.find((row) => row.key === "medication");
+    assert.equal(medication?.stateLabel, "Locked");
+    assert.equal(rows.find((row) => row.key === "ordinary")?.stateLabel, "Available");
+    for (const row of rows) {
+      assert.ok(row.reason.trim(), `${row.key} explains why`);
+      assert.ok(row.whoCanAct.trim(), `${row.key} says who can act`);
+      assert.ok(row.nextStep.trim(), `${row.key} says what happens next`);
+    }
+  });
+
+  it("explains every link state", () => {
+    for (const status of ["not_linked", "pending_careplus", "linked", "active", "needs_attention", "paused", "disconnected", "legacy"] as const) {
+      const row = linkStatusRow({ ...EMPTY_LINK, status });
+      assert.ok(row.reason.trim(), status);
+    }
+  });
+
+  it("resumes at the first unfinished step", () => {
+    assert.equal(resumeStep(setup({ ownerOptIn: null })), "path");
+    assert.equal(resumeStep(setup()), "services");
+    assert.equal(resumeStep(setup({ selections: [selection("0120", { servicesConfirmed: false })] })), "services");
+    assert.equal(resumeStep(setup({ selections: [selection("0120")] })), "review");
+    assert.equal(resumeStep(setup({ selections: [selection("0120")], step: "connect" })), "connect");
+    assert.equal(resumeStep(setup({ selections: [selection("0120")], link: { ...EMPTY_LINK, status: "pending_careplus" } })), "connect");
+    assert.equal(resumeStep(setup({ selections: [selection("0120")], link: { ...EMPTY_LINK, status: "active" } })), "status");
+    assert.equal(ndisProgress(setup({ selections: [selection("0120")], link: { ...EMPTY_LINK, status: "active" } })).percent, 100);
+  });
+});
+
+describe("pairing codes", () => {
+  it("are ten unambiguous characters and hash after normalising", () => {
+    const code = generatePairingCode();
+    assert.equal(code.length, 10);
+    for (const char of code) assert.ok(PAIRING_CODE_ALPHABET.includes(char));
+    const display = formatPairingCode(code);
+    assert.match(display, /^[A-Z0-9]{5}-[A-Z0-9]{5}$/);
+    assert.equal(normalizePairingCode(` ${display.toLowerCase()} `), code);
+    assert.equal(pairingCodeHash(display.toLowerCase()), pairingCodeHash(code));
+    assert.equal(
+      pairingCodeHash(code),
+      createHash("sha256").update(`careplus-trade-pairing:v1:${code}`).digest("hex"),
+    );
+  });
+});
+
+describe("signed CarePlus channel", () => {
+  it("signs method, path, query, timestamp and body under its own domain", async () => {
+    let seen: { url: string; init: RequestInit } | null = null;
+    const fakeFetch = (async (url: URL | string, init?: RequestInit) => {
+      seen = { url: String(url), init: init ?? {} };
+      return new Response(JSON.stringify({ ok: true, status: "pending" }), { status: 200 });
+    }) as typeof fetch;
+    const result = await careplusOnboardingRequest(
+      "POST",
+      "/api/integrations/trade/pairing-requests",
+      { body: { requestId: "r1" } },
+      fakeFetch,
+    );
+    assert.equal(result.status, "pending");
+    assert.ok(seen);
+    const { url, init } = seen as { url: string; init: RequestInit };
+    assert.equal(url, "https://careplus.example.test/api/integrations/trade/pairing-requests");
+    const headers = init.headers as Record<string, string>;
+    const timestamp = headers["x-bms-timestamp"];
+    assert.match(timestamp, /^\d{13}$/);
+    const expected = createHmac("sha256", MASTER)
+      .update(["careplus-trade-onboarding:v1", "POST", "/api/integrations/trade/pairing-requests", timestamp, '{"requestId":"r1"}'].join("\n"))
+      .digest("hex");
+    assert.equal(headers["x-trade-onboarding-signature"], expected);
+    assert.equal(init.redirect, "error");
+    assert.equal(
+      onboardingSignature("GET", "/x?a=1", timestamp, "", MASTER),
+      createHmac("sha256", MASTER).update(["careplus-trade-onboarding:v1", "GET", "/x?a=1", timestamp, ""].join("\n")).digest("hex"),
+    );
+  });
+
+  it("passes CarePlus error codes through", async () => {
+    const fakeFetch = (async () =>
+      new Response(JSON.stringify({ error: "That email already has a CarePlus account.", code: "account_exists" }), { status: 409 })) as typeof fetch;
+    await assert.rejects(
+      careplusOnboardingRequest("POST", "/api/integrations/trade/workspaces", { body: {} }, fakeFetch),
+      (error: unknown) => (error as { code?: string; status?: number }).code === "account_exists" && (error as { status?: number }).status === 409,
+    );
+  });
+
+  it("reports a 409 handshake as waiting for CarePlus", async () => {
+    const fakeFetch = (async () => new Response("{}", { status: 409 })) as typeof fetch;
+    const result = await checkCareplusReceiver("biz-1", fakeFetch);
+    assert.deepEqual(result, { ok: false, reason: "Waiting for CarePlus to activate the linked workspace." });
+  });
+
+  it("builds a two-minute single-audience session ticket in the URL fragment", () => {
+    const now = 1_800_000_000_000;
+    const ticket = buildSessionTicket({ businessId: "biz-1", providerId: "prov-1", tradeUid: "u1", email: "Owner@Example.com " }, now);
+    const [encoded, signature] = ticket.split(".");
+    assert.equal(
+      signature,
+      createHmac("sha256", MASTER).update(`careplus-trade-session:v1\n${encoded}`).digest("hex"),
+    );
+    const payload = JSON.parse(Buffer.from(encoded, "base64url").toString("utf8"));
+    assert.equal(payload.aud, "careplus");
+    assert.equal(payload.email, "owner@example.com");
+    assert.equal(payload.exp - payload.iat, 120_000);
+    const url = new URL(careplusSignInUrl(ticket));
+    assert.equal(url.pathname, "/trade-signin");
+    assert.equal(url.search, "");
+    assert.equal(url.hash, `#ticket=${ticket}`);
+  });
+});

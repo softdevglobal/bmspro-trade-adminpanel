@@ -3,6 +3,7 @@
 import {
   BusinessOnboardingForm,
   type BusinessOnboardingFormHandle,
+  type OnboardingStepMeta,
   type OnboardingWizardStep,
 } from "@/components/business-onboarding-form";
 import { auth } from "@/lib/firebase/client";
@@ -12,7 +13,7 @@ type Props = {
   compact?: boolean;
   externalFooter?: boolean;
   onSuccess?: (tenantId: string) => void;
-  onStepChange?: (step: OnboardingWizardStep) => void;
+  onStepChange?: (step: OnboardingWizardStep, meta: OnboardingStepMeta) => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
 };
 

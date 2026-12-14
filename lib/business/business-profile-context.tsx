@@ -19,6 +19,8 @@ export type BusinessProfileLite = {
   bookingSlug: string | null;
   bookingPath: string | null;
   timezone: string;
+  /** Show the NDIS setup entry (flag on and the business asked for NDIS). */
+  ndisVisible?: boolean;
 };
 
 const PROFILE_CACHE_KEY = "bms.business.profile";
@@ -96,6 +98,7 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
           bookingSlug?: string | null;
           bookingPath?: string | null;
           timezone?: string | null;
+          ndisVisible?: boolean;
         };
       };
       if (!response.ok || !body.ok || !body.profile) return;
@@ -118,6 +121,7 @@ export function BusinessProfileProvider({ children }: { children: ReactNode }) {
           typeof body.profile.timezone === "string" && body.profile.timezone
             ? body.profile.timezone
             : PLATFORM_TIME_ZONE,
+        ndisVisible: body.profile.ndisVisible === true,
       };
       writeProfileCache(businessId, next);
       setProfile(next);

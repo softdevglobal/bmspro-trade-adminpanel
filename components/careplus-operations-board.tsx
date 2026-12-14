@@ -118,7 +118,6 @@ function toAwarenessIso(date: string, time: string): string {
 
 export function CareplusOperationsBoard() {
   const { user } = useAuth();
-  const [pairCode,setPairCode]=useState(""), [linkBusy,setLinkBusy]=useState(false), [linkMessage,setLinkMessage]=useState("");
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
   const [outbox, setOutbox] = useState<CareplusOutboxRecord[]>([]);
@@ -595,12 +594,19 @@ export function CareplusOperationsBoard() {
           retry delivery below once the connection is restored.
         </p>
       ) : null}
-      {!connected && !paused && <div className="rounded-xl border p-4">
-<h3>Connect your CarePlus business</h3>
-<p>Owner only. Open CarePlus → Settings → Get 10-minute Trade code. Both businesses must have the same name and owner email. Connecting enables automatic completed job references for matched participants and submission of CarePlus records. Only connect workspaces you control.</p>
-<input className="border p-2" aria-label="CarePlus connection code" autoComplete="off" type="password" value={pairCode} onChange={e=>setPairCode(e.target.value.trim())}/>
-<button type="button" className="bg-blue-700 text-white rounded-lg p-2" disabled={pairCode.length!==24||linkBusy} onClick={async()=>{
-setLinkBusy(true);try{const r=await fetch('/api/careplus/pair',{method:'POST',headers:{...await authHeaders(),'Content-Type':'application/json'},body:JSON.stringify({code:pairCode})});const v=await r.json();setPairCode('');if(!r.ok){setLinkMessage(v.error);return;}window.location.reload()}catch{setLinkMessage('Refresh to check your connection.')}finally{setLinkBusy(false)}}}>Connect and enable delivery</button><p role="status">{linkMessage}</p></div>}{!connected && !paused ? (
+      {!connected && !paused ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
+          <div className="min-w-0">
+            <h3 className="font-display text-[15px] font-semibold text-on-surface">Connect your CarePlus workspace</h3>
+            <p className="mt-1 font-body text-[13px] text-on-surface-variant">
+              The business owner connects CarePlus from NDIS setup with a single-use pairing code that a CarePlus administrator confirms.
+            </p>
+          </div>
+          <Link href="/dashboard/ndis" className="inline-flex items-center rounded-lg bg-primary px-4 py-2 font-body text-[13px] font-semibold text-on-primary hover:bg-primary/90">
+            Open NDIS setup
+          </Link>
+        </div>
+      ) : null}{!connected && !paused ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 font-body text-[13px] text-amber-900">
           CarePlus is not mapped for this business yet. You can still capture
           the record and retry delivery below once mapping is active.
