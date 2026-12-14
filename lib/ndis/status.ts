@@ -274,3 +274,33 @@ export function resumeStep(
   }
   return progress.connected ? "status" : "connect";
 }
+
+/**
+ * The owner's three-way view of their NDIS services:
+ * - selected: saved, waiting on the owner (confirm services, connect CarePlus).
+ * - awaitingReview: waiting on someone else (scope or individual review,
+ *   activation checks, a paused link). Each row keeps its exact state label.
+ * - active: approved tools on, for explicitly scoped visits only.
+ * Withdrawn groups are counted separately and never shown as current.
+ */
+export type NdisServiceSummary = {
+  selected: NdisStatusRow[];
+  awaitingReview: NdisStatusRow[];
+  active: NdisStatusRow[];
+  withdrawn: number;
+};
+
+const SELECTED_STATES: readonly NdisRowState[] = ["selected", "setup_incomplete"];
+
+export function summariseNdisServices(rows: readonly NdisStatusRow[]): NdisServiceSummary {
+  const summary: NdisServiceSummary = { selected: [], awaitingReview: [], active: [], withdrawn: 0 };
+  for (const row of rows) {
+    if (!row.key.startsWith("group:")) continue;
+    if (row.state === "withdrawn") summary.withdrawn += 1;
+    else if (row.state === "active") summary.active.push(row);
+    else if (SELECTED_STATES.includes(row.state)) summary.selected.push(row);
+    // Pending review, hold, ready, paused, and any future state.
+    else summary.awaitingReview.push(row);
+  }
+  return summary;
+}

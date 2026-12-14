@@ -31,6 +31,7 @@ import {
   ndisProgress,
   PLAN_MANAGEMENT_DISPOSITIONS,
   resumeStep,
+  summariseNdisServices,
 } from "@/lib/ndis/status";
 import {
   EMPTY_LINK,
@@ -441,5 +442,51 @@ describe("Signup draft: leave and resume (QA02)", () => {
     assert.equal(saveSignupDraft(refusing, form, "ndis"), false);
     assert.equal(readSignupDraft(refusing), null);
     clearSignupDraft(refusing);
+  });
+});
+
+describe("Selected, awaiting review or active", () => {
+  it("groups the Harbour Home Support example into the three buckets", () => {
+    // Linked and entitled; 0120 reviewed so it is active, 0107 still in review,
+    // 0127 added (individual review), 0118 not yet confirmed, 0101 withdrawn.
+    const record = setup({
+      link: { ...EMPTY_LINK, status: "active" },
+      groupReviews: { "0120": { reviewedAt: 1, reviewedBy: "support", note: "" } },
+      selections: [
+        selection("0101", { withdrawnAt: 2 }),
+        selection("0107"),
+        selection("0118", { servicesConfirmed: false }),
+        selection("0120"),
+        selection("0127", { holding: "adding" }),
+      ],
+    });
+    const summary = summariseNdisServices(computeNdisStatusRows(record, ENTITLED));
+    assert.deepEqual(summary.active.map((row) => row.code), ["0120"]);
+    assert.deepEqual(summary.awaitingReview.map((row) => row.code), ["0107", "0127"]);
+    assert.deepEqual(summary.selected.map((row) => row.code), ["0118"]);
+    assert.equal(summary.withdrawn, 1);
+    // Link, medication and ordinary work are features, not services.
+    const codes = [...summary.selected, ...summary.awaitingReview, ...summary.active].map((row) => row.key);
+    assert.ok(codes.every((key) => key.startsWith("group:")));
+  });
+
+  it("never shows a service as active before the owner confirms NDIS", () => {
+    const record = setup({ ownerOptIn: null, selections: [selection("0120")] });
+    const summary = summariseNdisServices(computeNdisStatusRows(record, ENTITLED));
+    assert.deepEqual(summary.selected.map((row) => row.code), ["0120"]);
+    assert.equal(summary.active.length, 0);
+  });
+
+  it("puts a paused or reviewed-but-not-entitled service in awaiting review", () => {
+    const paused = setup({ link: { ...EMPTY_LINK, status: "paused" }, selections: [selection("0120")] });
+    assert.equal(summariseNdisServices(computeNdisStatusRows(paused, ENTITLED)).awaitingReview[0]?.stateLabel, "Paused");
+    const ready = setup({
+      link: { ...EMPTY_LINK, status: "linked" },
+      groupReviews: { "0120": { reviewedAt: 1, reviewedBy: "support", note: "" } },
+      selections: [selection("0120")],
+    });
+    const summary = summariseNdisServices(computeNdisStatusRows(ready, NOT_ENTITLED));
+    assert.equal(summary.awaitingReview[0]?.stateLabel, "Ready");
+    assert.equal(summary.active.length, 0);
   });
 });
