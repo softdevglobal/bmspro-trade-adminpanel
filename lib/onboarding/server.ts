@@ -1103,6 +1103,7 @@ export async function createCareplusTenant(
         ownerEmail: value.accountEmail,
         providerId: input.providerId,
         providerName: input.businessName,
+        services: input.ndisServices,
       }),
     );
     batch.set(linkRef, {

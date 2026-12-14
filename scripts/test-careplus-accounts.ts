@@ -12,6 +12,7 @@ import {
   timezoneForState,
   tradeBusinessStructure,
   verifyCareplusAccountSignature,
+  parseCareplusNdisServices,
 } from "@/lib/integrations/careplus/accounts";
 import { onboardingSignature } from "@/lib/ndis/careplus-channel";
 import { loginReturnPath } from "@/lib/auth/return-path";
@@ -74,6 +75,36 @@ describe("CarePlus account request body", () => {
     assert.equal(parseCareplusAccountRequest({ ...valid, state: "XX" }).ok, false);
     assert.equal(parseCareplusAccountRequest({ ...valid, email: "nope" }).ok, false);
     assert.equal(parseCareplusAccountRequest(null).ok, false);
+  });
+
+  it("carries the NDIS groups chosen in CarePlus as unconfirmed selections", () => {
+    const parsed = parseCareplusAccountRequest({
+      ...valid,
+      ndisServices: { registrationStatus: "registered", groupCodes: ["0120", "0107", "0120"], helpRequested: false },
+    });
+    assert.ok(parsed.ok);
+    if (!parsed.ok) return;
+    const services = parsed.value.ndisServices;
+    assert.equal(services?.registrationStatus, "registered");
+    assert.deepEqual(services?.selections.map((row) => row.code), ["0107", "0120"]);
+    assert.ok(services?.selections.every((row) => row.holding === "holds" && !row.servicesConfirmed));
+    // Older CarePlus builds send no field at all.
+    const without = parseCareplusAccountRequest(valid);
+    assert.ok(without.ok && without.value.ndisServices === null);
+  });
+
+  it("drops unknown group codes and refuses malformed NDIS services", () => {
+    assert.deepEqual(
+      parseCareplusNdisServices({ groupCodes: ["0120", "9999", 120] })?.selections.map((row) => row.code),
+      ["0120"],
+    );
+    assert.equal(parseCareplusNdisServices({ groupCodes: ["9999"] }), null);
+    assert.equal(parseCareplusNdisServices({ groupCodes: [], helpRequested: true })?.helpRequested, true);
+    assert.equal(parseCareplusNdisServices({ groupCodes: [] , helpRequested: true })?.selections.length, 0);
+    assert.equal(parseCareplusNdisServices({ groupCodes: "0120" }), undefined);
+    assert.equal(parseCareplusNdisServices({ registrationStatus: "approved", groupCodes: [] }), undefined);
+    assert.equal(parseCareplusNdisServices({ groupCodes: [], participant: "x" }), undefined);
+    assert.equal(parseCareplusAccountRequest({ ...valid, ndisServices: [] }).ok, false);
   });
 });
 

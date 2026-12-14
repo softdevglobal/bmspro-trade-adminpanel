@@ -1,5 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { isNdisGroupCode, NDIS_GROUPS } from "@/lib/ndis/catalogue";
+import { defaultHoldingFor, type NdisRegistrationStatus, type NdisServicesInput } from "@/lib/ndis/types";
 import type { AuState, AuTimezone, BusinessStructure } from "@/lib/onboarding/types";
 
 /**
@@ -67,6 +69,11 @@ export type CareplusAccountRequest = {
   address: string;
   state: AuState;
   businessStructure: string;
+  /**
+   * NDIS groups the owner picked while registering in CarePlus. Saved as
+   * Selected only: the owner still confirms each one in Trade.
+   */
+  ndisServices: NdisServicesInput | null;
 };
 
 const AU_STATE_IDS: readonly AuState[] = ["NSW", "VIC", "QLD", "SA", "WA", "TAS", "NT", "ACT"];
@@ -84,7 +91,7 @@ export function parseCareplusAccountRequest(
   }
   const allowed = new Set([
     "careplusUid", "providerId", "email", "password", "ownerName", "businessName",
-    "abn", "phone", "address", "state", "businessStructure",
+    "abn", "phone", "address", "state", "businessStructure", "ndisServices",
   ]);
   const body = raw as Record<string, unknown>;
   if (Object.keys(body).some((key) => !allowed.has(key))) {
@@ -107,6 +114,8 @@ export function parseCareplusAccountRequest(
   const businessName = text(body.businessName, 160);
   if (businessName.length < 2) return { ok: false, error: "Missing business name." };
   if (!AU_STATE_IDS.includes(state)) return { ok: false, error: "Invalid state." };
+  const ndisServices = parseCareplusNdisServices(body.ndisServices);
+  if (ndisServices === undefined) return { ok: false, error: "Invalid NDIS services." };
   return {
     ok: true,
     value: {
@@ -121,7 +130,45 @@ export function parseCareplusAccountRequest(
       address: text(body.address, 300),
       state,
       businessStructure: text(body.businessStructure, 60),
+      ndisServices,
     },
+  };
+}
+
+const CAREPLUS_NDIS_STATUSES: readonly NdisRegistrationStatus[] = ["registered", "applying", "adding", "unsure"];
+
+/**
+ * The optional `ndisServices` field: `{ registrationStatus, groupCodes,
+ * helpRequested }`. Returns null when absent or empty and undefined when
+ * malformed. A code missing from Trade's catalogue is dropped, never a reason
+ * to refuse the registration. No participant or worker details are accepted.
+ */
+export function parseCareplusNdisServices(raw: unknown): NdisServicesInput | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== "object" || Array.isArray(raw)) return undefined;
+  const input = raw as Record<string, unknown>;
+  if (Object.keys(input).some((key) => !["registrationStatus", "groupCodes", "helpRequested"].includes(key))) {
+    return undefined;
+  }
+  const status = input.registrationStatus ?? null;
+  if (status !== null && !CAREPLUS_NDIS_STATUSES.includes(status as NdisRegistrationStatus)) return undefined;
+  const codes = input.groupCodes ?? [];
+  if (!Array.isArray(codes) || codes.length > NDIS_GROUPS.length * 2) return undefined;
+  if (input.helpRequested !== undefined && typeof input.helpRequested !== "boolean") return undefined;
+  const registrationStatus = status as NdisRegistrationStatus | null;
+  const unique = [...new Set(codes.filter(isNdisGroupCode))].sort();
+  const helpRequested = input.helpRequested === true;
+  if (unique.length === 0 && !helpRequested) return null;
+  return {
+    registrationStatus,
+    selections: unique.map((code) => ({
+      code,
+      holding: defaultHoldingFor(registrationStatus),
+      servicesConfirmed: false,
+      servicesNote: "",
+    })),
+    helpRequested,
+    helpNote: "",
   };
 }
 
