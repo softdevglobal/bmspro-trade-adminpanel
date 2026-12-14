@@ -63,6 +63,7 @@ import {
   type JobRecurrenceRule,
 } from "@/lib/bookings/recurrence";
 import { isIsoDateBeforeToday, PLATFORM_TIME_ZONE } from "@/lib/platform/timezone";
+import { recheckVisitNdisScopeSafe } from "@/lib/ndis/visit-scope-server";
 
 export const BOOKING_LIST_LIMIT = 80;
 
@@ -451,6 +452,10 @@ export async function assignBusinessBooking(
     assignedTo: assignment,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  // A visit scoped as NDIS work is checked again for its new worker.
+  if (current.ndisScope?.serviceScope === "ndis") {
+    await recheckVisitNdisScopeSafe(businessId, bookingId, "assignment");
+  }
 
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});
@@ -674,6 +679,9 @@ export async function updateBusinessBookingSchedule(
     }
     throw error;
   }
+
+  // A visit scoped as NDIS work is checked again at its new time.
+  await recheckVisitNdisScopeSafe(businessId, bookingId, "reschedule");
 
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});

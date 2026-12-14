@@ -33,6 +33,16 @@ import {
   resumeStep,
   summariseNdisServices,
 } from "@/lib/ndis/status";
+import { mapBookingDoc } from "@/lib/bookings/map-booking-doc";
+import {
+  decideNdisScopeChange,
+  isNdisVisit,
+  ndisScopeLabel,
+  ndisScopeOptions,
+  parseNdisVisitScope,
+  recheckNdisVisitScope,
+  type NdisVisitScope,
+} from "@/lib/ndis/visit-scope";
 import {
   EMPTY_LINK,
   formatPairingCode,
@@ -488,5 +498,130 @@ describe("Selected, awaiting review or active", () => {
     const summary = summariseNdisServices(computeNdisStatusRows(ready, NOT_ENTITLED));
     assert.equal(summary.awaitingReview[0]?.stateLabel, "Ready");
     assert.equal(summary.active.length, 0);
+  });
+});
+
+describe("Per-visit NDIS scope (scheduler marks a 0120 visit)", () => {
+  // Harbour Home Support: 0120 active, 0107 still in scope review.
+  const activeRows = computeNdisStatusRows(
+    setup({
+      link: { ...EMPTY_LINK, status: "active" },
+      groupReviews: { "0120": { reviewedAt: 1, reviewedBy: "support", note: "" } },
+      selections: [selection("0107"), selection("0120")],
+    }),
+    ENTITLED,
+  );
+  const pausedRows = computeNdisStatusRows(
+    setup({
+      link: { ...EMPTY_LINK, status: "paused" },
+      groupReviews: { "0120": { reviewedAt: 1, reviewedBy: "support", note: "" } },
+      selections: [selection("0120")],
+    }),
+    ENTITLED,
+  );
+  const owner = { uid: "owner-1", name: "Ava Owner", role: "owner" };
+  const base = { actor: owner, visitStatus: "scheduled", current: null, rows: activeRows, now: 1000 };
+
+  function scoped(overrides: Partial<NdisVisitScope> = {}): NdisVisitScope {
+    return {
+      serviceScope: "ndis",
+      groupCode: "0120",
+      scopeVersion: 1,
+      status: "scoped",
+      reason: null,
+      setBy: { uid: "owner-1", name: "Ava Owner", role: "owner" },
+      setAt: 1000,
+      checkedAt: 1000,
+      checkedOn: "scheduler",
+      ...overrides,
+    };
+  }
+
+  it("leaves ordinary jobs as Standard Trade, including old and malformed records", () => {
+    const ordinary = mapBookingDoc("job-1", { businessId: "biz", status: "scheduled" });
+    assert.equal(ordinary.ndisScope, null);
+    assert.equal(isNdisVisit(ordinary.ndisScope), false);
+    assert.equal(ndisScopeLabel(ordinary.ndisScope), "Standard Trade");
+    // No responsible scheduler, unknown group or a forged status never reads as NDIS work.
+    assert.equal(isNdisVisit(parseNdisVisitScope({ serviceScope: "ndis", groupCode: "0120" })), false);
+    assert.equal(isNdisVisit(parseNdisVisitScope({ ...scoped(), groupCode: "9999" })), false);
+    assert.equal(parseNdisVisitScope({ ...scoped(), status: "approved" })?.status, "pending_review");
+    const stored = mapBookingDoc("job-2", { businessId: "biz", status: "scheduled", ndisScope: scoped() });
+    assert.equal(ndisScopeLabel(stored.ndisScope), "NDIS · 0120 Household tasks");
+  });
+
+  it("offers only Active groups to the scheduler", () => {
+    assert.deepEqual(ndisScopeOptions(activeRows).map((option) => option.code), ["0120"]);
+    assert.deepEqual(ndisScopeOptions(pausedRows), []);
+  });
+
+  it("lets an owner or admin mark one visit as 0120 work and records who and which version", () => {
+    const decision = decideNdisScopeChange({ ...base, groupCode: "0120" });
+    assert.ok(decision.ok && decision.changed);
+    assert.equal(decision.scope.serviceScope, "ndis");
+    assert.equal(decision.scope.groupCode, "0120");
+    assert.equal(decision.scope.status, "scoped");
+    assert.equal(decision.scope.scopeVersion, 1);
+    assert.deepEqual(decision.scope.setBy, { uid: "owner-1", name: "Ava Owner", role: "owner" });
+    const admin = decideNdisScopeChange({ ...base, actor: { uid: "a", name: null, role: "admin" }, groupCode: "0120" });
+    assert.ok(admin.ok);
+  });
+
+  it("refuses staff, groups that are not active, and visits that have started", () => {
+    const staff = decideNdisScopeChange({ ...base, actor: { uid: "s", name: null, role: "staff" }, groupCode: "0120" });
+    assert.ok(!staff.ok && staff.status === 403);
+    const inReview = decideNdisScopeChange({ ...base, groupCode: "0107" });
+    assert.ok(!inReview.ok && inReview.status === 409);
+    assert.match(inReview.error, /0107 .* not active .*Needs scope review/);
+    const notChosen = decideNdisScopeChange({ ...base, groupCode: "0138" });
+    assert.ok(!notChosen.ok && /not one of your NDIS services/.test(notChosen.error));
+    const paused = decideNdisScopeChange({ ...base, rows: pausedRows, groupCode: "0120" });
+    assert.ok(!paused.ok);
+    for (const visitStatus of ["ongoing", "completed", "missed", "cancelled"]) {
+      const frozen = decideNdisScopeChange({ ...base, visitStatus, current: scoped(), groupCode: null });
+      assert.ok(!frozen.ok && /frozen/.test(frozen.error), visitStatus);
+    }
+  });
+
+  it("can always return an editable visit to Standard Trade, keeping the version history going", () => {
+    const back = decideNdisScopeChange({ ...base, rows: pausedRows, current: scoped({ scopeVersion: 3 }), groupCode: null });
+    assert.ok(back.ok && back.changed);
+    assert.equal(back.scope.serviceScope, "standard");
+    assert.equal(back.scope.groupCode, null);
+    assert.equal(back.scope.scopeVersion, 4);
+    const noop = decideNdisScopeChange({ ...base, groupCode: null });
+    assert.ok(noop.ok && !noop.changed);
+    const same = decideNdisScopeChange({ ...base, current: scoped(), groupCode: "0120" });
+    assert.ok(same.ok && !same.changed);
+  });
+
+  it("checks the scope again after a reschedule or reassignment", () => {
+    const still = recheckNdisVisitScope(scoped(), activeRows, "reschedule", 2000);
+    assert.equal(still.changed, false);
+    assert.equal(still.scope.status, "scoped");
+    assert.equal(still.scope.checkedAt, 2000);
+    assert.equal(still.scope.checkedOn, "reschedule");
+
+    const lapsed = recheckNdisVisitScope(scoped(), pausedRows, "assignment", 3000);
+    assert.equal(lapsed.changed, true);
+    assert.equal(lapsed.scope.status, "pending_review");
+    assert.equal(lapsed.scope.serviceScope, "ndis");
+    assert.equal(lapsed.scope.scopeVersion, 2);
+    assert.match(lapsed.scope.reason ?? "", /reassigned.*0120 .*Paused/);
+
+    // Pending review stays pending until a scheduler confirms it again.
+    const later = recheckNdisVisitScope(lapsed.scope, activeRows, "reschedule", 4000);
+    assert.equal(later.scope.status, "pending_review");
+    const confirmed = decideNdisScopeChange({ ...base, current: lapsed.scope, groupCode: "0120" });
+    assert.ok(confirmed.ok && confirmed.changed);
+    assert.equal(confirmed.scope.status, "scoped");
+    assert.equal(confirmed.scope.scopeVersion, 3);
+  });
+
+  it("leaves ordinary visits alone when rechecked", () => {
+    const standard = parseNdisVisitScope({ serviceScope: "standard", scopeVersion: 2 })!;
+    const result = recheckNdisVisitScope(standard, pausedRows, "assignment", 5000);
+    assert.equal(result.changed, false);
+    assert.equal(result.scope, standard);
   });
 });

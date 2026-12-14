@@ -1,6 +1,7 @@
 import { parseJobInstructionsFromDoc } from "@/lib/bookings/job-instructions";
 import { expandRecurrenceDates, parseJobRecurrenceRule, recurrenceWindowForDate } from "@/lib/bookings/recurrence";
 import { toMillis } from "@/lib/onboarding/services/display";
+import { parseNdisVisitScope } from "@/lib/ndis/visit-scope";
 import {
   BOOKING_STATUSES,
   type BookingDetail,
@@ -208,6 +209,7 @@ export function mapBookingDoc(
         ? data.careplusSourceRevision
         : 0,
     careplusScheduled: data.careplusScheduled === true,
+    ndisScope: parseNdisVisitScope(data.ndisScope),
     createdAt: toMillis(data.createdAt),
     updatedAt: toMillis(data.updatedAt),
   };

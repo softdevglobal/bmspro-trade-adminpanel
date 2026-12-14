@@ -7,6 +7,7 @@ import type {
   InspectionSlot,
 } from "@/lib/inspection/types";
 import type { JobRecurrenceRule } from "@/lib/bookings/recurrence";
+import type { NdisVisitScope } from "@/lib/ndis/visit-scope";
 
 export const JOBS_COLLECTION = "jobs";
 
@@ -103,6 +104,11 @@ export type BookingDetail = {
   missedAt: number | null;
   careplusSourceRevision: number;
   careplusScheduled: boolean;
+  /**
+   * NDIS scope for this one visit. Null (or Standard Trade) for every
+   * ordinary job; only an authorised scheduler can set it, server-side.
+   */
+  ndisScope: NdisVisitScope | null;
   createdAt: number | null;
   updatedAt: number | null;
 };

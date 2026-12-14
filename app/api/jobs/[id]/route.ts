@@ -52,6 +52,7 @@ import {
   notifyBusinessOfStaffOnLeaveAssignment,
 } from "@/lib/notifications/server";
 import { enqueueCareplusActivitySafe } from "@/lib/integrations/careplus/enqueue";
+import { recheckVisitNdisScopeSafe } from "@/lib/ndis/visit-scope-server";
 import { staffIsOffOnDate } from "@/lib/team/staff-off-day-server";
 import { getRequestDocumentRef } from "@/lib/inspection/request-document";
 import { COLLECTIONS } from "@/lib/onboarding/services/collections";
@@ -1110,6 +1111,9 @@ export async function PATCH(
       return NextResponse.json({ ok: false, error: "Could not save the job. Please try again." }, { status: 500 });
     }
 
+    if (scheduleChanged && booking.ndisScope?.serviceScope === "ndis") {
+      await recheckVisitNdisScopeSafe(auth.businessId, id, "reschedule");
+    }
     const updated = await getBusinessBooking(auth.businessId, id);
     if (!updated) {
       return NextResponse.json({ ok: false, error: "Job not found." }, { status: 404 });

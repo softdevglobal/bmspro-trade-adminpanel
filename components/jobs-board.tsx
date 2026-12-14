@@ -1,6 +1,7 @@
 "use client";
 
 import { CareplusCaptureShortcut } from "@/components/careplus-capture-shortcut";
+import { NdisVisitScopeCard, NdisVisitScopeChip } from "@/components/ndis/visit-scope-card";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBookings } from "@/lib/bookings/use-bookings";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
@@ -462,6 +463,7 @@ function BookingCard({
             </span>
             <BookingStatusPill status={booking.status} />
             <RecurringVisitPills booking={booking} progress={seriesProgress} />
+            <NdisVisitScopeChip scope={booking.ndisScope} />
             {booking.status === "scheduled" && !booking.assignedTo ? (
               <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 font-body text-[11px] font-bold uppercase tracking-wider text-amber-800">
                 Unassigned
@@ -936,6 +938,7 @@ function BookingPreviewContent({
             </span>
             <BookingStatusPill status={booking.status} />
             <RecurringVisitPills booking={booking} progress={seriesProgress} />
+            <NdisVisitScopeChip scope={booking.ndisScope} />
           </div>
           <h3 className="mt-2 font-display text-[20px] font-semibold text-on-surface">
             {title}
@@ -1045,6 +1048,8 @@ function BookingPreviewContent({
             ) : null}
           </section>
         )}
+
+        <NdisVisitScopeCard booking={booking} onUpdated={onUpdated} />
 
         {scheduleDays.length > 0 ? (
           <section className="rounded-xl border border-primary/25 bg-primary/5 p-3">
