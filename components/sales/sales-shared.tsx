@@ -218,13 +218,15 @@ export function timeOptions(fromMinutes: number, toMinutesExclusive: number, ste
  * Call plan times the backend accepts, every 5 minutes, business time; never Sunday.
  * Standard window: weekdays 9am to 8pm, Saturday 9am to 5pm. Pilot window: weekdays 9am to 5pm, no Saturday.
  * `window` is the server's calling window; when it is not known the pilot window is used, the stricter one.
+ * "any" is for test numbers, which the backend lets through at any time of any day.
  */
-export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" = "pilot"): { options: TimeOption[]; note: string | null } {
+export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" | "any" = "pilot"): { options: TimeOption[]; note: string | null } {
   if (!dateIso) return { options: [], note: null };
+  const anyTime = window === "any";
   const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
-  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday." };
+  if (weekday === 0 && !anyTime) return { options: [], note: "No calls on Sundays. Choose a weekday." };
   if (weekday === 6 && window === "pilot") return { options: [], note: "No calls on Saturdays while the calling window is the pilot (weekdays 9am to 5pm). Choose a weekday." };
-  const all = timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
+  const all = anyTime ? timeOptions(0, 24 * 60, 5) : timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
   const now = nowIn(timeZone);
   // A plan must be at least 5 minutes ahead; drop times that have already passed today.
   const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;

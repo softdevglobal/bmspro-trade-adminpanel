@@ -75,6 +75,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
   const [linkSearch, setLinkSearch] = useState(""), [linkChoices, setLinkChoices] = useState<BusinessChoice[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null), [confirmBusy, setConfirmBusy] = useState(false);
   const planRequestKey = useRef("");
+  // Command Center says whether this lead is a test number. Until it answers, the normal calling window applies.
+  const [isTestNumber, setIsTestNumber] = useState(false);
 
   const loadPlans = useCallback(async () => {
     try { setPlanError(""); setCallPlans((await api.callPlans(lead.id)).callPlans); }
@@ -99,8 +101,14 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
     void api.links(`/${lead.id}`).then(body => { if (active) setLink(body); }, failed("Could not check the linked business.", setLinkError));
     return () => { active = false; };
   }, [api, lead.id]);
+  // Asked again after an edit, because the phone number may have changed.
+  useEffect(() => {
+    let active = true;
+    void api.leads(`/${lead.id}/call-readiness`).then(body => { if (active) setIsTestNumber(body.isTestNumber === true); }, () => { if (active) setIsTestNumber(false); });
+    return () => { active = false; };
+  }, [api, lead.id, lead.version]);
 
-  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone, callingWindow), [planDate, lead.timezone, callingWindow]);
+  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone, isTestNumber ? "any" : callingWindow), [planDate, lead.timezone, callingWindow, isTestNumber]);
   // A time that is not offered for the chosen day (another weekday, or already passed) is not kept.
   const callTime = calling.options.some(option => option.value === planTime) ? planTime : "";
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -340,7 +348,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
           {!lead.pendingCallPlanId ? <form className="mt-4 space-y-3 border-t border-outline-variant/60 pt-4" onSubmit={saveCallPlan}>
             <DateTimeFields label={`Call time (${lead.timezone.replaceAll("_", " ")} time)`} date={planDate} time={callTime} onDateChange={setPlanDate} onTimeChange={setPlanTime}
               minDate={nowIn(lead.timezone).date} timeOptions={calling.options} timeNote={calling.note} disabled={planBusy || !lead.phone}
-              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
+              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : isTestNumber ? "Test number: any time, business time." : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block"><span className={labelClass}>Type of call</span>
                 <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planType?.value ?? ""}
