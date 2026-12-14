@@ -83,6 +83,10 @@ export async function fulfillSoftwareUpgradeInvoice(invoice: Stripe.Invoice, sub
       tx.update(ref, { softwareUpgrade: { planId: source.planId, name: source.name, staff: source.staff, priceLabel: source.priceLabel,
         subscriptionId: subscription.id, status: subscription.status, periodStart, periodEnd } });
     }
+    if (data.stripeSubscriptionId === subscription.id && data.planId === source.planId && periodStart >= (data.subscriptionPeriodStart ?? 0)) {
+      tx.update(ref, { subscriptionPeriodStart: periodStart, subscriptionPeriodEnd: periodEnd, billing_status: "active", accountStatus: "active" });
+      tx.update(adminDb.collection("users").doc(ownerUid), { billing_status: "active", accountStatus: "active" });
+    }
     tx.create(receipt, { businessId, subscriptionId: subscription.id, periodStart, periodEnd, fulfilledAt: Date.now() });
     if (pending.data()?.attempt === attempt) tx.set(adminDb.collection(CHECKOUTS).doc(businessId), { completed: true }, { merge: true });
     return false;

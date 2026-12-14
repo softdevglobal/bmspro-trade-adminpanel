@@ -1,3 +1,4 @@
+import { aiCancellationEffective } from "@/lib/ai/package-access";
 import {invoiceContactBlock,holdUnverifiedInvoiceCall} from "@/lib/ai/calls/invoice-contact-guard";
 import {scheduleInvoiceNoAnswerRetry} from "@/lib/ai/calls/invoice-no-answer-retry";
 import {mapInvoiceDoc} from "@/lib/invoices/server";
@@ -93,6 +94,7 @@ export async function POST(request: Request) {
     .safeParse(await request.json().catch(() => null));
   if (!input.success) return json({ error: "Choose an invoice and a business number." }, 400);
   const { invoiceId, did, requestId } = input.data;
+  if (await aiCancellationEffective(adminDb, auth.businessId)) return json({ error: "AI package expired." }, 403);
   const businessId = auth.businessId;
   try {
     if (!await consumeRateLimits([{ key: `sophie-invoice-call:${businessId}`, limit: 5, windowMs: 60_000 }])) {

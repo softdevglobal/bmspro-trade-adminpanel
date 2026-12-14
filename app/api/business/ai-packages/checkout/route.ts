@@ -23,6 +23,7 @@ export async function POST(request: Request) {
     }
     return Response.json({ ok: true, ...await createAiSandboxCheckout(auth.businessId, auth.uid, data.packageId, { minutes: data.expectedMinutes, validityDays: data.expectedValidityDays }) });
   } catch (error) {
+    if (!(error instanceof AiSandboxError)) console.error("[ai-sandbox checkout]", error);
     const status = error instanceof AiSandboxError ? error.status : error instanceof SyntaxError ? 400 : 503;
     return Response.json({ ok: false, error: error instanceof AiSandboxError ? error.message : "Sandbox checkout is unavailable. Check configuration and retry." }, { status });
   }

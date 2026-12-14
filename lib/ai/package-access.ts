@@ -17,6 +17,7 @@ export async function hasActiveAiPackage(db: Firestore, businessId: string, now 
   // Keep previously activated no-payment enrollments consistent with their
   // existing renewal policy. Stripe-managed periods never renew on a read.
   if (account?.packageEnrollment && !account.sandboxBilling) account = await getAiPackageAccount(db, businessId, now);
+  if (account?.cancellation?.subscriptionId === account?.sandboxBilling?.subscriptionId && account?.cancellation?.effectiveAt <= now) return false;
   const enrollment = account?.packageEnrollment;
   if (enrollment) return typeof enrollment.package?.id === "string" &&
     enrollment.period?.start <= now && enrollment.period?.end > now;
@@ -29,4 +30,11 @@ export async function hasActiveAiPackage(db: Firestore, businessId: string, now 
   const start = timestampMs(trial ? business.trial_start : business.subscriptionPeriodStart);
   const end = timestampMs(trial ? business.trial_end : business.subscriptionPeriodEnd);
   return (paid || trial) && start !== null && start <= now && end !== null && end > now;
+}
+
+export async function aiCancellationEffective(db: Firestore, businessId: string, now = Date.now()) {
+  const account = (await db.collection(AI_USAGE_COLLECTION).doc(businessId).get()).data();
+  const change = account?.cancellation;
+  return Boolean(change && change.subscriptionId === account?.sandboxBilling?.subscriptionId &&
+    ["scheduled", "completed"].includes(change.status) && change.effectiveAt <= now);
 }

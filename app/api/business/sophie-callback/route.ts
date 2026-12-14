@@ -1,3 +1,4 @@
+import { aiCancellationEffective } from "@/lib/ai/package-access";
 import { requestSophieCallback } from "@/lib/ai/calls/request-callback";
 import { callbackResultStatus, callbackState, resolveCallback, saveCallbackAttempt, type CallbackAttempt } from "@/lib/ai/calls/callback-state";
 import { createHash, randomUUID } from "node:crypto";
@@ -33,6 +34,7 @@ export async function POST(request: Request) {
     Response.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) return json({ error: auth.error }, auth.status);
+  if (await aiCancellationEffective(adminDb, auth.businessId)) return json({ error: "AI package expired." }, 403);
   // A fresh owner-confirmed call is distinct from retrying the missed-call action.
   // Keep the request ID stable for HTTP retries; never use the previous call's ID.
   const callNowId = request.headers.get("x-owner-call-now");
