@@ -456,6 +456,8 @@ async function markOutboxSent(
     processingStatus: receipt?.status ?? "processed",
     careplusRecordId: receipt?.careplusRecordId ?? null,
     careplusResource: receipt?.careplusResource ?? null,
+    receiptSourceRecordId: receipt?.sourceRecordId || null,
+    receiptSourceRevision: receipt?.sourceRevision || null,
     corrections: receipt?.corrections ?? [],
     sentAt: FieldValue.serverTimestamp(),
     nextAttemptAt: null,
@@ -474,6 +476,8 @@ async function markOutboxAwaitingReceipt(
     processingStatus: receipt?.status ?? "accepted",
     careplusRecordId: receipt?.careplusRecordId ?? null,
     careplusResource: receipt?.careplusResource ?? null,
+    receiptSourceRecordId: receipt?.sourceRecordId || null,
+    receiptSourceRevision: receipt?.sourceRevision || null,
     corrections: receipt?.corrections ?? [],
     nextAttemptAt: Timestamp.fromMillis(Date.now() + nextBackoffMs(1)),
   });

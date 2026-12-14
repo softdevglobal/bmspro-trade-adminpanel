@@ -43,6 +43,7 @@ export const CAREPLUS_EVENT_TYPES = [
   "risk.amended",
   "action.captured",
   "evidence.attached",
+  "visit.evidence.approved",
 ] as const;
 export type CareplusEventType = (typeof CAREPLUS_EVENT_TYPES)[number];
 

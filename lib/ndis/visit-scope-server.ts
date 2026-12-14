@@ -14,6 +14,7 @@ import {
   type NdisActor,
 } from "@/lib/ndis/server";
 import { computeNdisStatusRows, type NdisStatusRow } from "@/lib/ndis/status";
+import { evidenceLocksScope, parseEvidenceHead } from "@/lib/ndis/visit-checklist";
 import {
   NDIS_VISIT_SCOPE_FIELD,
   canScheduleNdisScope,
@@ -92,6 +93,7 @@ export async function setVisitNdisScope(
       groupCode,
       rows: context.rows,
       now: Date.now(),
+      evidenceLocked: evidenceLocksScope(parseEvidenceHead(data.ndisEvidence)),
     });
     if (!decision.ok) throw new NdisError(decision.status, decision.error);
     if (decision.changed) {

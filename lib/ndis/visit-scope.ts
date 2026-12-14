@@ -156,6 +156,8 @@ export function decideNdisScopeChange(input: {
   groupCode: string | null;
   rows: readonly NdisStatusRow[];
   now: number;
+  /** Evidence has been submitted for this visit (its scope is frozen). */
+  evidenceLocked?: boolean;
 }): NdisScopeChange {
   const { actor, visitStatus, current, groupCode, rows, now } = input;
   if (!canScheduleNdisScope(actor.role)) {
@@ -170,6 +172,13 @@ export function decideNdisScopeChange(input: {
   }
   const version = current?.scopeVersion ?? 0;
   const setBy: NdisVisitScopeActor = { uid: actor.uid, name: actor.name, role: actor.role };
+  if (input.evidenceLocked && (groupCode === null || groupCode !== current?.groupCode)) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Evidence has been submitted for this visit, so its scope is frozen. You can only confirm the same service again.",
+    };
+  }
 
   if (groupCode === null) {
     if (!isNdisVisit(current)) {

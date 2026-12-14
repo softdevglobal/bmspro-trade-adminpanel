@@ -8,6 +8,7 @@ import type {
 } from "@/lib/inspection/types";
 import type { JobRecurrenceRule } from "@/lib/bookings/recurrence";
 import type { NdisVisitScope } from "@/lib/ndis/visit-scope";
+import type { EvidenceHead } from "@/lib/ndis/visit-checklist";
 
 export const JOBS_COLLECTION = "jobs";
 
@@ -109,6 +110,8 @@ export type BookingDetail = {
    * ordinary job; only an authorised scheduler can set it, server-side.
    */
   ndisScope: NdisVisitScope | null;
+  /** Latest NDIS evidence revision and status. Null for ordinary visits. */
+  ndisEvidence: EvidenceHead | null;
   createdAt: number | null;
   updatedAt: number | null;
 };

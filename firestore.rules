@@ -531,7 +531,8 @@ service cloud.firestore {
         'careplus_customer_mappings',
         'careplus_outbox',
         'ndis_setups',
-        'ndis_pairing_requests'
+        'ndis_pairing_requests',
+        'ndis_visit_evidence'
       ];
     }
 

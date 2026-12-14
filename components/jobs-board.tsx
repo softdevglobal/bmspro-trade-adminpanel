@@ -2,6 +2,7 @@
 
 import { CareplusCaptureShortcut } from "@/components/careplus-capture-shortcut";
 import { NdisVisitScopeCard, NdisVisitScopeChip } from "@/components/ndis/visit-scope-card";
+import { NdisVisitEvidenceCard } from "@/components/ndis/visit-evidence-card";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBookings } from "@/lib/bookings/use-bookings";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
@@ -1050,6 +1051,7 @@ function BookingPreviewContent({
         )}
 
         <NdisVisitScopeCard booking={booking} onUpdated={onUpdated} />
+        <NdisVisitEvidenceCard key={booking.id} booking={booking} />
 
         {scheduleDays.length > 0 ? (
           <section className="rounded-xl border border-primary/25 bg-primary/5 p-3">

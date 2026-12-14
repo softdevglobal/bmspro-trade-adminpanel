@@ -595,6 +595,18 @@ describe("Per-visit NDIS scope (scheduler marks a 0120 visit)", () => {
     assert.ok(same.ok && !same.changed);
   });
 
+  it("freezes the scope once evidence is submitted, allowing only the same service again", () => {
+    const current = scoped({ status: "pending_review", reason: "Check this visit." });
+    const other = decideNdisScopeChange({ ...base, current, groupCode: "0107", evidenceLocked: true });
+    assert.ok(!other.ok && other.status === 409 && /Evidence has been submitted/.test(other.error));
+    const standard = decideNdisScopeChange({ ...base, current, groupCode: null, evidenceLocked: true });
+    assert.ok(!standard.ok && standard.status === 409);
+    const same = decideNdisScopeChange({ ...base, current, groupCode: "0120", evidenceLocked: true });
+    assert.ok(same.ok && same.changed && same.scope.status === "scoped");
+    // Without evidence the same visit can still go back to Standard Trade.
+    assert.ok(decideNdisScopeChange({ ...base, current, groupCode: null }).ok);
+  });
+
   it("checks the scope again after a reschedule or reassignment", () => {
     const still = recheckNdisVisitScope(scoped(), activeRows, "reschedule", 2000);
     assert.equal(still.changed, false);

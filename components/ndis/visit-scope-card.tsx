@@ -3,6 +3,7 @@
 import { useAuth } from "@/lib/auth/auth-context";
 import type { BookingDetail } from "@/lib/bookings/types";
 import { getNdisGroup } from "@/lib/ndis/catalogue";
+import { evidenceLocksScope } from "@/lib/ndis/visit-checklist";
 import {
   isNdisScopeEditable,
   isNdisVisit,
@@ -142,6 +143,14 @@ export function NdisVisitScopeView({
   const canEdit = Boolean(context?.canSchedule) && editable;
   const options = context?.options ?? [];
   const pending = scoped && scope?.status === "pending_review";
+  // Once evidence is submitted the scope it was recorded against is fixed.
+  const frozenByEvidence = evidenceLocksScope(booking.ndisEvidence);
+  const canReconfirm =
+    frozenByEvidence &&
+    canEdit &&
+    pending &&
+    current !== STANDARD &&
+    options.some((option) => option.code === current);
   // Only Standard Trade or an Active group can be saved.
   const choosable = choice === STANDARD || options.some((option) => option.code === choice);
   const dirty = choosable && (choice !== current || (pending && choice !== STANDARD));
@@ -220,6 +229,45 @@ export function NdisVisitScopeView({
           <span className="material-symbols-outlined mt-px text-[15px]">lock</span>
           Scope is frozen once a visit starts. A change needs a reviewed amendment.
         </p>
+      ) : frozenByEvidence ? (
+        <div className="mt-2 space-y-2">
+          <p className="flex items-start gap-1.5 font-body text-[12px] text-on-surface-variant">
+            <span className="material-symbols-outlined mt-px text-[15px]">lock</span>
+            Evidence has been submitted for this visit, so its scope is frozen.
+            {canReconfirm ? " You can confirm the same service again." : ""}
+          </p>
+          {error ? (
+            <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-2 font-body text-[12px] text-rose-700">
+              {error}
+            </p>
+          ) : null}
+          {canReconfirm ? (
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => {
+                setChoice(current);
+                void (async () => {
+                  setSaving(true);
+                  setError(null);
+                  try {
+                    await onSave(current);
+                  } catch (caught) {
+                    setError(caught instanceof Error ? caught.message : "Could not confirm this visit's scope.");
+                  } finally {
+                    setSaving(false);
+                  }
+                })();
+              }}
+              className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-primary px-3 py-2 font-body text-[13px] font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:opacity-60"
+            >
+              <span className="material-symbols-outlined text-[17px]">
+                {saving ? "progress_activity" : "check"}
+              </span>
+              {saving ? "Saving…" : `Confirm ${current} scope again`}
+            </button>
+          ) : null}
+        </div>
       ) : !context ? null : !context.canSchedule ? (
         <p className="mt-2 font-body text-[12px] text-on-surface-variant">
           The business owner or an admin who schedules work can change this.
