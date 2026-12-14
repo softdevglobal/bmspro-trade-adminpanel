@@ -390,7 +390,7 @@ async function signedCareplusPost(input: {
     );
   }
 
-  JSON.parse(input.rawBody);
+  const attachment = JSON.parse(input.rawBody).eventType === "evidence.attached";
 
   // Same millisecond clock as CarePlus learning. Unix seconds fail their window
   // even when the HMAC key is correct.
@@ -410,7 +410,7 @@ async function signedCareplusPost(input: {
         "x-bms-signature": signature,
       },
       body: input.rawBody,
-      signal: AbortSignal.timeout(CAREPLUS_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(attachment ? 150000 : CAREPLUS_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
     if (isAbortError(error)) {

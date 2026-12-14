@@ -7,7 +7,19 @@ import {CAREPLUS_CUSTOMER_MAPPINGS_COLLECTION, CAREPLUS_OUTBOX_COLLECTION} from 
 import {fetchCareplusReceipt} from './client';
 import {FieldValue} from 'firebase-admin/firestore';
 export async function trainingVisit(businessId:string,provider:string,uid:string,finish:boolean){
- const ref=createHash('sha256').update(JSON.stringify([businessId,provider,new Date().toISOString().slice(0,10)])).digest('hex').slice(0,24);
+ const today=Date.now();
+ const refFor=(date:number)=>createHash('sha256').update(JSON.stringify([businessId,provider,new Date(date).toISOString().slice(0,10)])).digest('hex').slice(0,24);
+ let ref=refFor(today);
+ if(finish){
+  const all=adminDb.collection('careplus_training_visits');
+  const current=await all.doc('training-'+ref).get();
+  if(!current.exists){
+   const previous=refFor(today-86400000);
+   const last=(await all.doc('training-'+previous).get()).data();
+   if(!last||last.uid!==uid||last.provider!==provider||last.businessId!==businessId||!Number.isFinite(last.started)||today-last.started>86400000)return {message:'Start a training visit before finishing.'};
+   ref=previous;
+  }
+ }
  const id='training-'+ref,customerId='demo-'+ref,participant='simulation-'+ref;
  const visits=adminDb.collection('careplus_training_visits').doc(id),link=adminDb.collection(CAREPLUS_CUSTOMER_MAPPINGS_COLLECTION).doc(businessId+'_'+customerId);
  const v=await adminDb.runTransaction(async tx=>{
