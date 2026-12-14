@@ -74,6 +74,7 @@ export function ParticipantOnboardingBoard() {
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [form, setForm] = useState<OnboardingInput | null>(null);
   const [recordId, setRecordId] = useState<string | null>(null);
+  const [shareAnswers,setShareAnswers]=useState(false);
   const [formSessionId, setFormSessionId] = useState("");
   const [revision, setRevision] = useState(0);
   const [activeId, setActiveId] = useState("");
@@ -198,6 +199,7 @@ export function ParticipantOnboardingBoard() {
       const prepared = fillProviderDetails({ participantName: "", participantReference: "", status: "draft", templateVersion: 2, sections }, defaults.profile);
       setShowSectionBuilder(false);
       setView("form");
+      setShareAnswers(false);
       setFormSessionId(crypto.randomUUID());
       setForm(prepared.form); setProviderProfile(defaults.profile); setProviderNote(defaults.note);
       setActiveId(sections[0].id); setRecordId(null); setRevision(0); setDirty(false);
@@ -222,6 +224,7 @@ export function ParticipantOnboardingBoard() {
       const autofilled = fillProviderDetails(prepared.form, defaults.profile);
       setShowSectionBuilder(false);
       setView("form");
+      setShareAnswers(false);
       setFormSessionId(crypto.randomUUID());
       setForm(autofilled.form); setProviderProfile(defaults.profile); setProviderNote(defaults.note);
       setRecordId(record.id); setRevision(record.revision); setActiveId(autofilled.form.sections[0]?.id || "");
@@ -246,9 +249,10 @@ export function ParticipantOnboardingBoard() {
       if (!intakeName) throw new Error("Enter the participant’s full name in the Participant intake section before saving.");
       const input = validateOnboarding({ ...form, participantName: intakeName });
       setBusy(true);
-      const result = await api("", { ...input, ...(recordId ? { id: recordId, revision } : {}) });
+      const result = await api("", { ...input, shareAnswers, ...(recordId ? { id: recordId, revision } : {}) });
       if (!result.record) throw new Error("Save response is unavailable.");
       const saved = result.record;
+      setShareAnswers(false);
       setRecordId(saved.id); setRevision(saved.revision); setForm(input); setDirty(false);
       setRecords((previous) => [saved, ...previous.filter((record) => record.id !== saved.id)]);
       setView("saved");
@@ -356,6 +360,10 @@ export function ParticipantOnboardingBoard() {
                 <div className="grid gap-4 md:grid-cols-3">
                   <label className="space-y-1 font-body text-[13px] font-semibold">Record status<select className={selectClass} style={{ backgroundImage: JOB_ESTIMATE_SELECT_CHEVRON }} value={form.status} onChange={(event) => change({ status: event.target.value as OnboardingInput["status"] })}><option value="draft">Draft</option><option value="completed">Completed</option></select></label>
                 </div>
+                <label className="mt-4 block rounded-xl border border-outline-variant p-3 text-sm">
+                  <input type="checkbox" checked={shareAnswers} onChange={e=>setShareAnswers(e.target.checked)} /> Send answered fields to the linked CarePlus workspace as a draft on this save. I have authority to share these details, including any health information.
+                  <span className="block mt-1 text-xs">When linked, the name and record reference sync automatically. This optional transfer excludes signature fields. Review consent separately in CarePlus. Check Delivery and corrections after saving.</span>
+                </label>
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                   <span className="font-body text-[12px] text-on-surface-variant">{filledFields} / {totalFields} fields answered · {dirty ? "Unsaved changes" : recordId ? "Saved" : "New form"}</span>
                   <div className="flex flex-wrap gap-2">
