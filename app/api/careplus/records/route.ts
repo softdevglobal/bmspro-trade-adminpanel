@@ -1,3 +1,4 @@
+import {receiptSummary} from '@/lib/integrations/careplus/receipt-summary';
 import { randomUUID } from "node:crypto";
 
 import {
@@ -235,7 +236,7 @@ export async function GET(request: Request) {
     mappingStatus: mapping?.status ?? null,
     customers,
     staff,
-    outbox,
+    outbox: outbox.map(receiptSummary),
   });
 }
 
@@ -467,7 +468,7 @@ export async function PATCH(request: Request) {
       businessId: auth.businessId,
       ignoreBackoff: true,
     });
-    return NextResponse.json({ ok: true, outbox, ...result });
+    return NextResponse.json({ ok: true, ...result, outbox: receiptSummary(outbox) });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Could not send the record again.";

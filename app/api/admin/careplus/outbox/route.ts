@@ -1,3 +1,4 @@
+import {receiptSummary} from '@/lib/integrations/careplus/receipt-summary';
 import {
   listCareplusOutbox,
   processCareplusOutbox,
@@ -20,7 +21,7 @@ export async function GET(request: Request) {
   const url = new URL(request.url);
   const businessId = url.searchParams.get("businessId")?.trim() || undefined;
   const outbox = await listCareplusOutbox(businessId);
-  return NextResponse.json({ ok: true, outbox });
+  return NextResponse.json({ ok: true, outbox: outbox.map(receiptSummary) });
 }
 
 export async function POST(request: Request) {
@@ -57,7 +58,7 @@ export async function POST(request: Request) {
         eventId: outbox.eventId,
         ignoreBackoff: true,
       });
-      return NextResponse.json({ ok: true, outbox, ...result });
+      return NextResponse.json({ ok: true, ...result, outbox: receiptSummary(outbox) });
     }
     const result = await processCareplusOutbox({
       businessId,

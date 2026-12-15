@@ -78,6 +78,8 @@ export async function POST(request: Request) {
     const ref = recordsFor(auth.businessId).doc(id);
     const mapping = await getCareplusIntegration(auth.businessId);
     const connected = mapping?.status === "active" && isCareplusSecretConfigured(auth.businessId);
+    const shareAnswers=body.shareAnswers===true;
+    if(shareAnswers && !connected)return errorResponse('Connect CarePlus before transferring intake answers.',409);
     const record = await adminDb.runTransaction(async (transaction) => {
       const snapshot = await transaction.get(ref);
       if (body.id && !snapshot.exists) throw new Error("NOT_FOUND");
@@ -91,8 +93,9 @@ export async function POST(request: Request) {
       };
       transaction.set(ref, data);
       if (connected) {
-        const payload = buildOnboardingCareplusPayload(auth.businessId, { ...data, id });
+        const payload = buildOnboardingCareplusPayload(auth.businessId, { ...data, id },shareAnswers);
         const rawBody = JSON.stringify(payload);
+        if(Buffer.byteLength(rawBody,'utf8')>500000)throw new Error('TRANSFER_SIZE');
         transaction.create(adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(payload.eventId), {
           eventId: payload.eventId, businessId: auth.businessId, eventType: payload.eventType,
           jobId: id, payloadHash: createHash("sha256").update(rawBody).digest("hex"), rawBody,
@@ -147,7 +150,8 @@ export async function POST(request: Request) {
   } catch (error) {
     if (error instanceof Error && error.message === "NOT_FOUND") return errorResponse("Onboarding record not found.", 404);
     if (error instanceof Error && error.message === "CONFLICT") return errorResponse("Another user updated this record. Reopen the saved version before saving again.", 409);
-    console.error("[participant-onboarding] Save failed", error);
+    if(error instanceof Error && error.message==='TRANSFER_SIZE')return errorResponse('Intake answers exceed the transfer limit. Save without sharing answers.',413);
+    console.error("[participant-onboarding] Save failed", error instanceof Error ? error.name : 'Error');
     return errorResponse("Could not save onboarding. Your edits are still in the form.", 500);
   }
 }

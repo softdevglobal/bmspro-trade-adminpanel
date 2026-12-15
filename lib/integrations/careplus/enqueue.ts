@@ -22,11 +22,12 @@ import {
 import {
   activeCustomerCareplusId,
   activeStaffCareplusId,
+  listCareplusStaffMappings,
   getCareplusIntegration,
 } from "@/lib/integrations/careplus/mapping";
 import { deliverCareplusOutboxEvent, parkCareplusOutboxFailure } from "@/lib/integrations/careplus/outbox";
 import {permittedVisit} from './visit-permission';
-import { isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
+import { verifiedWorker, isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
 import type {
   CareplusEnqueueInput,
   CareplusEnqueueResult,
@@ -348,7 +349,10 @@ export async function enqueueCareplusJobCompleted(
   if(!customerId||!await permittedVisit(businessId,customerId,input.visitEndedAt,input.customerId))return "skipped";
   const mapping=await getCareplusIntegration(businessId);
   if(mapping?.status!=='active'||!isCareplusSecretConfigured(businessId))return "skipped";
-  const event={eventId:'visit-v1-'+input.id,businessId,jobId:input.id,eventType:'job.completed' as const,title:'Completed visit reference',customerId,occurredAt:new Date(input.visitEndedAt).toISOString()};
+  const staffId = input.assignedTo?.uid && !input.id.startsWith('training-')
+    ? verifiedWorker(await listCareplusStaffMappings(businessId),input.visitStartedAt,input.assignedTo.uid)
+    : undefined;
+  const event={staffId,eventId:'visit-v1-'+input.id,businessId,jobId:input.id,eventType:'job.completed' as const,title:'Completed visit reference',customerId,occurredAt:new Date(input.visitEndedAt).toISOString()};
   const written=await writeCareplusOutboxDoc(event,input.id,'system');
   if(written!=='queued')return written;
   const queued=await settleCareplusDelivery(event.eventId,mapping);

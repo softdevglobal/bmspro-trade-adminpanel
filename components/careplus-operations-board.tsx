@@ -618,6 +618,9 @@ export function CareplusOperationsBoard() {
           Incident — send an incident record as well if one is required.
         </p>
       ) : null}
+      {counts.rejected > 0 && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
+        {counts.rejected} CarePlus deliveries need attention. Check Delivery and corrections below before retrying. Do not submit a duplicate.
+      </p>}
       <div className="grid gap-3 sm:grid-cols-3">
         {[
           ["Pending / waiting", counts.pending],
@@ -1339,7 +1342,7 @@ export function CareplusOperationsBoard() {
                   <input
                   className={INPUT_CLASS}
                   type="file"
-                  accept="application/pdf,image/jpeg,image/png,image/webp"
+                  accept="application/pdf,image/jpeg,image/png"
                   onChange={(event) => {
                     const file = event.target.files?.[0];
                     if (file) void uploadEvidence(file);
@@ -1350,7 +1353,7 @@ export function CareplusOperationsBoard() {
                     ? "Uploading…"
                     : filename
                       ? `${filename} · ${byteSize} bytes`
-                      : "PDF or image up to 3 MB. A URL alone is not accepted."}
+                      : "PDF, PNG or JPEG up to 3 MB. Use the exact CarePlus checklist title for automatic matching. Review the link in Documents."}
                 </span>
               </label>
             ) : null}
