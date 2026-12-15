@@ -20,6 +20,10 @@ export type CustomerProfile = {
   registeredBusinessId: string | null;
   registeredBookingSlug: string | null;
   registeredBusinessName: string | null;
+  company?: string;
+  notes?: string;
+  address?: { street: string; suburb: string; state: string; postcode: string } | null;
+  source?: string | null;
   createdAt: number | null;
   updatedAt: number | null;
 };

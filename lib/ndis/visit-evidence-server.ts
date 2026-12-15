@@ -405,10 +405,10 @@ export async function startEvidenceCorrection(
 // Supervisor actions
 // ---------------------------------------------------------------------------
 
-/** Logs and refuses a supervisor reviewing their own work (outside any transaction). */
+/** Blocks non-owner self-review; owners may review their own business evidence. */
 async function guardSelfReview(actor: NdisActor, name: string | null, loaded: Loaded) {
   const latest = latestRevision(loaded.revisions);
-  if (loaded.permissions.isSupervisor && latest?.status === "submitted" && latest.author.uid === actor.uid) {
+  if (actor.role !== "owner" && loaded.permissions.isSupervisor && latest?.status === "submitted" && latest.author.uid === actor.uid) {
     await audit(actor, name, loaded.booking.id, "booking.ndis_evidence_self_review_blocked",
       `Self-review of revision ${latest.revision} blocked; a second reviewer is required`, { revision: latest.revision });
     throw new NdisError(403, loaded.permissions.reviewBlocker ?? "A second authorised reviewer is required.");
@@ -660,7 +660,7 @@ export async function approveVisitEvidence(
     outcome.supersedes
       ? `NDIS visit evidence revision ${outcome.revision} approved; revision ${outcome.supersedes} superseded`
       : `NDIS visit evidence revision ${outcome.revision} approved`,
-    { revision: outcome.revision, supersedes: outcome.supersedes, sync: outcome.sync.state });
+    { revision: outcome.revision, supersedes: outcome.supersedes, sync: outcome.sync.state, ownerSelfApproval: actor.role === "owner" && latestRevision(pre.revisions)?.author.uid === actor.uid });
   if (outcome.sync.state === "queued") await deliverSoon(outcome.sync.eventId);
   return getVisitEvidence(actor, jobId);
 }

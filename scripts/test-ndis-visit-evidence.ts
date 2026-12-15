@@ -178,12 +178,13 @@ describe("who can record and review", () => {
     assert.equal(supervisor.reviewBlocker, null);
   });
 
-  it("refuses self-review even for the owner", () => {
+  it("allows owner self-review while blocking admin self-review", () => {
     const revisions = [revision(1, "submitted", { author: { uid: "owner-1", name: "Sample Owner", role: "owner" } })];
     const self = evidencePermissions(owner, visit({ assignedUid: "owner-1" }), revisions);
-    assert.equal(self.canReview, false);
-    assert.match(self.reviewBlocker ?? "", /second authorised reviewer/);
-    assert.ok(evidencePermissions(admin, visit({ assignedUid: "owner-1" }), revisions).canReview);
+    assert.equal(self.canReview, true);
+    const adminSelf = evidencePermissions({ uid: "owner-1", role: "admin" }, visit(), revisions);
+    assert.equal(adminSelf.canReview, false);
+    assert.match(adminSelf.reviewBlocker ?? "", /second authorised reviewer/);
   });
 
   it("re-checks the scope at review time", () => {

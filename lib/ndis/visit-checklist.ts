@@ -333,7 +333,7 @@ export function evidencePermissions(
   let reviewBlocker: string | null = null;
   if (!isSupervisor) reviewBlocker = "Only the business owner or an admin can review visit evidence.";
   else if (latest?.status !== "submitted") reviewBlocker = "Nothing is waiting for review.";
-  else if (latest.author.uid === viewer.uid) {
+  else if (latest.author.uid === viewer.uid && viewer.role !== "owner") {
     reviewBlocker = "You recorded this visit. A second authorised reviewer must return or approve it.";
   } else if (blocker) reviewBlocker = blocker;
 
