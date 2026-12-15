@@ -34,6 +34,7 @@ import {
   summariseNdisServices,
 } from "@/lib/ndis/status";
 import { mapBookingDoc } from "@/lib/bookings/map-booking-doc";
+import { ndisCataloguePayload } from "@/lib/ndis/catalogue-payload";
 import {
   decideNdisScopeChange,
   isNdisVisit,
@@ -46,6 +47,10 @@ import {
 import {
   EMPTY_LINK,
   formatPairingCode,
+  NDIS_GROUP_HOLDINGS,
+  NDIS_HELP_NOTE_MAX,
+  NDIS_REGISTRATION_STATUSES,
+  NDIS_SERVICES_NOTE_MAX,
   normalizePairingCode,
   PAIRING_CODE_ALPHABET,
   parseNdisServicesInput,
@@ -129,6 +134,54 @@ describe("NDIS catalogue", () => {
     assert.equal(searchNdisGroups("0120")[0]?.code, "0120");
     assert.ok(searchNdisGroups("plan management").some((group) => group.code === "0127"));
     assert.equal(searchNdisGroups("").length, 38);
+  });
+});
+
+describe("Public catalogue for the mobile app", () => {
+  it("keeps the fields signup already reads", () => {
+    const off = ndisCataloguePayload(false);
+    assert.equal(off.ok, true);
+    assert.equal(off.enabled, false);
+    assert.equal(off.groupCount, 38);
+    assert.ok(off.catalogueVersion);
+    assert.ok(off.sourceUrl.startsWith("https://"));
+    assert.equal(ndisCataloguePayload(true).enabled, true);
+  });
+
+  it("lists every group, in order, with the picker's wording", () => {
+    const payload = ndisCataloguePayload(true);
+    assert.deepEqual(
+      payload.groups.map((group) => group.code),
+      NDIS_GROUPS.map((group) => group.code),
+    );
+    for (const group of payload.groups) {
+      const source = getNdisGroup(group.code)!;
+      assert.equal(group.label, source.label);
+      assert.equal(group.example, source.example);
+      assert.equal(group.boundary, source.boundary);
+      assert.ok(group.releaseStateLabel, `${group.code} has a release label`);
+    }
+    assert.equal(payload.groups.find((group) => group.code === "0120")?.releaseStateLabel, "Pilot workflow");
+  });
+
+  it("carries the choices, 0127 wording and note limits the app validates against", () => {
+    const payload = ndisCataloguePayload(true);
+    assert.deepEqual(payload.registrationStatuses.map((row) => row.value), [...NDIS_REGISTRATION_STATUSES]);
+    assert.deepEqual(payload.holdings.map((row) => row.value), [...NDIS_GROUP_HOLDINGS]);
+    for (const row of [...payload.registrationStatuses, ...payload.holdings]) {
+      assert.ok(row.label.trim(), `${row.value} has a label`);
+    }
+    assert.deepEqual(payload.planManagementDispositions, PLAN_MANAGEMENT_DISPOSITIONS);
+    assert.deepEqual(payload.limits, { servicesNote: NDIS_SERVICES_NOTE_MAX, helpNote: NDIS_HELP_NOTE_MAX });
+  });
+
+  it("is Commission data only and survives JSON unchanged", () => {
+    const payload = ndisCataloguePayload(true);
+    const json = JSON.stringify(payload);
+    assert.deepEqual(JSON.parse(json), payload);
+    for (const key of ["businessId", "ownerUid", "email", "selections", "link"]) {
+      assert.ok(!json.includes(`"${key}"`), `no ${key} in the public catalogue`);
+    }
   });
 });
 
