@@ -1,3 +1,5 @@
+import { isVisitEvidenceEventAllowed, VISIT_EVIDENCE_EVENT_TYPE } from "@/lib/ndis/visit-checklist";
+
 /** Temporary outbound scope: explicit CarePlus records and participant onboardings only. */
 const RECORD_EVENT_TYPES = new Set([
   "incident.captured",
@@ -26,6 +28,8 @@ export function isCareplusOutboundPayloadAllowed(value: unknown): boolean {
   if (payload.eventType==='job.completed') return typeof payload.jobId==='string' && !!payload.jobId && payload.eventId==='visit-v1-'+payload.jobId && !!payload.customerId && payload.title==='Completed visit reference' &&
     (payload.staffId === undefined || (typeof payload.staffId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(payload.staffId) && !payload.jobId.startsWith('training-'))) &&
     Object.keys(payload).every(key=>['eventId','eventType','businessId','jobId','title','customerId','occurredAt','staffId'].includes(key));
+  // Approved NDIS visit evidence only: strict shape and a stable per-revision ID.
+  if (payload.eventType === VISIT_EVIDENCE_EVENT_TYPE) return isVisitEvidenceEventAllowed(payload);
   if (RECORD_EVENT_TYPES.has(payload.eventType)) return true;
   if (payload.eventType !== "directory.participant") return false;
 

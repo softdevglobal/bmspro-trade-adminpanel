@@ -26,9 +26,17 @@ import { NdisGroupPicker } from "@/components/ndis/group-picker";
 import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   EMPTY_SERVICES_INPUT,
+  parseNdisServicesInput,
   type NdisOperatingPath,
   type NdisServicesInput,
 } from "@/lib/ndis/types";
+import {
+  clearSignupDraft,
+  mergeSignupDraft,
+  readSignupDraft,
+  saveSignupDraft,
+  withoutSecrets,
+} from "@/lib/onboarding/signup-draft";
 import { formatBillingNote } from "@/lib/subscription-plans/helpers";
 import {
   formatLimitLabel,
@@ -129,6 +137,24 @@ const INITIAL_STATE: FormState = {
   workspacePath: "standard",
   ndisSetup: EMPTY_SERVICES_INPUT,
 };
+
+/** Rebuilds the form from a browser draft; anything malformed keeps its default. */
+function formFromDraft(saved: Record<string, unknown>): FormState {
+  return mergeSignupDraft(INITIAL_STATE, saved, {
+    workspacePath: (value) => (value === "ndis" || value === "standard" ? value : undefined),
+    ndisSetup: (value) => {
+      const parsed = parseNdisServicesInput(value);
+      return parsed.ok ? parsed.value : undefined;
+    },
+  });
+}
+
+/** True when the owner has typed or chosen something worth keeping. */
+function hasDraftContent(form: FormState): boolean {
+  const comparable = (value: FormState) =>
+    JSON.stringify({ ...withoutSecrets(value), selectedPlanId: null });
+  return comparable(form) !== comparable(INITIAL_STATE);
+}
 
 const STEP_DEFINITIONS: Record<OnboardingStepKey, { label: string; icon: string }> = {
   business: { label: "Business", icon: "storefront" },
@@ -276,6 +302,11 @@ export const BusinessOnboardingForm = forwardRef<
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [ndisAvailable, setNdisAvailable] = useState(false);
+  /** Browser drafts are for owners signing themselves up only. */
+  const draftEnabled = mode === "self_signup";
+  const [draftReady, setDraftReady] = useState(!draftEnabled);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
 
   const steps = useMemo(
     () => onboardingWizardSteps(ndisAvailable, form.workspacePath),
@@ -287,18 +318,49 @@ export const BusinessOnboardingForm = forwardRef<
 
   useEffect(() => {
     let active = true;
+    let available = false;
     fetch("/api/ndis/catalogue", { cache: "no-store" })
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { enabled?: boolean } | null) => {
-        if (active) setNdisAvailable(data?.enabled === true);
+        available = data?.enabled === true;
+        if (active) setNdisAvailable(available);
       })
       .catch(() => {
         if (active) setNdisAvailable(false);
+      })
+      .finally(() => {
+        // Restore a saved signup draft once we know which steps exist.
+        if (!active || !draftEnabled) return;
+        const saved = readSignupDraft(window.localStorage);
+        if (saved) {
+          const restored = formFromDraft(saved.form);
+          // Keep a plan picked from the link (?planId=) over the saved one.
+          setForm((current) => ({
+            ...restored,
+            selectedPlanId: current.selectedPlanId ?? restored.selectedPlanId,
+          }));
+          const index = onboardingWizardSteps(available, restored.workspacePath).findIndex(
+            (s) => s.key === saved.stepKey,
+          );
+          if (index >= 0) setStep(index + 1);
+          setDraftRestoredAt(saved.savedAt);
+        }
+        setDraftReady(true);
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [draftEnabled]);
+
+  // Keep the draft up to date while the owner works. Passwords are never saved.
+  useEffect(() => {
+    if (!draftEnabled || !draftReady) return;
+    const timer = window.setTimeout(() => {
+      if (hasDraftContent(form)) saveSignupDraft(window.localStorage, form, stepKey);
+      else clearSignupDraft(window.localStorage);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [draftEnabled, draftReady, form, stepKey]);
 
   const requirePassword = mode === "self_signup";
   const strength = passwordStrength(form.password);
@@ -535,6 +597,24 @@ export const BusinessOnboardingForm = forwardRef<
     if (step > 1) setStep((s) => s - 1);
   }
 
+  function saveAndFinishLater() {
+    const saved = saveSignupDraft(window.localStorage, form, stepKey);
+    setDraftNotice(
+      saved
+        ? "Saved on this device. Open this page again in this browser within 7 days to carry on from here. Your password is not saved."
+        : "This browser would not save your progress (private browsing may block it). Keep this page open to finish.",
+    );
+  }
+
+  function startOver() {
+    clearSignupDraft(window.localStorage);
+    setForm(INITIAL_STATE);
+    setStep(1);
+    setDraftRestoredAt(null);
+    setDraftNotice(null);
+    setErrorMessage(null);
+  }
+
   function choosePath(path: NdisOperatingPath) {
     setErrorMessage(null);
     setForm((current) => ({ ...current, workspacePath: path }));
@@ -599,6 +679,10 @@ export const BusinessOnboardingForm = forwardRef<
         setErrorMessage(data.error ?? "Could not submit your details.");
         return;
       }
+
+      if (draftEnabled) clearSignupDraft(window.localStorage);
+      setDraftRestoredAt(null);
+      setDraftNotice(null);
 
       if (mode === "self_signup") {
         setSuccessMessage(
@@ -724,6 +808,23 @@ export const BusinessOnboardingForm = forwardRef<
               error
             </span>
             <span>{errorMessage}</span>
+          </div>
+        ) : null}
+        {draftRestoredAt && !successMessage ? (
+          <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-primary/30 bg-primary-fixed/40 px-3 py-2.5 font-body text-[13px] text-on-primary-fixed-variant">
+            <span className="flex items-start gap-2">
+              <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-primary">
+                history
+              </span>
+              <span>
+                Welcome back. We restored what you saved on{" "}
+                {new Date(draftRestoredAt).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short" })}.
+                {form.password ? "" : " Enter your password again when you reach it."}
+              </span>
+            </span>
+            <button type="button" onClick={startOver} className="font-semibold text-primary underline">
+              Start over
+            </button>
           </div>
         ) : null}
         {successMessage && (
@@ -1164,8 +1265,34 @@ export const BusinessOnboardingForm = forwardRef<
             <NdisGroupPicker
               mode="signup"
               value={form.ndisSetup}
-              onChange={(next) => update("ndisSetup", next)}
+              onChange={(next) => {
+                update("ndisSetup", next);
+                setDraftNotice(null);
+              }}
             />
+            {draftEnabled ? (
+              <div className="flex flex-col gap-2 rounded-xl border border-outline-variant bg-surface-container-low px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="font-body text-[12px] text-on-surface-variant">
+                  Not finished? Save your choices on this device and come back to this step.
+                </p>
+                <button
+                  type="button"
+                  onClick={saveAndFinishLater}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-variant bg-surface-container-lowest px-4 py-2 font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container"
+                >
+                  <span className="material-symbols-outlined text-[18px]">bookmark</span>
+                  Save and finish later
+                </button>
+              </div>
+            ) : null}
+            {draftNotice ? (
+              <p role="status" className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary-fixed/40 px-3 py-2.5 font-body text-[13px] text-on-primary-fixed-variant">
+                <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-primary">
+                  check_circle
+                </span>
+                {draftNotice}
+              </p>
+            ) : null}
           </div>
         )}
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { NdisGroupPicker } from "@/components/ndis/group-picker";
+import { NdisServiceSummary } from "@/components/ndis/ndis-service-summary";
 import { useAuth } from "@/lib/auth/auth-context";
 import { getNdisGroup } from "@/lib/ndis/catalogue";
 import type { NdisProgress, NdisStatusRow } from "@/lib/ndis/status";
@@ -152,6 +153,16 @@ export function NdisSetupBoard() {
     };
   }, [user, call, apply]);
 
+  // Unsaved service choices: ask before the tab closes or reloads.
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
+
   // One automatic check when the page opens with a link waiting on CarePlus.
   useEffect(() => {
     if (!view || autoChecked.current || !view.canEdit || !view.enabled) return;
@@ -244,6 +255,12 @@ export function NdisSetupBoard() {
           </p>
         ) : null}
       </section>
+
+      {(optedIn || !view.canEdit) && groupRows.length > 0 ? (
+        <div className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 sm:p-6">
+          <NdisServiceSummary rows={view.rows} />
+        </div>
+      ) : null}
 
       {view.canEdit ? (
         <nav aria-label="NDIS setup steps" className="flex flex-wrap gap-2">
@@ -380,7 +397,12 @@ export function NdisSetupBoard() {
               {withdrawn.map((row) => `${row.code} ${getNdisGroup(row.code)?.label ?? ""}`).join(", ")}
             </div>
           ) : null}
-          <div className="mt-5 flex flex-wrap justify-end gap-2 border-t border-outline-variant pt-4">
+          <div className="mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-outline-variant pt-4">
+            {dirty ? (
+              <span role="status" className="mr-auto font-body text-[12px] font-semibold text-amber-800">
+                Unsaved changes
+              </span>
+            ) : null}
             <button type="button" className={BUTTON_SECONDARY} disabled={busy} onClick={() => void saveServices("services", "Draft saved. You can come back and finish later.")}>
               Save and finish later
             </button>

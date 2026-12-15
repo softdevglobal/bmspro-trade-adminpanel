@@ -1,6 +1,7 @@
 "use client";
 
 import { useAuth } from "@/lib/auth/auth-context";
+import { NdisServiceSummary } from "@/components/ndis/ndis-service-summary";
 import { getNdisGroup, NDIS_RELEASE_STATE_LABELS } from "@/lib/ndis/catalogue";
 import type { NdisStatusRow } from "@/lib/ndis/status";
 import {
@@ -132,6 +133,7 @@ export function TenantNdisPanel({ businessId }: { businessId: string }) {
         <p className="text-on-surface-variant">This tenant has not started NDIS setup.</p>
       ) : (
         <>
+          {live.length ? <NdisServiceSummary rows={view.rows} compact /> : null}
           <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-[12px]">
             <dt className="text-on-surface-variant">Path</dt>
             <dd>

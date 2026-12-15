@@ -340,19 +340,34 @@ export function buildCareplusLinkedNdisSetupDoc(input: {
   ownerEmail: string;
   providerId: string;
   providerName: string;
+  /** Groups chosen in CarePlus. Selected only; the owner confirms them in Trade. */
+  services?: NdisServicesInput | null;
 }): Record<string, unknown> {
   const now = Date.now();
+  const services = input.services ?? null;
+  const selections = (services?.selections ?? []).map((row) => ({
+    code: row.code,
+    holding: row.holding,
+    servicesConfirmed: false,
+    servicesNote: "",
+    selectedAt: now,
+    confirmedAt: null,
+    confirmedBy: null,
+    withdrawnAt: null,
+  }));
+  const helpRequested = services?.helpRequested ?? false;
   return {
     businessId: input.businessId,
     catalogueVersion: NDIS_CATALOGUE_VERSION,
     operatingPath: "ndis",
     pathRequest: { path: "ndis", source: "careplus", requestedAt: now, requestedBy: input.ownerUid },
     ownerOptIn: { uid: input.ownerUid, email: input.ownerEmail, at: now },
-    registrationStatus: null,
-    selections: [],
-    helpRequested: false,
+    registrationStatus: services?.registrationStatus ?? null,
+    selections,
+    helpRequested,
     helpNote: "",
-    step: "status",
+    // With groups from CarePlus the owner resumes at "confirm your services".
+    step: selections.length > 0 || helpRequested ? "services" : "status",
     link: {
       ...EMPTY_LINK,
       status: "linked",
@@ -363,7 +378,12 @@ export function buildCareplusLinkedNdisSetupDoc(input: {
     },
     groupReviews: {},
     revision: 1,
-    history: [historyEntry(input.ownerUid, "careplus.account.created", { providerId: input.providerId })],
+    history: [
+      historyEntry(input.ownerUid, "careplus.account.created", {
+        providerId: input.providerId,
+        groupsFromCareplus: selections.map((row) => row.code),
+      }),
+    ],
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   };

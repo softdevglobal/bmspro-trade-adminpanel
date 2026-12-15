@@ -1,8 +1,10 @@
 "use client";
 
+import { NdisServiceSummary } from "@/components/ndis/ndis-service-summary";
 import { SettingsSection } from "@/components/settings-section";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfileActions } from "@/lib/business/use-business-profile";
+import type { NdisStatusRow } from "@/lib/ndis/status";
 import { NDIS_LINK_STATUS_LABELS, type NdisLinkStatus } from "@/lib/ndis/types";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -15,6 +17,7 @@ type Summary = {
   groups: number;
   emailVerified: boolean;
   requested: boolean;
+  rows: NdisStatusRow[];
 };
 
 /**
@@ -55,6 +58,7 @@ export function BusinessNdisSettings() {
             selections: Array<{ withdrawnAt: number | null }>;
           };
           progress?: { percent: number };
+          rows?: NdisStatusRow[];
         };
         if (!response.ok || !data.ok || !data.setup) {
           if (!cancelled) setHidden(true);
@@ -68,6 +72,7 @@ export function BusinessNdisSettings() {
           groups: data.setup.selections.filter((row) => !row.withdrawnAt).length,
           emailVerified: data.emailVerified === true,
           requested: Boolean(data.setup.pathRequest),
+          rows: Array.isArray(data.rows) ? data.rows : [],
         });
       } catch {
         if (!cancelled) setHidden(true);
@@ -118,9 +123,14 @@ export function BusinessNdisSettings() {
           <div className="font-body text-[13px] text-on-surface">
             <p className="font-semibold">NDIS setup is on</p>
             <p className="mt-1 text-on-surface-variant">
-              {summary.groups} {summary.groups === 1 ? "group" : "groups"} selected · CarePlus:{" "}
+              {summary.groups} {summary.groups === 1 ? "group" : "groups"} chosen · CarePlus:{" "}
               {NDIS_LINK_STATUS_LABELS[summary.linkStatus]} · {summary.percent}% complete
             </p>
+            {summary.groups > 0 ? (
+              <div className="mt-2">
+                <NdisServiceSummary rows={summary.rows} compact />
+              </div>
+            ) : null}
           </div>
           <Link
             href="/dashboard/ndis"

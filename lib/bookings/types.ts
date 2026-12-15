@@ -1,3 +1,4 @@
+import type { MissedFollowUpPlan } from "@/lib/bookings/missed-follow-up";
 import type {
   InspectionAddress,
   InspectionAssignment,
@@ -7,6 +8,8 @@ import type {
   InspectionSlot,
 } from "@/lib/inspection/types";
 import type { JobRecurrenceRule } from "@/lib/bookings/recurrence";
+import type { NdisVisitScope } from "@/lib/ndis/visit-scope";
+import type { EvidenceHead } from "@/lib/ndis/visit-checklist";
 
 export const JOBS_COLLECTION = "jobs";
 
@@ -99,10 +102,20 @@ export type BookingDetail = {
   /** When the job was cancelled (null unless status is `cancelled`). */
   cancelledAt: number | null;
   missedReason: string | null;
+  /** Free-text follow-up note recorded with a missed visit. */
   missedFollowUp: string | null;
   missedAt: number | null;
+  /** Who follows up a missed visit, by when, and whether it is done. */
+  missedFollowUpPlan: MissedFollowUpPlan | null;
   careplusSourceRevision: number;
   careplusScheduled: boolean;
+  /**
+   * NDIS scope for this one visit. Null (or Standard Trade) for every
+   * ordinary job; only an authorised scheduler can set it, server-side.
+   */
+  ndisScope: NdisVisitScope | null;
+  /** Latest NDIS evidence revision and status. Null for ordinary visits. */
+  ndisEvidence: EvidenceHead | null;
   createdAt: number | null;
   updatedAt: number | null;
 };

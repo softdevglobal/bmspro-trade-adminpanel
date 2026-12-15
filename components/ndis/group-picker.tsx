@@ -40,12 +40,17 @@ const RELEASE_TONE: Record<NdisCatalogueGroup["releaseState"], string> = {
 
 export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Props) {
   const [query, setQuery] = useState("");
+  const [onlySelected, setOnlySelected] = useState(false);
   const searchId = useId();
-  const results = useMemo(() => searchNdisGroups(query), [query]);
   const selected = useMemo(
     () => new Map(value.selections.map((row) => [row.code, row])),
     [value.selections],
   );
+  const showSelectedOnly = onlySelected && selected.size > 0;
+  const results = useMemo(() => {
+    const matches = searchNdisGroups(query);
+    return showSelectedOnly ? matches.filter((group) => selected.has(group.code)) : matches;
+  }, [query, showSelectedOnly, selected]);
 
   function setStatus(status: NdisRegistrationStatus) {
     onChange({
@@ -123,8 +128,21 @@ export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Pro
           <label htmlFor={searchId} className="font-body text-[13px] font-semibold text-on-surface">
             Which NDIS services do you provide or plan to provide?
           </label>
-          <span className="font-body text-[12px] font-semibold text-primary" aria-live="polite">
-            {value.selections.length} of {NDIS_GROUPS.length} selected
+          <span className="flex items-center gap-3 font-body text-[12px] font-semibold">
+            <span className="text-primary" aria-live="polite">
+              {value.selections.length} of {NDIS_GROUPS.length} selected
+            </span>
+            {value.selections.length > 0 ? (
+              <button
+                type="button"
+                disabled={disabled}
+                aria-pressed={showSelectedOnly}
+                onClick={() => setOnlySelected((current) => !current)}
+                className="rounded-full border border-outline-variant px-2.5 py-0.5 text-on-surface-variant transition-colors hover:border-primary/40 hover:text-primary"
+              >
+                {showSelectedOnly ? "Show all groups" : "Review selected"}
+              </button>
+            ) : null}
           </span>
         </div>
         <div className="relative">
@@ -159,7 +177,9 @@ export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Pro
       <ul className="flex max-h-[28rem] flex-col gap-2 overflow-y-auto overscroll-contain pr-1" aria-label="NDIS registration groups">
         {results.length === 0 ? (
           <li className="rounded-xl border border-dashed border-outline-variant px-4 py-6 text-center font-body text-[13px] text-on-surface-variant">
-            No group matches “{query}”. Try another word, or ask for help below.
+            {showSelectedOnly
+              ? `None of your selected groups matches “${query}”.`
+              : `No group matches “${query}”. Try another word, or ask for help below.`}
           </li>
         ) : null}
         {results.map((group) => {
@@ -206,6 +226,16 @@ export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Pro
                       <dt className="inline font-semibold text-on-surface">Always applies: </dt>
                       <dd className="inline">{group.boundary}</dd>
                     </div>
+                    {group.releaseState !== "individual_review" ? (
+                      <div>
+                        <dt className="inline font-semibold text-on-surface">Source: </dt>
+                        <dd className="inline">
+                          <a href={group.sourceUrl} target="_blank" rel="noreferrer" className="font-semibold text-primary underline">
+                            NDIS Commission registration groups
+                          </a>
+                        </dd>
+                      </div>
+                    ) : null}
                   </dl>
                   <label className="flex flex-col gap-1 font-body text-[12px] font-semibold text-on-surface sm:max-w-xs">
                     Your position for this group
