@@ -275,3 +275,23 @@ export function useSalesApi() {
   return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot }), [leads, callPlans, agent, links, demoSlots, pilot]);
 }
 export type SalesApi = ReturnType<typeof useSalesApi>;
+
+/** One page of a list held in the browser. A page past the end falls back to the last page. */
+export function pageSlice<T>(rows: T[], page: number, size: number): T[] {
+  const last = Math.max(1, Math.ceil(rows.length / size));
+  const start = (Math.min(Math.max(page, 1), last) - 1) * size;
+  return rows.slice(start, start + size);
+}
+
+export function Pager({ page, total, size, onPage }: { page: number; total: number; size: number; onPage: (page: number) => void }) {
+  if (total <= size) return null;
+  const last = Math.ceil(total / size), current = Math.min(Math.max(page, 1), last);
+  return <nav aria-label="Pagination" className="mt-3 flex flex-wrap items-center justify-between gap-2 font-body text-[12px] text-on-surface-variant">
+    <span>Showing {(current - 1) * size + 1}–{Math.min(current * size, total)} of {total}</span>
+    <div className="flex items-center gap-2">
+      <button type="button" className={secondaryButtonClass} disabled={current <= 1} onClick={() => onPage(current - 1)}>Previous</button>
+      <span>Page {current} of {last}</span>
+      <button type="button" className={secondaryButtonClass} disabled={current >= last} onClick={() => onPage(current + 1)}>Next</button>
+    </div>
+  </nav>;
+}

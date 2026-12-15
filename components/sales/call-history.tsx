@@ -2,9 +2,10 @@
 
 import { useEffect, useState } from "react";
 import { useAuth } from "@/lib/auth/auth-context";
-import { Icon, OutcomePill, responseAppearance, responseDescription, PlanStatePill, formatDateTime, secondaryButtonClass, type CallPlan, type Lead, type SalesApi } from "./sales-shared";
+import { Icon, OutcomePill, Pager, pageSlice, responseAppearance, responseDescription, PlanStatePill, formatDateTime, secondaryButtonClass, type CallPlan, type Lead, type SalesApi } from "./sales-shared";
 
 type Entry = { lead: Lead; plan: CallPlan };
+const HISTORY_PAGE_SIZE = 10;
 type SavedTranscript = {turns:{speaker:"caller"|"sophie";atMs:number;text:string}[];savedAt:string;endedAt:string};
 function CustomerTranscript({entry}:{entry:Entry}) {
   const {user} = useAuth();
@@ -26,7 +27,7 @@ function CustomerTranscript({entry}:{entry:Entry}) {
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">Customer response transcript</h4><button type="button" className={secondaryButtonClass} disabled={busy} onClick={()=>void load()}>{busy?"Loading transcript…":loaded?"Refresh transcript":"View transcript"}</button></div>
     {error&&<p role="alert" className="mt-2 text-sm text-error">{error}</p>}
     {loaded&&!transcript&&<p className="mt-2 text-sm text-on-surface-variant">No transcript has been saved for this call yet. If the call just ended, refresh shortly. Otherwise check the Voice Bridge log for “Sales transcript” to confirm delivery. Older calls may only have a recording.</p>}
-    {transcript&&<><label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={showAll} onChange={event=>setShowAll(event.target.checked)}/>Include Sophie’s conversation</label><p className="mt-2 text-xs text-on-surface-variant">Recognised speech may contain errors. Saved {formatDateTime(transcript.savedAt)}.</p>{turns.length?<ol className="mt-3 max-h-80 space-y-3 overflow-y-auto">{turns.map((turn,index)=><li key={`${turn.atMs}:${index}`} className="text-sm"><p className="text-xs font-semibold text-on-surface-variant">{turn.speaker==="caller"?"Customer":"Sophie"} · {Math.floor(turn.atMs/60000)}:{String(Math.floor(turn.atMs/1000)%60).padStart(2,"0")}</p><p className="mt-1 whitespace-pre-wrap break-words">{turn.text}</p></li>)}</ol>:<p className="mt-2 text-sm text-on-surface-variant">No customer speech was captured.</p>}</>}
+    {transcript&&<><label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={showAll} onChange={event=>setShowAll(event.target.checked)}/>Include Tinara’s conversation</label><p className="mt-2 text-xs text-on-surface-variant">Recognised speech may contain errors. Saved {formatDateTime(transcript.savedAt)}.</p>{turns.length?<ol className="mt-3 max-h-80 space-y-3 overflow-y-auto">{turns.map((turn,index)=><li key={`${turn.atMs}:${index}`} className="text-sm"><p className="text-xs font-semibold text-on-surface-variant">{turn.speaker==="caller"?"Customer":"Tinara"} · {Math.floor(turn.atMs/60000)}:{String(Math.floor(turn.atMs/1000)%60).padStart(2,"0")}</p><p className="mt-1 whitespace-pre-wrap break-words">{turn.text}</p></li>)}</ol>:<p className="mt-2 text-sm text-on-surface-variant">No customer speech was captured.</p>}</>}
   </div>;
 }
 function Recording({ entry }: { entry: Entry }) {
@@ -61,7 +62,7 @@ function Recording({ entry }: { entry: Entry }) {
 
 export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revision:number; onOpen:(lead:Lead)=>void }) {
   const [entries, setEntries] = useState<Entry[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
-  const [refresh, setRefresh] = useState(0), [search, setSearch] = useState("");
+  const [refresh, setRefresh] = useState(0), [search, setSearch] = useState(""), [page, setPage] = useState(1);
   useEffect(() => {
     let active = true;
     async function load() {
@@ -93,15 +94,15 @@ export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revi
   const query = search.trim().toLowerCase();
   const visible = entries.filter(({lead, plan}) => [lead.businessName, lead.contactName, lead.phone, plan.callResult?.summary ?? ""].some(text => text.toLowerCase().includes(query)));
   return <section aria-labelledby="sales-history-heading" aria-busy={loading} className="mb-4 rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-4 sm:p-5">
-    <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="sales-history-heading" className="font-display text-[15px] font-semibold">Call history &amp; recordings</h2><button type="button" className={secondaryButtonClass} disabled={loading} onClick={() => setRefresh(value=>value+1)}>Refresh history</button></div>
+    <div className="flex flex-wrap items-center justify-between gap-3"><h2 id="sales-history-heading" className="font-display text-[15px] font-semibold">Call history &amp; recordings</h2><button type="button" className={secondaryButtonClass} disabled={loading} onClick={() => { setRefresh(value=>value+1); setPage(1); }}>Refresh history</button></div>
     <p className="mt-2 text-xs text-on-surface-variant">Sales call attempts and saved customer responses. Recordings appear only after a unique match to Yeastar.</p>
-    <input aria-label="Search Sales call history" placeholder="Search business, contact or response" value={search} onChange={event=>setSearch(event.target.value)} className="my-4 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
-    {loading ? <p role="status">Loading call history…</p> : error ? <p role="alert" className="text-sm text-error">{error}</p> : visible.length === 0 ? <p className="text-sm text-on-surface-variant">No Sales calls found.</p> : <ul className="space-y-3">{visible.map(entry => <li key={`${entry.lead.id}:${entry.plan.id}`} className="rounded-xl border border-outline-variant/60 p-4">
+    <input aria-label="Search Sales call history" placeholder="Search business, contact or response" value={search} onChange={event=>{setSearch(event.target.value);setPage(1);}} className="my-4 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
+    {loading ? <p role="status">Loading call history…</p> : error ? <p role="alert" className="text-sm text-error">{error}</p> : visible.length === 0 ? <p className="text-sm text-on-surface-variant">No Sales calls found.</p> : <><ul className="space-y-3">{pageSlice(visible, page, HISTORY_PAGE_SIZE).map(entry => <li key={`${entry.lead.id}:${entry.plan.id}`} className="rounded-xl border border-outline-variant/60 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{entry.lead.businessName}</h3><p className="text-xs text-on-surface-variant">{entry.lead.contactName} · {entry.lead.phone}</p></div><div className="flex items-center gap-2"><PlanStatePill state={entry.plan.state} /><button type="button" className={secondaryButtonClass} onClick={()=>onOpen(entry.lead)}>Open lead</button></div></div>
       <p className="mt-2 text-xs text-on-surface-variant">Scheduled: {formatDateTime(entry.plan.dueAt, entry.plan.timezone)} ({entry.plan.timezone})</p>
       <div className={`mt-3 rounded-lg border p-4 text-sm ${responseAppearance(entry.plan.callResult?.outcome).panel}`}><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-semibold">Customer response</h4><OutcomePill outcome={entry.plan.callResult?.outcome} /></div>{entry.plan.callResult ? <><p className="mt-3 text-xs text-on-surface-variant">{responseDescription(entry.plan.callResult.outcome)}</p><p className="mt-2 whitespace-pre-wrap">{entry.plan.callResult.summary || "No response summary recorded."}</p><p className="mt-2 text-xs text-on-surface-variant">Saved {formatDateTime(entry.plan.callResult.at)}</p></> : null}</div>
       {entry.plan.dialled && <CustomerTranscript entry={entry} />}
       {entry.plan.state === "ANSWERED" ? <Recording entry={entry} /> : <p className="mt-3 text-xs text-on-surface-variant">{entry.plan.state === "DIAL_REQUESTED" ? "Call is still being placed." : "No verified answered-call recording available."}</p>}
-    </li>)}</ul>}
+    </li>)}</ul><Pager page={page} total={visible.length} size={HISTORY_PAGE_SIZE} onPage={setPage} /></>}
   </section>;
 }

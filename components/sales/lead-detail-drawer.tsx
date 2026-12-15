@@ -7,11 +7,12 @@ import { HandoffCard } from "./handoff-card";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, OutcomePill, RESPONSE_OPTIONS, responseDescription, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
-  DateTimeFields, Icon, PlanStatePill, StagePill, callingTimeOptions, dangerButtonClass, formatDateTime, inputClass, labelClass, nowIn,
+  DateTimeFields, Icon, Pager, PlanStatePill, StagePill, pageSlice, callingTimeOptions, dangerButtonClass, formatDateTime, inputClass, labelClass, nowIn,
   primaryButtonClass, secondaryButtonClass, selectArrowStyle, selectClass, usePageScrollLock,
   type BusinessChoice, type CallPlan, type CallType, type ConversationStyle, type Lead, type LinkState, type SalesApi, type Timeline,
 } from "./sales-shared";
 
+const PLAN_PAGE_SIZE = 5;
 const panelTransition = { type: "spring" as const, damping: 32, stiffness: 340 };
 
 /** Why a call's result is unknown, from the code Command Center keeps on the plan. */
@@ -59,6 +60,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
 }) {
   usePageScrollLock();
   const [callPlans, setCallPlans] = useState<CallPlan[] | null>(null), [planError, setPlanError] = useState(""), [planBusy, setPlanBusy] = useState(false);
+  const [planPage, setPlanPage] = useState(1);
   const [planDate, setPlanDate] = useState(""), [planTime, setPlanTime] = useState(""), [planReason, setPlanReason] = useState("");
   // "" means "not chosen": the form then follows the lead's stage (type) and the type (style), like the server does.
   const [planTypeChoice, setPlanTypeChoice] = useState<CallType | "">(""), [planStyleChoice, setPlanStyleChoice] = useState<ConversationStyle | "">("");
@@ -295,7 +297,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
             : "Saving schedules the test call for an authorised test number at the selected time."}</p>
           {planError ? <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">{planError}</p> : null}
           {callPlans === null && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">Loading call plans…</p> : null}
-          {callPlans && callPlans.length > 0 ? <ul className="mt-3 space-y-2">{callPlans.map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant/60 p-3">
+          {callPlans && callPlans.length > 0 ? <><ul className="mt-3 space-y-2">{pageSlice(callPlans, planPage, PLAN_PAGE_SIZE).map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant/60 p-3">
             <div className="flex flex-wrap items-start justify-between gap-2">
               <div className="min-w-0">
                 <PlanStatePill state={plan.state} />
@@ -342,7 +344,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
               </div>
               {resultDraft[plan.id]?.outcome && <p className="mt-2 text-xs text-amber-900">{responseDescription(resultDraft[plan.id].outcome)}</p>}
             </div> : null}
-          </li>)}</ul> : null}
+          </li>)}</ul><Pager page={planPage} total={callPlans.length} size={PLAN_PAGE_SIZE} onPage={setPlanPage} /></> : null}
           {callPlans && callPlans.length === 0 && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">No call plans yet.</p> : null}
 
           {!lead.pendingCallPlanId ? <form className="mt-4 space-y-3 border-t border-outline-variant/60 pt-4" onSubmit={saveCallPlan}>
