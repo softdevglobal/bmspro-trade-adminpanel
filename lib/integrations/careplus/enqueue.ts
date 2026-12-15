@@ -2,7 +2,10 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
+import { careplusFollowUpFields } from "@/lib/bookings/missed-follow-up";
 import { adminDb } from "@/lib/firebase/admin";
+import { platformTodayIso } from "@/lib/platform/timezone";
+import { careplusVisitStatus } from "@/lib/integrations/careplus/visit-status";
 import {
   buildCaptureEnvelope,
   type CareplusCaptureEventType,
@@ -182,16 +185,14 @@ export async function buildCareplusActivityPayload(
   const actual = eventType === "activity.completed" ? actualClock(input) : null;
   const display = actual || planned;
   const revision = nextRevision(input);
-  const status =
-    eventType === "activity.cancelled"
-      ? "cancelled"
-      : eventType === "activity.missed"
-        ? "missed"
-        : eventType === "activity.scheduled"
-          ? "scheduled"
-          : eventType === "activity.amended"
-            ? "scheduled"
-            : "completed";
+  const status = careplusVisitStatus(eventType, input.status);
+  // Follow-up details travel only with a missed visit, as names and dates.
+  const followUp =
+    status === "missed"
+      ? careplusFollowUpFields(input.missedFollowUpPlan ?? null, input.missedFollowUp ?? null, (ms) =>
+          platformTodayIso(new Date(ms), input.timezone),
+        )
+      : null;
   return {
     eventId: activityEventId(input, eventType),
     eventType,
@@ -224,6 +225,7 @@ export async function buildCareplusActivityPayload(
       occurrenceId: input.id,
       notes: visitNotes(input, eventType),
       missedReason: input.missedReason?.trim() || "",
+      ...(followUp ?? {}),
       amendmentReason:
         input.amendmentReason?.trim() ||
         (eventType === "activity.amended" ? "Visit details updated from BMS." : ""),

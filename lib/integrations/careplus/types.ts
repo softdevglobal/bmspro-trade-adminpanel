@@ -1,3 +1,4 @@
+import type { MissedFollowUpPlan } from "@/lib/bookings/missed-follow-up";
 export const CAREPLUS_INTEGRATION_STATUSES = [
   "active",
   "revoked",
@@ -224,4 +225,8 @@ export type CareplusEnqueueInput = {
   careplusScheduled?: boolean;
   amendmentReason?: string | null;
   missedReason?: string | null;
+  /** The job's status; a missed visit stays missed on CarePlus amendments. */
+  status?: string | null;
+  missedFollowUp?: string | null;
+  missedFollowUpPlan?: MissedFollowUpPlan | null;
 };

@@ -1,4 +1,5 @@
 import { parseJobInstructionsFromDoc } from "@/lib/bookings/job-instructions";
+import { parseMissedFollowUpPlan } from "@/lib/bookings/missed-follow-up";
 import { expandRecurrenceDates, parseJobRecurrenceRule, recurrenceWindowForDate } from "@/lib/bookings/recurrence";
 import { toMillis } from "@/lib/onboarding/services/display";
 import { parseNdisVisitScope } from "@/lib/ndis/visit-scope";
@@ -203,6 +204,7 @@ export function mapBookingDoc(
         ? data.missedFollowUp.trim()
         : null,
     missedAt: toMillis(data.missedAt),
+    missedFollowUpPlan: parseMissedFollowUpPlan(data.missedFollowUpPlan),
     careplusSourceRevision:
       typeof data.careplusSourceRevision === "number" &&
       Number.isInteger(data.careplusSourceRevision) &&

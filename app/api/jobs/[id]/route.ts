@@ -34,6 +34,10 @@ import { BUSINESS_CLOSURES_COLLECTION } from "@/lib/calendar/business-closures/t
 import { validateStaffAssignmentForSchedule } from "@/lib/bookings/resolve-job-assignment";
 import { mapBookingDoc } from "@/lib/bookings/map-booking-doc";
 import {
+  completeMissedFollowUp,
+  updateMissedFollowUp,
+} from "@/lib/bookings/missed-follow-up-server";
+import {
   findApprovedLeaveBlocking,
   findLeaveBlockingAssignment,
 } from "@/lib/leave/server";
@@ -1137,22 +1141,11 @@ export async function PATCH(
     return NextResponse.json({ ok: true, booking: updated });
   }
 
-  if (action === "mark_missed") {
-    const reason =
-      typeof payload.reason === "string" ? payload.reason.trim() : "";
-    const followUp =
-      typeof payload.followUp === "string" ? payload.followUp.trim() : "";
-    const result = await markBusinessBookingMissed(auth.businessId, id, {
-      reason,
-      followUp,
-    });
-    if (!result.ok) {
-      return NextResponse.json(
-        { ok: false, error: result.error },
-        { status: result.status },
-      );
-    }
-
+  if (
+    action === "mark_missed" ||
+    action === "update_missed_follow_up" ||
+    action === "complete_missed_follow_up"
+  ) {
     let actorUid = "";
     let actorEmail: string | undefined;
     let actorRole = "";
@@ -1162,13 +1155,53 @@ export async function PATCH(
       actorEmail = decoded.email;
       actorRole = typeof decoded.role === "string" ? decoded.role : "";
     } catch {
-      // Best-effort actor metadata; the missed visit already succeeded.
+      return NextResponse.json(
+        { ok: false, error: "Invalid or expired session." },
+        { status: 401 },
+      );
+    }
+    const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+    const followUpNote =
+      typeof payload.followUp === "string" ? payload.followUp.trim() : undefined;
+
+    const result =
+      action === "mark_missed"
+        ? await markBusinessBookingMissed(auth.businessId, id, {
+            reason: text(payload.reason),
+            followUp: followUpNote ?? "",
+            followUpOwnerUid: text(payload.followUpOwnerUid),
+            followUpDue: text(payload.followUpDue),
+            actorUid,
+          })
+        : action === "update_missed_follow_up"
+          ? await updateMissedFollowUp(auth.businessId, id, {
+              ownerUid: text(payload.followUpOwnerUid),
+              due: text(payload.followUpDue),
+              note: followUpNote,
+              actorUid,
+            })
+          : await completeMissedFollowUp(auth.businessId, id, {
+              outcome: text(payload.outcome),
+              actorUid,
+            });
+    if (!result.ok) {
+      return NextResponse.json(
+        { ok: false, error: result.error },
+        { status: result.status },
+      );
     }
 
+    const plan = result.booking.missedFollowUpPlan;
+    const code = result.booking.bookingCode ?? id;
     await logAuditEvent({
       businessId: auth.businessId,
       category: "booking",
-      action: "booking.missed",
+      action:
+        action === "mark_missed"
+          ? "booking.missed"
+          : action === "update_missed_follow_up"
+            ? "booking.missed_follow_up_updated"
+            : "booking.missed_follow_up_completed",
       actor: {
         uid: actorUid,
         role: actorRoleFromClaim(actorRole),
@@ -1176,13 +1209,22 @@ export async function PATCH(
         email: actorEmail ?? null,
       },
       source: "admin_panel",
-      summary: `Job ${result.booking.bookingCode ?? id} marked missed`,
+      summary:
+        action === "mark_missed"
+          ? `Job ${code} marked missed`
+          : action === "update_missed_follow_up"
+            ? `Missed-visit follow-up for job ${code} given to ${plan?.owner.name ?? "a team member"}`
+            : `Missed-visit follow-up for job ${code} marked done`,
       targetId: id,
       targetLabel: result.booking.bookingCode ?? null,
       metadata: {
         bookingCode: result.booking.bookingCode,
-        reason,
-        followUp: followUp || null,
+        ...(action === "mark_missed"
+          ? { reason: text(payload.reason), followUp: followUpNote || null }
+          : {}),
+        followUpOwnerUid: plan?.owner.uid ?? null,
+        followUpDue: plan?.due ?? null,
+        followUpDone: plan ? plan.doneAt !== null : null,
       },
     });
 

@@ -35,6 +35,12 @@ import {
 import { getRequestDocumentRef } from "@/lib/inspection/request-document";
 import { COLLECTIONS } from "@/lib/onboarding/services/collections";
 import { enqueueCareplusActivitySafe, enqueueCareplusJobCompletedSafe } from "@/lib/integrations/careplus/enqueue";
+import { missedReasonProblem } from "@/lib/bookings/missed-follow-up";
+import {
+  checkFollowUpChoice,
+  followUpActor,
+  openPlanFields,
+} from "@/lib/bookings/missed-follow-up-server";
 import {
   QUOTATION_COLLECTION,
   serializeLineItemsForFirestore,
@@ -2312,7 +2318,13 @@ export async function cancelBusinessBooking(
 export async function markBusinessBookingMissed(
   businessId: string,
   bookingId: string,
-  input: { reason: string; followUp?: string },
+  input: {
+    reason: string;
+    followUp?: string;
+    followUpOwnerUid: string;
+    followUpDue: string;
+    actorUid: string;
+  },
 ): Promise<
   | { ok: true; booking: BookingDetail }
   | { ok: false; status: number; error: string }
@@ -2322,8 +2334,9 @@ export async function markBusinessBookingMissed(
   if (!id) {
     return { ok: false, status: 400, error: "Job is required." };
   }
-  if (reason.length < 3) {
-    return { ok: false, status: 400, error: "Enter a missed-visit reason." };
+  const reasonProblem = missedReasonProblem(reason);
+  if (reasonProblem) {
+    return { ok: false, status: 400, error: reasonProblem };
   }
 
   const ref = adminDb.collection(JOBS_COLLECTION).doc(id);
@@ -2350,11 +2363,23 @@ export async function markBusinessBookingMissed(
     };
   }
 
+  // Every missed visit gets someone to follow it up, and a date to do it by.
   const followUp = input.followUp?.trim() || "";
+  const choice = await checkFollowUpChoice(businessId, {
+    ownerUid: input.followUpOwnerUid,
+    due: input.followUpDue,
+    note: followUp,
+  });
+  if (!choice.ok) {
+    return { ok: false, status: choice.status, error: choice.error };
+  }
+  const setBy = await followUpActor(input.actorUid);
+
   await ref.update({
     status: "missed",
     missedReason: reason,
     missedFollowUp: followUp || null,
+    missedFollowUpPlan: openPlanFields(choice.owner, choice.due, setBy),
     missedAt: FieldValue.serverTimestamp(),
     missedFromStatus: current.status,
     updatedAt: FieldValue.serverTimestamp(),

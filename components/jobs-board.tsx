@@ -39,6 +39,16 @@ import {
 import { formatInPlatformTimeZone } from "@/lib/platform/timezone";
 import { CancelConfirmModal } from "@/components/cancel-confirm-modal";
 import { CopyDataModal } from "@/components/copy-data-modal";
+import {
+  businessTodayIso,
+  defaultFollowUpDue,
+  defaultFollowUpOwner,
+  FollowUpFields,
+  MissedFollowUpChip,
+  MissedVisitSection,
+  useFollowUpOwners,
+} from "@/components/missed-follow-up";
+import { followUpDueProblem, missedReasonProblem } from "@/lib/bookings/missed-follow-up";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { InspectionRequestCode } from "@/components/inspection-request-code";
 import { ADMIN_COPY } from "@/lib/copy/product-language";
@@ -465,6 +475,7 @@ function BookingCard({
             <BookingStatusPill status={booking.status} />
             <RecurringVisitPills booking={booking} progress={seriesProgress} />
             <NdisVisitScopeChip scope={booking.ndisScope} />
+            <MissedFollowUpChip booking={booking} timeZone={timeZone} />
             {booking.status === "scheduled" && !booking.assignedTo ? (
               <span className="inline-flex rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 font-body text-[11px] font-bold uppercase tracking-wider text-amber-800">
                 Unassigned
@@ -1203,19 +1214,12 @@ function BookingPreviewContent({
         ) : null}
 
         {booking.status === "missed" ? (
-          <section className="rounded-xl border border-rose-200 bg-rose-50/70 p-3">
-            <p className="font-body text-[11px] font-bold uppercase tracking-wider text-rose-800">
-              Missed visit
-            </p>
-            <p className="mt-1 font-body text-[14px] text-on-surface">
-              {booking.missedReason || "No reason recorded."}
-            </p>
-            {booking.missedFollowUp ? (
-              <p className="mt-1 font-body text-[13px] text-on-surface-variant">
-                Follow-up: {booking.missedFollowUp}
-              </p>
-            ) : null}
-          </section>
+          <MissedVisitSection
+            key={booking.id}
+            booking={booking}
+            timeZone={timeZone}
+            onUpdated={onUpdated}
+          />
         ) : null}
 
         {booking.quotation ? (
@@ -1476,6 +1480,8 @@ export function JobsBoard({
   const [missedTarget, setMissedTarget] = useState<BookingDetail | null>(null);
   const [missedReason, setMissedReason] = useState("");
   const [missedFollowUp, setMissedFollowUp] = useState("");
+  const [missedOwnerUid, setMissedOwnerUid] = useState("");
+  const [missedDue, setMissedDue] = useState("");
   const [missing, setMissing] = useState(false);
   const [missedError, setMissedError] = useState<string | null>(null);
   const [localBookingState, setLocalBookingState] = useState<{
@@ -1634,6 +1640,26 @@ export function JobsBoard({
     }
   }
 
+  const missedOwners = useFollowUpOwners(Boolean(missedTarget));
+  const missedToday = businessTodayIso(timeZone);
+  const suggestedOwner = defaultFollowUpOwner(missedOwners.owners, missedOwners.currentUid);
+  // Until someone picks, suggest the person recording it (or the owner).
+  const chosenMissedOwner = missedOwnerUid || suggestedOwner;
+  const missedProblem = missedTarget
+    ? missedReasonProblem(missedReason) ??
+      (chosenMissedOwner ? null : "Choose who follows up.") ??
+      followUpDueProblem(missedDue, missedToday)
+    : null;
+
+  function openMissedDialog(booking: BookingDetail) {
+    setMissedTarget(booking);
+    setMissedReason("");
+    setMissedFollowUp("");
+    setMissedOwnerUid("");
+    setMissedDue(defaultFollowUpDue(timeZone));
+    setMissedError(null);
+  }
+
   async function confirmMissedJob() {
     if (!user || !missedTarget) return;
     setMissing(true);
@@ -1652,6 +1678,8 @@ export function JobsBoard({
             action: "mark_missed",
             reason: missedReason,
             followUp: missedFollowUp,
+            followUpOwnerUid: chosenMissedOwner,
+            followUpDue: missedDue,
           }),
         },
       );
@@ -1891,12 +1919,7 @@ export function JobsBoard({
                 onOpen={() => setSelectedId(booking.id)}
                 onDelete={() => setDeleteTarget(booking)}
                 onCancel={() => setCancelTarget(booking)}
-                onMarkMissed={() => {
-                  setMissedTarget(booking);
-                  setMissedReason("");
-                  setMissedFollowUp("");
-                  setMissedError(null);
-                }}
+                onMarkMissed={() => openMissedDialog(booking)}
                 onUndoCancel={() => void undoCancelJob(booking)}
                 timeZone={timeZone}
                 seriesProgress={
@@ -1933,11 +1956,7 @@ export function JobsBoard({
           if (selected) setCancelTarget(selected);
         }}
         onMarkMissed={() => {
-          if (!selected) return;
-          setMissedTarget(selected);
-          setMissedReason("");
-          setMissedFollowUp("");
-          setMissedError(null);
+          if (selected) openMissedDialog(selected);
         }}
         onUndoCancel={() => {
           if (selected) void undoCancelJob(selected);
@@ -2022,7 +2041,8 @@ export function JobsBoard({
             </h2>
             <p className="mt-2 font-body text-[13px] text-on-surface-variant">
               {displayBookingCode(missedTarget)} will move to the Missed tab and
-              CarePlus will receive a missed-visit record.
+              CarePlus will receive a missed-visit record. Choose who follows it up
+              and by when.
             </p>
             <label className="mt-4 block font-body text-[12px] text-on-surface-variant">
               Reason
@@ -2032,14 +2052,18 @@ export function JobsBoard({
                 onChange={(event) => setMissedReason(event.target.value)}
               />
             </label>
-            <label className="mt-3 block font-body text-[12px] text-on-surface-variant">
-              Follow-up note (optional)
-              <textarea
-                className="mt-1 min-h-[64px] w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 font-body text-[14px] text-on-surface"
-                value={missedFollowUp}
-                onChange={(event) => setMissedFollowUp(event.target.value)}
-              />
-            </label>
+            <FollowUpFields
+              owners={missedOwners.owners}
+              ownersError={missedOwners.error}
+              ownerUid={chosenMissedOwner}
+              due={missedDue}
+              note={missedFollowUp}
+              today={missedToday}
+              disabled={missing}
+              onOwnerChange={setMissedOwnerUid}
+              onDueChange={setMissedDue}
+              onNoteChange={setMissedFollowUp}
+            />
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
@@ -2051,7 +2075,8 @@ export function JobsBoard({
               </button>
               <button
                 type="button"
-                disabled={missing}
+                disabled={missing || Boolean(missedProblem)}
+                title={missedProblem ?? undefined}
                 onClick={() => void confirmMissedJob()}
                 className="rounded-lg bg-rose-600 px-4 py-2 font-body text-[13px] font-semibold text-white disabled:opacity-50"
               >

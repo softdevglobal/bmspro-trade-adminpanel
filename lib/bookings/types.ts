@@ -1,3 +1,4 @@
+import type { MissedFollowUpPlan } from "@/lib/bookings/missed-follow-up";
 import type {
   InspectionAddress,
   InspectionAssignment,
@@ -101,8 +102,11 @@ export type BookingDetail = {
   /** When the job was cancelled (null unless status is `cancelled`). */
   cancelledAt: number | null;
   missedReason: string | null;
+  /** Free-text follow-up note recorded with a missed visit. */
   missedFollowUp: string | null;
   missedAt: number | null;
+  /** Who follows up a missed visit, by when, and whether it is done. */
+  missedFollowUpPlan: MissedFollowUpPlan | null;
   careplusSourceRevision: number;
   careplusScheduled: boolean;
   /**
