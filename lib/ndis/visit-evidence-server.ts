@@ -1,6 +1,6 @@
 import "server-only";
 
-import { FieldValue, type DocumentData, type Transaction } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type Transaction } from "firebase-admin/firestore";
 
 import { logAuditEvent } from "@/lib/audit/server";
 import { mapBookingDoc } from "@/lib/bookings/map-booking-doc";
@@ -19,7 +19,6 @@ import { deliverCareplusOutboxEvent } from "@/lib/integrations/careplus/outbox";
 import type { CareplusRecordPayload } from "@/lib/integrations/careplus/types";
 import { NdisError, type NdisActor } from "@/lib/ndis/server";
 import {
-  EVIDENCE_STATUSES,
   approvedRevision,
   buildVisitEvidenceEvent,
   checklistTemplateFor,
@@ -27,7 +26,6 @@ import {
   cleanReviewNote,
   evidenceHead,
   evidencePermissions,
-  evidenceSyncState,
   latestRevision,
   nextRevisionNumber,
   normaliseEntries,
@@ -35,7 +33,6 @@ import {
   seedEntries,
   sortRevisions,
   submitProblems,
-  visitEvidenceBlocker,
   visitEvidenceEventId,
   type ChecklistEntry,
   type ChecklistTemplate,
@@ -45,85 +42,33 @@ import {
   type EvidenceStatus,
   type EvidenceSyncRecord,
   type EvidenceVisitFacts,
-  type OutboxFacts,
 } from "@/lib/ndis/visit-checklist";
+import {
+  canSendEvidenceAgain,
+  evidenceDelivery,
+  evidenceSyncState,
+  visitEvidenceSendProblem,
+  type EvidenceDelivery,
+  type OutboxFacts,
+} from "@/lib/ndis/visit-evidence-delivery";
+import {
+  NDIS_VISIT_EVIDENCE_COLLECTION,
+  evidenceRevisionDocId,
+  mapEvidenceOutboxFacts,
+  mapEvidenceRevision,
+} from "@/lib/ndis/visit-evidence-records";
 import { ndisScopeLabel } from "@/lib/ndis/visit-scope";
 import { ndisSchedulingContext } from "@/lib/ndis/visit-scope-server";
 import { platformTodayIso } from "@/lib/platform/timezone";
 
-export const NDIS_VISIT_EVIDENCE_COLLECTION = "ndis_visit_evidence";
+export { NDIS_VISIT_EVIDENCE_COLLECTION, mapEvidenceRevision };
 
 function revisionRef(jobId: string, revision: number) {
-  return adminDb.collection(NDIS_VISIT_EVIDENCE_COLLECTION).doc(`${jobId}__r${revision}`);
-}
-
-// ---------------------------------------------------------------------------
-// Mapping
-// ---------------------------------------------------------------------------
-
-function millis(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (value && typeof value === "object" && "toMillis" in value) {
-    const fn = (value as { toMillis?: () => number }).toMillis;
-    if (typeof fn === "function") return fn.call(value);
-  }
-  return null;
+  return adminDb.collection(NDIS_VISIT_EVIDENCE_COLLECTION).doc(evidenceRevisionDocId(jobId, revision));
 }
 
 function str(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
-}
-
-function person(raw: unknown): EvidencePerson {
-  const data = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-  return { uid: str(data.uid) ?? "", name: str(data.name), role: str(data.role) ?? "staff" };
-}
-
-export function mapEvidenceRevision(data: DocumentData): EvidenceRevision | null {
-  const template = checklistTemplateFor(str(data.groupCode));
-  const revision = typeof data.revision === "number" && Number.isInteger(data.revision) ? data.revision : 0;
-  const status = (EVIDENCE_STATUSES as readonly string[]).includes(data.status) ? (data.status as EvidenceStatus) : null;
-  if (!template || revision < 1 || !status || !str(data.jobId)) return null;
-  const review = data.review && typeof data.review === "object" ? (data.review as Record<string, unknown>) : null;
-  const sync = data.sync && typeof data.sync === "object" ? (data.sync as Record<string, unknown>) : null;
-  return {
-    jobId: str(data.jobId)!,
-    businessId: str(data.businessId) ?? "",
-    revision,
-    status,
-    templateId: str(data.templateId) ?? template.id,
-    templateVersion: typeof data.templateVersion === "number" ? data.templateVersion : template.version,
-    groupCode: template.groupCode,
-    scopeVersion: typeof data.scopeVersion === "number" ? data.scopeVersion : 0,
-    items: normaliseEntries(data.items, template),
-    author: person(data.author),
-    createdAt: millis(data.createdAt),
-    updatedAt: millis(data.updatedAt),
-    submittedAt: millis(data.submittedAt),
-    amendmentOf: typeof data.amendmentOf === "number" ? data.amendmentOf : null,
-    amendmentReason: str(data.amendmentReason),
-    review:
-      review && (review.decision === "returned" || review.decision === "approved")
-        ? {
-            decision: review.decision,
-            reviewer: person(review.reviewer),
-            at: millis(review.at) ?? 0,
-            note: typeof review.note === "string" ? review.note : "",
-            returnedItems: Array.isArray(review.returnedItems)
-              ? review.returnedItems
-                  .filter((row): row is { key: string; reason: string } =>
-                    Boolean(row) && typeof row.key === "string" && typeof row.reason === "string")
-                  .map((row) => ({ key: row.key, reason: row.reason }))
-              : [],
-          }
-        : null,
-    supersededBy: typeof data.supersededBy === "number" ? data.supersededBy : null,
-    supersededAt: millis(data.supersededAt),
-    sync:
-      sync && typeof sync.eventId === "string" && (sync.state === "queued" || sync.state === "held")
-        ? { eventId: sync.eventId, state: sync.state, reason: str(sync.reason), at: millis(sync.at) ?? 0 }
-        : null,
-  };
 }
 
 function personDoc(p: EvidencePerson) {
@@ -213,13 +158,14 @@ export type VisitEvidenceView = {
     assignedName: string | null;
   };
   template: { id: string; version: number; title: string; items: Array<{ key: string; label: string }> } | null;
-  revisions: Array<EvidenceRevision & { syncState: string; syncDetail: string }>;
+  /** syncState and syncDetail stay for app versions that don't read delivery. */
+  revisions: Array<EvidenceRevision & { syncState: string; syncDetail: string; delivery: EvidenceDelivery }>;
   /** Entries the worker starts from when there is no open draft. */
   draftSeed: ChecklistEntry[] | null;
   permissions: EvidencePermissions;
 };
 
-async function outboxFacts(eventIds: string[]): Promise<Map<string, OutboxFacts>> {
+async function outboxFacts(businessId: string, eventIds: string[]): Promise<Map<string, OutboxFacts>> {
   const map = new Map<string, OutboxFacts>();
   if (!eventIds.length) return map;
   const snaps = await adminDb.getAll(
@@ -227,14 +173,8 @@ async function outboxFacts(eventIds: string[]): Promise<Map<string, OutboxFacts>
   );
   for (const snap of snaps) {
     const data = snap.data();
-    if (!snap.exists || !data) continue;
-    map.set(snap.id, {
-      status: typeof data.status === "string" ? data.status : "",
-      careplusRecordId: str(data.careplusRecordId),
-      receiptSourceRecordId: str(data.receiptSourceRecordId),
-      receiptSourceRevision: typeof data.receiptSourceRevision === "number" ? data.receiptSourceRevision : null,
-      lastErrorCode: str(data.lastErrorCode),
-    });
+    if (!snap.exists || !data || data.businessId !== businessId) continue;
+    map.set(snap.id, mapEvidenceOutboxFacts(data));
   }
   return map;
 }
@@ -245,9 +185,13 @@ export async function getVisitEvidence(actor: NdisActor, jobId: string): Promise
   assertCanSee(actor, loaded);
   const { booking, revisions, permissions } = loaded;
   const template = checklistTemplateFor(booking.ndisScope?.groupCode);
-  const queued = revisions.filter((row) => row.sync?.state === "queued").map((row) => row.sync!.eventId);
-  const outbox = await outboxFacts(queued);
+  const outbox = await outboxFacts(
+    actor.businessId,
+    revisions.flatMap((row) => (row.sync ? [row.sync.eventId] : [])),
+  );
+  const factsFor = (row: EvidenceRevision) => (row.sync ? outbox.get(row.sync.eventId) ?? null : null);
   const latest = latestRevision(revisions);
+  const current = approvedRevision(revisions);
   const openDraft = latest?.status === "draft" && latest.author.uid === actor.uid;
   return {
     visit: {
@@ -262,14 +206,18 @@ export async function getVisitEvidence(actor: NdisActor, jobId: string): Promise
       ? { id: template.id, version: template.version, title: template.title, items: template.items.map((item) => ({ ...item })) }
       : null,
     revisions: sortRevisions(revisions).map((row) => {
-      const sync = evidenceSyncState(row, row.sync ? outbox.get(row.sync.eventId) ?? null : null);
-      return { ...row, syncState: sync.state, syncDetail: sync.detail };
+      const sync = evidenceSyncState(row, factsFor(row));
+      return { ...row, syncState: sync.state, syncDetail: sync.detail, delivery: evidenceDelivery(row, factsFor(row)) };
     }),
     draftSeed:
       template && permissions.canRecord && !openDraft
         ? seedEntries(template, latest && latest.status !== "draft" ? latest : null)
         : null,
-    permissions,
+    permissions: {
+      ...permissions,
+      // Also when CarePlus refused it or Trade gave up, not only when it never left.
+      canResend: Boolean(current) && canSendEvidenceAgain(permissions.isSupervisor, current!, factsFor(current!)),
+    },
   };
 }
 
@@ -555,9 +503,34 @@ async function careplusIds(businessId: string, staffUid: string, customerId: str
   return { staffId, participantId: participant.length === 1 ? participant[0].careplusParticipantId : "" };
 }
 
+type ExistingOutbox = { status: string; rawBody: string; facts: NonNullable<OutboxFacts> } | null;
+
+async function readOutbox(tx: Transaction, businessId: string, eventId: string): Promise<ExistingOutbox> {
+  const snap = await tx.get(adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId));
+  const data = snap.data();
+  if (!snap.exists || !data) return null;
+  if (data.businessId !== businessId) throw new NdisError(409, "This visit's delivery record belongs to another business.");
+  return {
+    status: typeof data.status === "string" ? data.status : "",
+    rawBody: typeof data.rawBody === "string" ? data.rawBody : "",
+    facts: mapEvidenceOutboxFacts(data),
+  };
+}
+
+function parseBody(rawBody: string): unknown {
+  try {
+    return JSON.parse(rawBody);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Writes the outbox entry, or the reason it's held, in the same transaction
- * as the approval, so an approved revision is never silently unsent.
+ * as the approval, so an approved revision is never silently unsent. Only
+ * approved, in-scope evidence is queued; the outbox checks it again before
+ * every send. A stopped delivery is queued again under the same event ID and
+ * the same body, so CarePlus never gets a duplicate.
  */
 function planDelivery(
   tx: Transaction,
@@ -568,30 +541,46 @@ function planDelivery(
     supersedes: number | null;
     readiness: Delivery;
     ids: { staffId: string; participantId: string };
-    outboxExists: boolean;
+    existing: ExistingOutbox;
+    activeCodes: readonly string[];
   },
 ): EvidenceSyncRecord {
   const eventId = visitEvidenceEventId(input.booking.id, input.revision.revision);
   const at = Date.now();
   if (!input.readiness.ok) return { eventId, state: "held", reason: input.readiness.reason, at };
   const template = checklistTemplateFor(input.revision.groupCode)!;
-  const event = buildVisitEvidenceEvent({
+  const event = input.existing
+    ? parseBody(input.existing.rawBody)
+    : (buildVisitEvidenceEvent({
+        businessId: input.businessId,
+        revision: input.revision,
+        template,
+        visitDate: input.booking.scheduledSlot?.date ?? "",
+        supersedesRevision: input.supersedes,
+        careplusStaffId: input.ids.staffId,
+        careplusParticipantId: input.ids.participantId,
+      }) as unknown as CareplusRecordPayload);
+  const problem = visitEvidenceSendProblem(event, {
     businessId: input.businessId,
     revision: input.revision,
-    template,
-    visitDate: input.booking.scheduledSlot?.date ?? "",
-    supersedesRevision: input.supersedes,
-    careplusStaffId: input.ids.staffId,
-    careplusParticipantId: input.ids.participantId,
-  }) as unknown as CareplusRecordPayload;
+    visit: { businessId: input.booking.businessId, status: input.booking.status, scope: input.booking.ndisScope },
+    activeCodes: input.activeCodes,
+  });
+  if (problem) return { eventId, state: "held", reason: problem.message, at };
   if (!isCareplusOutboundPayloadAllowed(event)) {
     return { eventId, state: "held", reason: "The evidence didn't pass the outbound check, so nothing was sent.", at };
   }
-  if (!input.outboxExists) {
-    tx.create(
-      adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId),
-      careplusOutboxDocFields(event, input.booking.id, "system"),
-    );
+  const ref = adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId);
+  if (!input.existing) {
+    tx.create(ref, careplusOutboxDocFields(event as CareplusRecordPayload, input.booking.id, "system"));
+  } else if (input.existing.status === "failed") {
+    tx.update(ref, {
+      status: "pending",
+      attempts: 0,
+      lastErrorCode: null,
+      lastErrorKind: null,
+      nextAttemptAt: Timestamp.fromMillis(at),
+    });
   }
   return { eventId, state: "queued", reason: null, at };
 }
@@ -628,8 +617,7 @@ export async function approveVisitEvidence(
     const loaded = await readAll(actor, jobId, context, tx);
     const { latest } = assertReviewable(loaded, revision, true);
     const previous = approvedRevision(loaded.revisions);
-    const eventId = visitEvidenceEventId(jobId, latest.revision);
-    const outboxExists = (await tx.get(adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId))).exists;
+    const existing = await readOutbox(tx, actor.businessId, visitEvidenceEventId(jobId, latest.revision));
     const at = Date.now();
     const review = {
       decision: "approved" as const,
@@ -646,7 +634,8 @@ export async function approveVisitEvidence(
       supersedes: previous?.revision ?? null,
       readiness,
       ids,
-      outboxExists,
+      existing,
+      activeCodes: context.activeCodes,
     });
     tx.update(revisionRef(jobId, latest.revision), {
       status: "approved",
@@ -676,43 +665,50 @@ export async function approveVisitEvidence(
   return getVisitEvidence(actor, jobId);
 }
 
-/** Queues an approved revision that was held or interrupted. Same event ID, so never a duplicate. */
+/**
+ * Queues the current approved revision again when it was held, interrupted,
+ * refused by CarePlus or given up on. Everything is checked again first, and
+ * the event ID and body stay the same, so it is never a duplicate.
+ */
 export async function resendVisitEvidence(actor: NdisActor, jobId: string): Promise<VisitEvidenceView> {
   const context = await loadContext(actor);
   const readiness = await deliveryReadiness(actor.businessId);
   const pre = await readAll(actor, jobId, context);
-  if (!pre.permissions.canResend) throw new NdisError(409, "Nothing is waiting to be sent.");
-  const target = approvedRevision(pre.revisions)!;
+  const target = approvedRevision(pre.revisions);
+  if (!pre.permissions.isSupervisor) {
+    throw new NdisError(403, "Only the business owner or an admin can send visit evidence again.");
+  }
+  if (!target) throw new NdisError(409, "Nothing is waiting to be sent.");
   const ids = await careplusIds(actor.businessId, target.author.uid, pre.booking.customerId);
   const outcome = await adminDb.runTransaction(async (tx) => {
     const loaded = await readAll(actor, jobId, context, tx);
     const current = approvedRevision(loaded.revisions);
-    if (!loaded.permissions.canResend || !current || current.revision !== target.revision) {
+    if (!current || current.revision !== target.revision) {
       throw new NdisError(409, "This visit changed. Reload and try again.");
     }
-    // The scope and group are checked again before anything is queued.
-    const scopeProblem = visitEvidenceBlocker(loaded.facts);
     const eventId = visitEvidenceEventId(jobId, current.revision);
-    const outboxExists = (await tx.get(adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId))).exists;
+    const existing = await readOutbox(tx, actor.businessId, eventId);
+    if (!canSendEvidenceAgain(true, current, existing?.facts ?? null)) {
+      throw new NdisError(409, "Nothing is waiting to be sent.");
+    }
     const superseded = sortRevisions(loaded.revisions).find(
       (row) => row.status === "superseded" && row.supersededBy === current.revision,
     );
-    const sync = scopeProblem
-      ? { eventId, state: "held" as const, reason: scopeProblem, at: Date.now() }
-      : planDelivery(tx, {
-          businessId: actor.businessId,
-          booking: loaded.booking,
-          revision: current,
-          supersedes: superseded?.revision ?? null,
-          readiness,
-          ids,
-          outboxExists,
-        });
+    const sync = planDelivery(tx, {
+      businessId: actor.businessId,
+      booking: loaded.booking,
+      revision: current,
+      supersedes: superseded?.revision ?? null,
+      readiness,
+      ids,
+      existing,
+      activeCodes: context.activeCodes,
+    });
     tx.update(revisionRef(jobId, current.revision), { sync: { ...sync }, updatedAt: FieldValue.serverTimestamp() });
     return { revision: current.revision, sync };
   });
   await audit(actor, context.actorName, jobId, "booking.ndis_evidence_resent",
-    `NDIS visit evidence revision ${outcome.revision}: ${outcome.sync.state === "queued" ? "queued for CarePlus" : "still held"}`,
+    `NDIS visit evidence revision ${outcome.revision}: ${outcome.sync.state === "queued" ? "queued for CarePlus" : `still held: ${outcome.sync.reason}`}`,
     { revision: outcome.revision, sync: outcome.sync.state });
   if (outcome.sync.state === "queued") await deliverSoon(outcome.sync.eventId);
   return getVisitEvidence(actor, jobId);

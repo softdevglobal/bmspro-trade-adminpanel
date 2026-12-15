@@ -13,7 +13,6 @@ import {
   evidenceHead,
   evidenceLocksScope,
   evidencePermissions,
-  evidenceSyncState,
   nextRevisionNumber,
   normaliseEntries,
   parseEvidenceHead,
@@ -27,6 +26,7 @@ import {
   type EvidenceStatus,
   type EvidenceVisitFacts,
 } from "@/lib/ndis/visit-checklist";
+import { evidenceSyncState } from "@/lib/ndis/visit-evidence-delivery";
 import type { NdisVisitScope } from "@/lib/ndis/visit-scope";
 
 const template = checklistTemplateFor("0120")!;

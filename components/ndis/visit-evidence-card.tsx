@@ -7,19 +7,23 @@ import {
   CHECKLIST_RESULT_LABELS,
   CHECKLIST_RESULTS,
   EVIDENCE_STATUS_LABELS,
-  EVIDENCE_SYNC_LABELS,
   needsReason,
   submitProblems,
   type ChecklistEntry,
   type ChecklistResult,
   type EvidencePermissions,
   type EvidenceRevision,
-  type EvidenceSyncState,
 } from "@/lib/ndis/visit-checklist";
+import {
+  EVIDENCE_SYNC_LABELS,
+  type EvidenceDelivery,
+  type EvidenceDeliveryState,
+  type EvidenceSyncState,
+} from "@/lib/ndis/visit-evidence-delivery";
 import { isNdisVisit } from "@/lib/ndis/visit-scope";
 import { useCallback, useEffect, useRef, useState } from "react";
 
-type RevisionView = EvidenceRevision & { syncState: EvidenceSyncState; syncDetail: string };
+type RevisionView = EvidenceRevision & { syncState: EvidenceSyncState; syncDetail: string; delivery?: EvidenceDelivery };
 
 export type VisitEvidenceData = {
   visit: { id: string; status: string; statusLabel: string; scheduledDate: string | null; scopeLabel: string; assignedName: string | null };
@@ -49,13 +53,41 @@ const STATUS_TONE: Record<string, string> = {
   superseded: "border-stone-200 bg-stone-100 text-stone-600",
 };
 
-const SYNC_TONE: Record<EvidenceSyncState, string> = {
+const DELIVERY_TONE: Record<EvidenceDeliveryState, string> = {
   not_ready: "border-outline-variant bg-surface-container-low text-on-surface-variant",
   queued: "border-sky-200 bg-sky-50 text-sky-800",
+  awaiting_receipt: "border-sky-200 bg-sky-50 text-sky-800",
+  retrying: "border-amber-200 bg-amber-50 text-amber-900",
   received: "border-emerald-200 bg-emerald-50 text-emerald-800",
   failed: "border-rose-200 bg-rose-50 text-rose-800",
-  paused: "border-amber-200 bg-amber-50 text-amber-900",
+  held: "border-amber-200 bg-amber-50 text-amber-900",
 };
+
+const LEGACY_DELIVERY: Record<EvidenceSyncState, EvidenceDeliveryState> = {
+  not_ready: "not_ready",
+  queued: "queued",
+  received: "received",
+  failed: "failed",
+  paused: "held",
+};
+
+/** The revision's delivery, or one read from the short status an older server sends. */
+function deliveryOf(row: RevisionView): EvidenceDelivery {
+  return (
+    row.delivery ?? {
+      state: LEGACY_DELIVERY[row.syncState] ?? "not_ready",
+      label: EVIDENCE_SYNC_LABELS[row.syncState] ?? row.syncState,
+      detail: row.syncDetail,
+      receipt: null,
+      problem: null,
+      canSendAgain: false,
+    }
+  );
+}
+
+function shortId(id: string): string {
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id;
+}
 
 function Pill({ label, value, tone }: { label: string; value: string; tone: string }) {
   return (
@@ -143,7 +175,7 @@ export function NdisVisitEvidenceView({
   const latest = revisions[0] ?? null;
   const approved = revisions.find((row) => row.status === "approved") ?? null;
   const evidenceLabel = latest ? EVIDENCE_STATUS_LABELS[latest.status] : "Not started";
-  const syncRow = approved ?? null;
+  const delivery = approved ? deliveryOf(approved) : null;
 
   return (
     <section className="rounded-xl border border-primary/25 bg-surface-container-lowest p-3">
@@ -162,10 +194,14 @@ export function NdisVisitEvidenceView({
         <Pill label="Evidence" value={latest ? `${evidenceLabel} · r${latest.revision}` : evidenceLabel} tone={STATUS_TONE[latest?.status ?? "draft"]} />
         <Pill
           label="CarePlus"
-          value={EVIDENCE_SYNC_LABELS[syncRow?.syncState ?? "not_ready"]}
-          tone={SYNC_TONE[syncRow?.syncState ?? "not_ready"]}
+          value={delivery?.label ?? EVIDENCE_SYNC_LABELS.not_ready}
+          tone={DELIVERY_TONE[delivery?.state ?? "not_ready"]}
         />
       </div>
+
+      {approved && delivery && delivery.state !== "not_ready" ? (
+        <DeliveryPanel revision={approved.revision} delivery={delivery} />
+      ) : null}
 
       {template && permissions.canRecord ? (
         <WorkerChecklist key={data.visit.id} data={data} template={template} onAction={onAction} />
@@ -196,7 +232,7 @@ export function NdisVisitEvidenceView({
         </p>
       ) : null}
 
-      {permissions.canResend ? <ResendButton onAction={onAction} /> : null}
+      {permissions.canResend ? <ResendButton onAction={onAction} again={Boolean(delivery?.problem)} /> : null}
 
       {revisions.length && template ? <RevisionHistory revisions={revisions} template={template} /> : null}
     </section>
@@ -625,7 +661,58 @@ function SupervisorReview({
   );
 }
 
-function ResendButton({ onAction }: { onAction: (payload: Action) => Promise<unknown> }) {
+// ---------------------------------------------------------------------------
+// Delivery to CarePlus
+// ---------------------------------------------------------------------------
+
+/** CarePlus's receipt for the approved revision, or why it hasn't arrived. */
+function DeliveryPanel({ revision, delivery }: { revision: number; delivery: EvidenceDelivery }) {
+  const { receipt, problem } = delivery;
+  if (receipt) {
+    return (
+      <div className="mt-2 rounded-lg border border-emerald-200 bg-emerald-50 px-2.5 py-2 font-body text-[12px] text-emerald-950">
+        <p className="flex items-center gap-1.5 font-semibold">
+          <span className="material-symbols-outlined text-[16px]">task_alt</span>
+          CarePlus received revision {revision}
+          {receipt.receivedAt ? ` · ${when(receipt.receivedAt)}` : ""}
+        </p>
+        <p className="mt-0.5">{receipt.statusLabel}.</p>
+        <p className="mt-0.5 text-[11px] text-emerald-900/80" title={receipt.careplusRecordId}>
+          CarePlus receipt {shortId(receipt.careplusRecordId)}
+        </p>
+      </div>
+    );
+  }
+  if (problem) {
+    const stopped = delivery.state === "failed" || delivery.state === "held";
+    return (
+      <div
+        role={stopped ? "alert" : undefined}
+        className={`mt-2 rounded-lg border px-2.5 py-2 font-body text-[12px] ${
+          stopped ? "border-rose-200 bg-rose-50 text-rose-950" : "border-amber-200 bg-amber-50 text-amber-950"
+        }`}
+      >
+        <p className="flex items-center gap-1.5 font-semibold">
+          <span className="material-symbols-outlined text-[16px]">{stopped ? "error" : "schedule"}</span>
+          {problem.title} · revision {revision}
+        </p>
+        <p className="mt-0.5">{problem.detail}</p>
+        <p className="mt-0.5 text-[11px] opacity-80">
+          {problem.retryAt ? `Next try ${when(problem.retryAt)}. ` : ""}
+          {problem.attempts > 0 ? `Attempts so far: ${problem.attempts}. ` : ""}
+          {problem.retryAt ? "" : problem.nextStep}
+        </p>
+      </div>
+    );
+  }
+  return (
+    <p className="mt-2 rounded-lg border border-sky-200 bg-sky-50 px-2.5 py-2 font-body text-[12px] text-sky-950">
+      {delivery.detail}
+    </p>
+  );
+}
+
+function ResendButton({ onAction, again }: { onAction: (payload: Action) => Promise<unknown>; again: boolean }) {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   return (
@@ -647,7 +734,7 @@ function ResendButton({ onAction }: { onAction: (payload: Action) => Promise<unk
         className="inline-flex items-center gap-1 rounded-lg border border-outline-variant bg-white px-3 py-1.5 font-body text-[12px] font-semibold text-on-surface hover:bg-surface-container-low disabled:opacity-50"
       >
         <span className="material-symbols-outlined text-[16px]">send</span>
-        {busy ? "Checking…" : "Send approved evidence to CarePlus"}
+        {busy ? "Checking…" : again ? "Send again to CarePlus" : "Send approved evidence to CarePlus"}
       </button>
       {message ? <p className="mt-1 font-body text-[12px] text-rose-700">{message}</p> : null}
     </div>
@@ -671,16 +758,19 @@ function RevisionHistory({
         Revisions ({revisions.length}) · none are ever deleted
       </p>
       <ol className="mt-1.5 space-y-1.5">
-        {revisions.map((row) => (
+        {revisions.map((row) => {
+          const rowDelivery = deliveryOf(row);
+          const sent = row.status === "approved" || row.status === "superseded";
+          return (
           <li key={row.revision} className="rounded-lg border border-outline-variant/50 bg-white px-2.5 py-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-body text-[12px] font-semibold text-on-surface">Revision {row.revision}</span>
               <span className={`rounded-full border px-2 py-0.5 font-body text-[10px] font-bold uppercase tracking-wider ${STATUS_TONE[row.status]}`}>
                 {EVIDENCE_STATUS_LABELS[row.status]}
               </span>
-              {row.status === "approved" || row.status === "superseded" ? (
-                <span className={`rounded-full border px-2 py-0.5 font-body text-[10px] font-semibold ${SYNC_TONE[row.syncState]}`} title={row.syncDetail}>
-                  CarePlus: {EVIDENCE_SYNC_LABELS[row.syncState]}
+              {sent ? (
+                <span className={`rounded-full border px-2 py-0.5 font-body text-[10px] font-semibold ${DELIVERY_TONE[rowDelivery.state]}`} title={rowDelivery.detail}>
+                  CarePlus: {rowDelivery.label}
                 </span>
               ) : null}
             </div>
@@ -716,8 +806,15 @@ function RevisionHistory({
                 {row.supersededAt ? ` · ${when(row.supersededAt)}` : ""}. Kept for the record.
               </p>
             ) : null}
-            {row.status === "approved" || row.status === "superseded" ? (
-              <p className="font-body text-[11px] text-on-surface-variant">{row.syncDetail}</p>
+            {sent ? (
+              <p className="font-body text-[11px] text-on-surface-variant">
+                {rowDelivery.detail}
+                {rowDelivery.receipt
+                  ? ` Receipt ${shortId(rowDelivery.receipt.careplusRecordId)}${
+                      rowDelivery.receipt.receivedAt ? ` · ${when(rowDelivery.receipt.receivedAt)}` : ""
+                    }.`
+                  : ""}
+              </p>
             ) : null}
             {row.status !== "draft" ? (
               <details className="mt-1">
@@ -737,7 +834,8 @@ function RevisionHistory({
               </details>
             ) : null}
           </li>
-        ))}
+          );
+        })}
       </ol>
     </div>
   );

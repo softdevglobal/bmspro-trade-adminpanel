@@ -410,58 +410,6 @@ export function cleanAmendmentReason(raw: unknown): string {
 }
 
 // ---------------------------------------------------------------------------
-// Sync status (separate from visit and evidence status)
-// ---------------------------------------------------------------------------
-
-export type EvidenceSyncState = "not_ready" | "queued" | "received" | "failed" | "paused";
-
-export const EVIDENCE_SYNC_LABELS: Record<EvidenceSyncState, string> = {
-  not_ready: "Not ready",
-  queued: "Pending",
-  received: "Received",
-  failed: "Failed",
-  paused: "Held",
-};
-
-export type OutboxFacts = {
-  status: string;
-  careplusRecordId: string | null;
-  receiptSourceRecordId: string | null;
-  receiptSourceRevision: number | null;
-  lastErrorCode: string | null;
-} | null;
-
-/**
- * Received only when CarePlus's receipt names this visit and this exact
- * revision. A transport acknowledgement alone stays Pending.
- */
-export function evidenceSyncState(
-  revision: Pick<EvidenceRevision, "jobId" | "revision" | "status" | "sync">,
-  outbox: OutboxFacts,
-): { state: EvidenceSyncState; detail: string } {
-  if (revision.status !== "approved" && revision.status !== "superseded") {
-    return { state: "not_ready", detail: "Sent to CarePlus only after a supervisor approves it." };
-  }
-  if (!revision.sync) {
-    return { state: "not_ready", detail: "Not sent to CarePlus." };
-  }
-  if (revision.sync.state === "held") {
-    return { state: "paused", detail: revision.sync.reason ?? "Held. Nothing was sent." };
-  }
-  if (!outbox) return { state: "queued", detail: "Waiting for CarePlus." };
-  if (outbox.status === "failed") {
-    return { state: "failed", detail: outbox.lastErrorCode || "CarePlus did not accept it. Support can review the delivery." };
-  }
-  if (outbox.status === "sent" && outbox.careplusRecordId) {
-    if (outbox.receiptSourceRecordId === revision.jobId && outbox.receiptSourceRevision === revision.revision) {
-      return { state: "received", detail: "CarePlus confirmed this exact revision." };
-    }
-    return { state: "failed", detail: "CarePlus's receipt doesn't match this revision. Support will check it." };
-  }
-  return { state: "queued", detail: "Waiting for CarePlus to confirm." };
-}
-
-// ---------------------------------------------------------------------------
 // CarePlus event
 // ---------------------------------------------------------------------------
 
