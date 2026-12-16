@@ -181,8 +181,7 @@ export async function buildCareplusActivityPayload(
   const staffId =
     (await activeStaffCareplusId(input.businessId, input.assignedTo?.uid)) ||
     input.assignedTo?.uid?.trim() ||
-    "";
-  const planned = plannedClock(input);
+    "";  const planned = plannedClock(input);
   const actual = eventType === "activity.completed" ? actualClock(input) : null;
   const display = actual || planned;
   const revision = nextRevision(input);
@@ -389,7 +388,7 @@ export async function enqueueCareplusActivitySafe(
   input: CareplusEnqueueInput,
   eventType: CareplusActivityEvent,
 ): Promise<void> {
-  if (!isCareplusOutboundPayloadAllowed({ eventType })) return;
+  // Validate the complete payload after it is built. A type-only object lacks the required source and record.
   if (!input.id || !input.businessId) return;
   try {
     const resolved = resolveCareplusVisitEvent(input, eventType);

@@ -134,7 +134,12 @@ export async function setVisitNdisScope(
   }
 
   const saved = await ref.get();
-  return mapBookingDoc(saved.id, saved.data() ?? {});
+  const booking = mapBookingDoc(saved.id, saved.data() ?? {});
+  if (isNdisVisit(outcome.scope)) {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(booking, 'scheduled');
+  }
+  return booking;
 }
 
 /**

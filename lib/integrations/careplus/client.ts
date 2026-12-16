@@ -483,6 +483,16 @@ export async function sendCareplusRecord(input: {
   if (!isCareplusOutboundBodyAllowed(input.rawBody)) {
     throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, "Trade action sync is paused. Only CarePlus records and participant onboardings can be sent.");
   }
+  const event = JSON.parse(input.rawBody);
+  if (typeof event.eventType === 'string' && event.eventType.startsWith('activity.')) {
+    const { permittedVisit } = await import('./visit-permission');
+    const { verifiedWorker } = await import('./outbound-policy');
+    const { listCareplusStaffMappings } = await import('./mapping');
+    const at = Date.parse(event.occurredAt);
+    if (event.businessId !== input.businessId || !await permittedVisit(input.businessId, event.source?.customerId, at) ||
+      verifiedWorker(await listCareplusStaffMappings(input.businessId), at, undefined, event.source?.staffId) !== event.source?.staffId)
+      throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, 'Check the participant and staff links.');
+  }
   const { recordsEndpoint } = getCareplusEndpoints();
   return signedCareplusPost({ ...input, endpoint: recordsEndpoint });
 }

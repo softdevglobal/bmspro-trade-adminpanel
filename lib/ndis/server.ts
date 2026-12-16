@@ -1,3 +1,4 @@
+import { isNdisGroupCode } from "@/lib/ndis/catalogue";
 import "server-only";
 
 import { randomUUID } from "node:crypto";
@@ -849,6 +850,7 @@ type WorkspaceResponse = {
   providerId?: string;
   providerName?: string;
   providerStatus?: string;
+  registrationGroups?: string[];
 };
 
 /**
@@ -936,6 +938,7 @@ type LinkStatusResponse = {
   providerId?: string;
   providerName?: string;
   providerStatus?: string;
+  registrationGroups?: string[];
   disconnected?: boolean;
 };
 
@@ -1025,6 +1028,27 @@ export async function refreshCareplusLink(
     }));
   }
   const providerName = str(remote.providerName) ?? setup.link.careplusProviderName;
+  if (Array.isArray(remote.registrationGroups)) {
+    const codes = [...new Set(remote.registrationGroups)].filter(code => isNdisGroupCode(code)).sort();
+    const currentCodes = setup.selections.filter(row => !row.withdrawnAt).map(row => row.code).sort();
+    const confirmed = setup.selections.filter(row => !row.withdrawnAt).every(row => row.servicesConfirmed);
+    if (JSON.stringify(codes) !== JSON.stringify(currentCodes) || !confirmed) {
+      setup = await mutateSetup(businessId, current => {
+        if (current.link.careplusProviderId !== providerId) throw new NdisError(409, "The CarePlus link changed.");
+        const prior = new Map(current.selections.map(row => [row.code, row]));
+        const next = current.selections.map(row => codes.includes(row.code) ? {
+          ...row, servicesConfirmed: true, confirmedAt: row.confirmedAt ?? now,
+          confirmedBy: row.confirmedBy ?? current.ownerOptIn?.uid ?? actor.uid, withdrawnAt: null,
+        } : { ...row, withdrawnAt: row.withdrawnAt ?? now });
+        for (const code of codes) if (!prior.has(code)) next.push({
+          code, holding: "help", servicesConfirmed: true, servicesNote: "",
+          selectedAt: now, confirmedAt: now, confirmedBy: current.ownerOptIn?.uid ?? actor.uid, withdrawnAt: null,
+        });
+        return { selections: selectionsToFirestore(next), history: pushHistory(historyEntry(actor.uid, "services.synced", { providerId, groups: codes })) };
+      });
+    }
+  }
+
   const blocked = async (reason: string) =>
     mutateSetup(businessId, () => ({
       link: { ...setup!.link, status: setup!.link.status === "active" ? "active" : "linked", careplusProviderName: providerName, reason, lastCheckedAt: now },

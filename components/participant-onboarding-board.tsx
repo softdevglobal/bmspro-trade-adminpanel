@@ -362,7 +362,7 @@ export function ParticipantOnboardingBoard() {
                 </div>
                 <label className="mt-4 block rounded-xl border border-outline-variant p-3 text-sm">
                   <input type="checkbox" checked={shareAnswers} onChange={e=>setShareAnswers(e.target.checked)} /> Send answered fields to the linked CarePlus workspace as a draft on this save. I have authority to share these details, including any health information.
-                  <span className="block mt-1 text-xs">When linked, the name and record reference sync automatically. This optional transfer excludes signature fields. Review consent separately in CarePlus. Check Delivery and corrections after saving.</span>
+                  <span className="block mt-1 text-xs">When linked, the name and record reference sync automatically. This optional transfer excludes signature fields. Review consent separately in CarePlus.</span>
                 </label>
                 <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                   <span className="font-body text-[12px] text-on-surface-variant">{filledFields} / {totalFields} fields answered · {dirty ? "Unsaved changes" : recordId ? "Saved" : "New form"}</span>
