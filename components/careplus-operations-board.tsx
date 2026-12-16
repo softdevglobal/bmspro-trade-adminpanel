@@ -117,7 +117,7 @@ function toAwarenessIso(date: string, time: string): string {
 }
 
 export function CareplusOperationsBoard() {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const [connected, setConnected] = useState(false);
   const [paused, setPaused] = useState(false);
   const [outbox, setOutbox] = useState<CareplusOutboxRecord[]>([]);
@@ -214,6 +214,9 @@ export function CareplusOperationsBoard() {
     setError(null);
     try {
       const headers = await authHeaders();
+      if (role === 'business_owner') await fetch('/api/careplus/records', {
+        method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ syncNdisVisits: true }),
+      });
       const response = await fetch("/api/careplus/records", {
         headers,
         cache: "no-store",
@@ -250,7 +253,7 @@ export function CareplusOperationsBoard() {
     } finally {
       setLoading(false);
     }
-  }, [authHeaders, user]);
+  }, [authHeaders, role, user]);
 
   useEffect(() => {
     void load();
@@ -609,7 +612,7 @@ export function CareplusOperationsBoard() {
       ) : null}{!connected && !paused ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 font-body text-[13px] text-amber-900">
           CarePlus is not mapped for this business yet. You can still capture
-          the record and retry delivery below once mapping is active.
+          the record. It will sync when the business connection is active.
         </p>
       ) : null}
       {openIncidentPrompt ? (
@@ -618,24 +621,6 @@ export function CareplusOperationsBoard() {
           Incident — send an incident record as well if one is required.
         </p>
       ) : null}
-      {counts.rejected > 0 && <p role="alert" className="rounded-xl bg-red-50 p-4 text-red-900">
-        {counts.rejected} CarePlus deliveries need attention. Check Delivery and corrections below before retrying. Do not submit a duplicate.
-      </p>}
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[
-          ["Pending / waiting", counts.pending],
-          ["Applied / in review", counts.applied],
-          ["Rejected / correction", counts.rejected],
-        ].map(([label, count]) => (
-          <div
-            key={label}
-            className="rounded-xl border border-outline-variant/70 bg-surface-container-lowest px-4 py-3"
-          >
-            <p className="font-body text-[12px] text-on-surface-variant">{label}</p>
-            <p className="font-headline text-[22px] text-on-surface">{count}</p>
-          </div>
-        ))}
-      </div>
       <section className="rounded-2xl border border-outline-variant/70 bg-surface-container-lowest p-5 shadow-sm">
           <h2 className="font-headline text-[16px] text-on-surface">
             Send a record to CarePlus
@@ -1379,93 +1364,7 @@ export function CareplusOperationsBoard() {
           ) : null}
         </section>
 
-      <section className="overflow-hidden rounded-2xl border border-outline-variant/70 bg-surface-container-lowest shadow-sm">
-        <div className="border-b border-outline-variant/60 px-4 py-3">
-          <h2 className="font-headline text-[16px] text-on-surface">
-            Delivery and corrections
-          </h2>
-          <p className="mt-1 font-body text-[12px] text-on-surface-variant">
-            You send and retry from here. Receipts: applied, pending_mapping,
-            pending_review, rejected, correction_required.
-          </p>
-        </div>
-        <div className="max-h-[min(28rem,55vh)] overflow-auto">
-          <table className="w-full text-left">
-            <thead className="sticky top-0 z-10 bg-surface-container font-body text-[12px] text-on-surface-variant">
-              <tr>
-                <th className="px-4 py-3 font-medium">Record</th>
-                <th className="px-4 py-3 font-medium">Status</th>
-                <th className="px-4 py-3 font-medium">Correction</th>
-                <th className="px-4 py-3 font-medium">
-                  <span className="sr-only">Actions</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody className="font-body text-[13px]">
-              {outbox.length === 0 ? (
-                <tr>
-                  <td className="px-4 py-6 text-on-surface-variant" colSpan={4}>
-                    No CarePlus deliveries yet.
-                  </td>
-                </tr>
-              ) : (
-                outbox.map((row) => {
-                  const canRetry =
-                    row.status === "failed" ||
-                    row.status === "retry" ||
-                    row.status === "pending" ||
-                    row.status === "awaiting_receipt" ||
-                    row.processingStatus === "correction_required" ||
-                    row.processingStatus === "pending_mapping";
-                  return (
-                  <tr key={row.eventId} className="border-t border-outline-variant/60">
-                    <td className="px-4 py-3">
-                      <div>{row.eventType}</div>
-                      <div className="font-mono text-[11px] text-on-surface-variant">
-                        {row.eventId}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      {deliveryStatusLabel(row)}
-                      {row.lastErrorCode ? (
-                        <div className="mt-0.5 font-body text-[11px] text-on-surface-variant">
-                          {row.lastErrorCode}
-                        </div>
-                      ) : null}
-                    </td>
-                    <td className="px-4 py-3 text-amber-800">
-                      {row.corrections.map((item) => item.message).join(" ") || "—"}
-                    </td>
-                    <td className="px-4 py-3 text-right">
-                      <div className="flex items-center justify-end gap-3">
-                        {canRetry ? (
-                          <button
-                            type="button"
-                            disabled={retryingId === row.eventId}
-                            onClick={() => void retryRecord(row.eventId)}
-                            className="font-body text-[12px] font-semibold text-primary disabled:opacity-50"
-                          >
-                            {retryingId === row.eventId ? "Retrying…" : "Retry"}
-                          </button>
-                        ) : null}
-                        <button
-                          type="button"
-                          disabled={deletingId === row.eventId}
-                          onClick={() => void deleteRecord(row.eventId)}
-                          className="font-body text-[12px] text-error disabled:opacity-50"
-                        >
-                          {deletingId === row.eventId ? "Deleting…" : "Delete"}
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </section>
+
     </div>
   );
 }

@@ -45,7 +45,23 @@ export const VISIT_CHECKLIST_TEMPLATES: Readonly<Record<string, ChecklistTemplat
 };
 
 export function checklistTemplateFor(groupCode: string | null | undefined): ChecklistTemplate | null {
-  return (groupCode && VISIT_CHECKLIST_TEMPLATES[groupCode]) || null;
+  if (!groupCode) return null;
+  const existing = VISIT_CHECKLIST_TEMPLATES[groupCode];
+  if (existing) return existing;
+  const group = getNdisGroup(groupCode);
+  if (!group) return null;
+  return {
+    id: `ndis-${group.code}-visit-record`, version: 1, groupCode: group.code,
+    title: `${group.label} visit record`,
+    items: [
+      { key: "scope_confirmed", label: "Confirmed the agreed service scope for this visit" },
+      { key: "consent_checked", label: "Checked applicable consent or documented authority" },
+      { key: "work_recorded", label: `Recorded work against the agreed scope: ${group.module}` },
+      { key: "controls_checked", label: `Checked applicable requirements: ${group.boundary}` },
+      { key: "exceptions", label: "Recorded any exceptions or unmet needs and follow-up" },
+      { key: "handover", label: "Completed required handover or escalation" },
+    ],
+  };
 }
 
 // ---------------------------------------------------------------------------

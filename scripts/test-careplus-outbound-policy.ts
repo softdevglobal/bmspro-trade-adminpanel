@@ -15,6 +15,15 @@ test("Trade actions and ordinary directory updates are paused", () => {
   }
 });
 
+test("NDIS visit status references allow cancellation and missed visits without personal details", () => {
+  const base = { eventType: 'ndis.visit.status', businessId: 'business-a', jobId: 'job-a', groupCode: '0111', visitDate: '2026-12-16', visitTime: '09:00', jobTitle: 'Home modifications', bookingCode: 'BK 1', occurredAt: '2026-12-16T00:00:00.000Z' };
+  for (const status of ['scheduled', 'cancelled', 'missed', 'deleted']) {
+    assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status, eventId: `ndis-visit-job-a-${status}-v2` }), true);
+  }
+  assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status: 'cancelled', eventId: 'ndis-visit-job-a-scheduled-v2' }), false);
+  assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status: 'missed', eventId: 'ndis-visit-job-a-missed-v2', customerId: 'person-a' }), false);
+});
+
 const onboarding = buildOnboardingCareplusPayload("business-a", {
   id: "participant-a", revision: 2, participantName: "Participant",
   participantReference: "", status: "draft", sections: [],

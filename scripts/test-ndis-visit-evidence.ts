@@ -103,7 +103,7 @@ describe("0120 visit checklist template", () => {
     const keys = template.items.map((item) => item.key);
     assert.equal(new Set(keys).size, keys.length);
     assert.ok(keys.length >= 5);
-    assert.equal(checklistTemplateFor("0107"), null);
+    assert.ok(checklistTemplateFor("0107"));
     assert.equal(checklistTemplateFor(null), null);
   });
 

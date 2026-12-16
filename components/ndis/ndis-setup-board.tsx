@@ -163,15 +163,32 @@ export function NdisSetupBoard() {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  // One automatic check when the page opens with a link waiting on CarePlus.
+  // Refresh selections from CarePlus for connected workspaces as well as pending links.
   useEffect(() => {
     if (!view || autoChecked.current || !view.canEdit || !view.enabled) return;
-    if (!["pending_careplus", "linked"].includes(view.setup.link.status)) return;
+    if (!["pending_careplus", "linked", "active"].includes(view.setup.link.status)) return;
     autoChecked.current = true;
     void call("/api/ndis/careplus", { action: "refresh" })
       .then((data) => apply(data, { keepStep: true }))
       .catch(() => undefined);
   }, [view, call, apply]);
+
+  const linkedStatus = view?.setup.link.status;
+  useEffect(() => {
+    if (!view?.canEdit || !view.enabled || !["linked", "active"].includes(linkedStatus || "")) return;
+    let pending = false;
+    const sync = async () => {
+      if (pending || dirty || document.visibilityState !== "visible") return;
+      pending = true;
+      try { apply(await call("/api/ndis/careplus", { action: "refresh" }), { keepStep: true }); }
+      catch (cause) { setError(cause instanceof Error ? cause.message : "Could not sync services from CarePlus."); }
+      finally { pending = false; }
+    };
+    const timer = window.setInterval(() => void sync(), 60000);
+    const focus = () => void sync();
+    window.addEventListener("focus", focus);
+    return () => { window.clearInterval(timer); window.removeEventListener("focus", focus); };
+  }, [view?.canEdit, view?.enabled, linkedStatus, dirty, call, apply]);
 
   const linkRow = view?.rows.find((row) => row.key === "link");
   const groupRows = useMemo(() => view?.rows.filter((row) => row.key.startsWith("group:")) ?? [], [view]);

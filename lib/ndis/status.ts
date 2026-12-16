@@ -1,3 +1,4 @@
+import { restrictedNdisGroup } from "@/lib/ndis/ordinary-scope";
 import { getNdisGroup, type NdisCatalogueGroup } from "@/lib/ndis/catalogue";
 import {
   NDIS_LINK_STATUS_LABELS,
@@ -166,9 +167,8 @@ export function groupStatusRow(
         reason: "SIL needs its own review of support plans, shift handover and backup staffing before it can turn on.",
         whoCanAct: SUPPORT, nextStep: "View what's missing" };
     case "planned":
-      return { ...base, state: "pending_review", stateLabel: "Needs scope review", tone: "info",
-        reason: "Your selection is saved. The workflow for this group is not released yet; nothing turns on until its review and tests pass.",
-        whoCanAct: SUPPORT, nextStep: "View what's missing" };
+      if (restrictedNdisGroup(group.code)) return { ...base, state: "pending_review", stateLabel: "Separate review", tone: "info",
+        reason: "This service requires its own specialist controls before operational activation.", whoCanAct: SUPPORT, nextStep: "View what's missing" };
     case "pilot":
     default:
       break;
@@ -182,7 +182,7 @@ export function groupStatusRow(
       nextStep: waiting ? "Check status" : "Connect CarePlus" };
   }
   const review = setup.groupReviews[group.code];
-  if (!review?.reviewedAt) {
+  if (group.releaseState !== "planned" && !review?.reviewedAt) {
     return { ...base, state: "pending_review", stateLabel: "Pending review", tone: "info",
       reason: "Scope review for this group is not complete yet.",
       whoCanAct: SUPPORT, nextStep: "We will contact you" };

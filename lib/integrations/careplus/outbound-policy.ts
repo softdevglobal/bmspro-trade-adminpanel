@@ -29,7 +29,17 @@ export function isCareplusOutboundPayloadAllowed(value: unknown): boolean {
     (payload.staffId === undefined || (typeof payload.staffId==='string' && /^[a-zA-Z0-9_-]{1,128}$/.test(payload.staffId) && !payload.jobId.startsWith('training-'))) &&
     Object.keys(payload).every(key=>['eventId','eventType','businessId','jobId','title','customerId','occurredAt','staffId'].includes(key));
   // Approved NDIS visit evidence only: strict shape and a stable per-revision ID.
+  if (payload.eventType === "ndis.visit.status") return typeof payload.jobId === "string" && !!payload.jobId && typeof payload.groupCode === "string" && /^\d{4}$/.test(payload.groupCode) && ["scheduled", "completed", "missed", "cancelled", "deleted"].includes(String(payload.status)) && [ `ndis-visit-${payload.jobId}-${payload.status}-v2`, `ndis-visit-${payload.jobId}-${payload.status}-v2-${payload.visitDate}` ].includes(String(payload.eventId)) && /^\d{4}-\d{2}-\d{2}$/.test(String(payload.visitDate)) && Number.isFinite(Date.parse(String(payload.occurredAt))) && Object.keys(payload).every(key => ["eventId", "eventType", "businessId", "jobId", "groupCode", "status", "visitDate", "visitTime", "jobTitle", "bookingCode", "occurredAt"].includes(key));
   if (payload.eventType === VISIT_EVIDENCE_EVENT_TYPE) return isVisitEvidenceEventAllowed(payload);
+  if (["activity.scheduled", "activity.completed", "activity.amended", "activity.cancelled", "activity.missed"].includes(payload.eventType)) {
+    const source = payload.source as Record<string, unknown> | undefined;
+    const record = payload.record as Record<string, unknown> | undefined;
+    return typeof payload.businessId === 'string' && !!payload.businessId &&
+      typeof source?.recordId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(source.recordId) &&
+      source.jobId === source.recordId && typeof source.customerId === 'string' && !!source.customerId &&
+      typeof source.staffId === 'string' && !!source.staffId && record?.customerId === source.customerId &&
+      record?.staffId === source.staffId && Number.isFinite(Date.parse(String(payload.occurredAt)));
+  }
   if (RECORD_EVENT_TYPES.has(payload.eventType)) return true;
   if (payload.eventType !== "directory.participant") return false;
 

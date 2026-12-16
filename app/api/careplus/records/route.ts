@@ -256,6 +256,17 @@ export async function POST(request: Request) {
     return NextResponse.json({ ok: false, error: "Invalid request body." }, { status: 400 });
   }
 
+  if (body.syncNdisVisits === true) {
+    if (auth.role !== 'business_owner') return NextResponse.json({ ok: false, error: 'Business owner access required.' }, { status: 403 });
+    const { listBusinessBookings } = await import('@/lib/bookings/server');
+    const { enqueueNdisVisitStatus, reconcileDeletedNdisVisits } = await import('@/lib/ndis/careplus-visit-status');
+    const allJobs = await listBusinessBookings(auth.businessId);
+    const jobs = allJobs.filter(job => job.ndisScope?.serviceScope === 'ndis' && ['scheduled', 'completed', 'cancelled', 'missed'].includes(job.status));
+    const results = await Promise.allSettled(jobs.map(job => enqueueNdisVisitStatus(job, job.status as 'scheduled' | 'completed' | 'cancelled' | 'missed')));
+    await reconcileDeletedNdisVisits(auth.businessId, new Set(allJobs.map(job => job.id)));
+    return NextResponse.json({ ok: true, synced: results.filter(result => result.status === 'fulfilled').length, failed: results.filter(result => result.status === 'rejected').length });
+  }
+
   const eventType = CAPTURE_TYPES.find((value) => value === body.eventType);
   if (!eventType) {
     return NextResponse.json(
