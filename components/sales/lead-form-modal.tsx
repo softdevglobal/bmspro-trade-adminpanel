@@ -248,7 +248,7 @@ export function LeadFormModal({ lead, api, anyNumber = false, onClose, onSaved }
                   <Icon name="info" className="mt-px text-[16px] text-primary" />
                   <span>Write phone numbers in the international format, starting with <strong className="text-on-surface">+</strong>. {anyNumber
                     ? "The Sales Agent calls only Australian numbers, and only after a super admin approves each call."
-                    : "The Sales Agent can only call authorised Australian test numbers."}</span>
+                    : "Calls to phone numbers are switched off in Command Center, so the Sales Agent calls no one yet."}</span>
                 </p>
               </Section>
             </> : null}

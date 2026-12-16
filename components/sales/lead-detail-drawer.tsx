@@ -49,7 +49,7 @@ function Row({ icon, children }: { icon: string; children: React.ReactNode }) {
 
 export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWindow = "pilot", onClose, onEdit, onDelete, onLeadChanged, onMessage }: {
   lead: Lead; api: SalesApi; now: number;
-  /** Command Center lets a super admin approve calls to any Australian number, not only test numbers. */
+  /** Calls to phone numbers are switched on in Command Center, so a super admin can schedule a call. */
   anyNumber?: boolean;
   /** The server's calling window. The time picker offers only times that window accepts. */
   callingWindow?: "pilot" | "standard";
@@ -68,7 +68,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
   const typeChoices = CALL_TYPE_OPTIONS.filter(option => !option.retired && option.stages.includes(lead.stage));
   const planType = typeChoices.find(option => option.value === planTypeChoice) ?? typeChoices.find(option => option.value === defaultCallTypeFor(lead.stage)) ?? typeChoices[0];
   const planStyle = planStyleChoice || planType?.style || "direct";
-  const callWord = anyNumber ? "Call" : "Test call";
+  const callWord = "Call";
   const [outcomeDraft, setOutcomeDraft] = useState<Record<string, string>>({});
   const [resultDraft, setResultDraft] = useState<Record<string, { outcome: string; summary: string }>>({});
   const [timeline, setTimeline] = useState<Timeline | null>(null), [timelineError, setTimelineError] = useState("");
@@ -77,8 +77,6 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
   const [linkSearch, setLinkSearch] = useState(""), [linkChoices, setLinkChoices] = useState<BusinessChoice[] | null>(null);
   const [confirm, setConfirm] = useState<Confirm | null>(null), [confirmBusy, setConfirmBusy] = useState(false);
   const planRequestKey = useRef("");
-  // Command Center says whether this lead is a test number. Until it answers, the normal calling window applies.
-  const [isTestNumber, setIsTestNumber] = useState(false);
 
   const loadPlans = useCallback(async () => {
     try { setPlanError(""); setCallPlans((await api.callPlans(lead.id)).callPlans); }
@@ -103,14 +101,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
     void api.links(`/${lead.id}`).then(body => { if (active) setLink(body); }, failed("Could not check the linked business.", setLinkError));
     return () => { active = false; };
   }, [api, lead.id]);
-  // Asked again after an edit, because the phone number may have changed.
-  useEffect(() => {
-    let active = true;
-    void api.leads(`/${lead.id}/call-readiness`).then(body => { if (active) setIsTestNumber(body.isTestNumber === true); }, () => { if (active) setIsTestNumber(false); });
-    return () => { active = false; };
-  }, [api, lead.id, lead.version]);
-
-  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone, isTestNumber ? "any" : callingWindow), [planDate, lead.timezone, callingWindow, isTestNumber]);
+  const calling = useMemo(() => callingTimeOptions(planDate, lead.timezone, callingWindow), [planDate, lead.timezone, callingWindow]);
   // A time that is not offered for the chosen day (another weekday, or already passed) is not kept.
   const callTime = calling.options.some(option => option.value === planTime) ? planTime : "";
   const deviceZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -145,7 +136,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
         ...(linesToList(planPoints).length ? { talkingPoints: linesToList(planPoints) } : {}), ...(linesToList(planAvoid).length ? { mustAvoid: linesToList(planAvoid) } : {}) }) });
       const plan = saved.callPlan as CallPlan;
       if (plan.state === "PENDING_REVIEW") {
-        await api.callPlans(lead.id, `/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) });
+        await api.callPlans(lead.id, `/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version }) });
       }
       onMessage("Call scheduled for the selected time.");
       setPlanDate(""); setPlanTime(""); setPlanReason(""); setPlanTypeChoice(""); setPlanStyleChoice(""); setPlanPoints(""); setPlanAvoid(""); planRequestKey.current = "";
@@ -163,7 +154,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
     catch (cause) { setPlanError(cause instanceof Error ? cause.message : failed); return false; }
     finally { setPlanBusy(false); }
   }
-  const approvePlan = (plan: CallPlan) => planAction(`/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version, testContactConfirmed: true }) },
+  const approvePlan = (plan: CallPlan) => planAction(`/${plan.id}/approve`, { method: "POST", body: JSON.stringify({ expectedLeadVersion: lead.version }) },
     `${callWord} scheduled. Eligibility is checked again when it is due.`, `Could not schedule the ${callWord.toLowerCase()}.`);
   const cancelPlan = (plan: CallPlan) => planAction(`/${plan.id}/cancel`, { method: "POST" }, "Call plan cancelled.", "Could not cancel the call plan.");
   const setPlanOutcome = (plan: CallPlan, outcome: string) => planAction(`/${plan.id}/outcome`, { method: "POST", body: JSON.stringify({ outcome, confirmed: true }) },
@@ -294,7 +285,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
           </div>
           <p className="mt-1 font-body text-[12px] text-on-surface-variant">{anyNumber
             ? "Saving schedules the call. The Sales Agent calls only Australian numbers within calling hours, and never a number that opted out."
-            : "Saving schedules the test call for an authorised test number at the selected time."}</p>
+            : "Calls to phone numbers are switched off in Command Center, so a call cannot be scheduled yet."}</p>
           {planError ? <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">{planError}</p> : null}
           {callPlans === null && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">Loading call plans…</p> : null}
           {callPlans && callPlans.length > 0 ? <><ul className="mt-3 space-y-2">{pageSlice(callPlans, planPage, PLAN_PAGE_SIZE).map(plan => <li key={plan.id} className="rounded-lg border border-outline-variant/60 p-3">
@@ -307,7 +298,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
                 {plan.objective ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Goal: {plan.objective}</p> : null}
                 {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
                 {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
-                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : anyNumber ? "Scheduled" : "Scheduled test contact"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
+                <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : "Scheduled"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
                 {plan.callResult ? <div className="mt-2 font-body text-[12px] text-on-surface"><OutcomePill outcome={plan.callResult.outcome} />{plan.callResult.summary ? <p className="mt-2 text-on-surface-variant">{plan.callResult.summary}</p> : null}</div> : null}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -317,7 +308,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
               </div>
             </div>
             {plan.state === "UNKNOWN" ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
-              <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. {anyNumber ? "Check the phone system or ask the contact" : "Ask the test contact"} what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
+              <p className="font-body text-[12px] text-amber-900">{unknownReason(plan.resultCode)} It is not dialled again. Check the phone system or ask the contact what happened, then set the result. Your choice is kept in the lead&apos;s history and cannot be changed.</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor={`outcome-${plan.id}`}>What happened on this call</label>
                 <select id={`outcome-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-56`} style={selectArrowStyle} disabled={planBusy} value={outcomeDraft[plan.id] ?? ""}
@@ -329,7 +320,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
               </div>
             </div> : null}
             {plan.state === "ANSWERED" && plan.callResult === null ? <div className="mt-3 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2.5">
-              <p className="font-body text-[12px] text-amber-900">The Sales Agent did not save how this call went, for example because the call ended first. {anyNumber ? "Check with the contact" : "Ask the test contact"}, then save the result. Interested moves a Screen lead to Qualify, and Not interested moves it to Lost. The result is kept in the lead&apos;s history and cannot be changed.</p>
+              <p className="font-body text-[12px] text-amber-900">The Sales Agent did not save how this call went, for example because the call ended first. Check with the contact, then save the result. Interested moves a Screen lead to Qualify, and Not interested moves it to Lost. The result is kept in the lead&apos;s history and cannot be changed.</p>
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <label className="sr-only" htmlFor={`result-${plan.id}`}>How the call went</label>
                 <select id={`result-${plan.id}`} className={`${selectClass.replace("mt-1 ", "")} sm:w-48`} style={selectArrowStyle} disabled={planBusy} value={resultDraft[plan.id]?.outcome ?? ""}
@@ -350,7 +341,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
           {!lead.pendingCallPlanId ? <form className="mt-4 space-y-3 border-t border-outline-variant/60 pt-4" onSubmit={saveCallPlan}>
             <DateTimeFields label={`Call time (${lead.timezone.replaceAll("_", " ")} time)`} date={planDate} time={callTime} onDateChange={setPlanDate} onTimeChange={setPlanTime}
               minDate={nowIn(lead.timezone).date} timeOptions={calling.options} timeNote={calling.note} disabled={planBusy || !lead.phone}
-              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : isTestNumber ? "Test number: any time, business time." : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
+              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block"><span className={labelClass}>Type of call</span>
                 <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planType?.value ?? ""}

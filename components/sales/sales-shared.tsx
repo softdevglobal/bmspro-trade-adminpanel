@@ -54,8 +54,8 @@ export type Timeline = {
   activity: { at: string; action: string; by: string }[];
 };
 export type AgentSettings = {
-  paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; testNumbersConfigured: number; bridgeConfigured: boolean;
-  /** Calls may be approved for any Australian number, not only test numbers. Missing from older Command Center versions. */
+  paused: boolean; updatedAt: string | null; outboundEnabled: boolean; workerEnabled: boolean; bridgeConfigured: boolean;
+  /** Calls to phone numbers are switched on in Command Center, so a call can be approved. Missing from older Command Center versions. */
   anyNumber?: boolean;
   /** What is holding calls right now. Missing from older Command Center versions. */
   /** What Tinara can do after a yes: book into this calendar ("none" when none), and send the demo link. Missing from older Command Center versions. */
@@ -64,7 +64,7 @@ export type AgentSettings = {
 };
 /** Command Center's answer to "what would hold a call to this lead right now?" */
 export type CallReadiness = {
-  ready: boolean; hold: { code: string; message: string } | null; isTestNumber: boolean; dncrRequired: boolean;
+  ready: boolean; hold: { code: string; message: string } | null; dncrRequired: boolean;
   dncr: { result: string; checkedAt: string; reference: string } | null;
 };
 /** Plain wording for the codes Command Center gives when it holds a call. Unknown codes fall back to its own message. */
@@ -72,7 +72,8 @@ export const GATE_HOLD_LABELS: Record<string, string> = {
   SUPPRESSED: "this contact asked not to be contacted.",
   CALL_REFUSED: "this contact refused calls.",
   NUMBER_NOT_DIALLABLE: "only Australian mobile and landline numbers can be called.",
-  RELEASE_HOLD: "calls to anyone but the test numbers are on hold until the release decision.",
+  RELEASE_HOLD: "calls are on hold until the release decision.",
+  CALLS_NOT_OPEN: "calls to phone numbers are not switched on in Command Center.",
   OUTSIDE_CALLING_WINDOW: "it is outside the calling window for the contact's time zone.",
   HOLIDAY: "today is a public holiday where the contact is.",
   HOLIDAY_CALENDAR_STALE: "this year's public holiday dates have not been confirmed.",
@@ -218,15 +219,14 @@ export function timeOptions(fromMinutes: number, toMinutesExclusive: number, ste
  * Call plan times the backend accepts, every 5 minutes, business time; never Sunday.
  * Standard window: weekdays 9am to 8pm, Saturday 9am to 5pm. Pilot window: weekdays 9am to 5pm, no Saturday.
  * `window` is the server's calling window; when it is not known the pilot window is used, the stricter one.
- * "any" is for test numbers, which the backend lets through at any time of any day.
+ * Every number follows the same window.
  */
-export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" | "any" = "pilot"): { options: TimeOption[]; note: string | null } {
+export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" = "pilot"): { options: TimeOption[]; note: string | null } {
   if (!dateIso) return { options: [], note: null };
-  const anyTime = window === "any";
   const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
-  if (weekday === 0 && !anyTime) return { options: [], note: "No calls on Sundays. Choose a weekday." };
+  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday." };
   if (weekday === 6 && window === "pilot") return { options: [], note: "No calls on Saturdays while the calling window is the pilot (weekdays 9am to 5pm). Choose a weekday." };
-  const all = anyTime ? timeOptions(0, 24 * 60, 5) : timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
+  const all = timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
   const now = nowIn(timeZone);
   // A plan must be at least 5 minutes ahead; drop times that have already passed today.
   const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;

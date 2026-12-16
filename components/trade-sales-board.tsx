@@ -174,7 +174,7 @@ export function TradeSalesBoard() {
 
     <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
       <StatCard icon="smart_toy" label="Sales Agent" value={agentStatus} tone={agent?.paused ? "amber" : "default"}
-        detail={agent ? `${anyNumber ? "Calls" : "Test calls"} ${agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · ${anyNumber ? "any Australian number" : `${agent.testNumbersConfigured} test ${agent.testNumbersConfigured === 1 ? "number" : "numbers"}`} · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
+        detail={agent ? `Calls ${anyNumber && agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · Australian numbers · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
         {agent ? <button type="button" className={`${agent.paused ? primaryButtonClass : secondaryButtonClass} mt-1 !py-1.5`} disabled={agentBusy} onClick={togglePaused}><Icon name={agent.paused ? "play_arrow" : "pause"} className="text-[16px]" />{agent.paused ? "Resume" : "Pause"}</button> : null}
       </StatCard>
       <StatCard icon="notifications_active" label="Follow-ups due" value={String(dueCount)} tone={dueCount > 0 ? "amber" : "default"} detail={dueTasks.length > dueCount ? `${dueTasks.length - dueCount} upcoming` : "Booked by the Sales Agent on calls"} />
@@ -185,7 +185,7 @@ export function TradeSalesBoard() {
     {agent && agent.releaseHold !== undefined && (
       <ul aria-label="Why calls may be on hold" className="mb-4 flex flex-wrap gap-2 font-body text-[12px] text-on-surface-variant">
         {[
-          { ok: agent.releaseHold === false, text: agent.releaseHold ? "Release hold on: test numbers only" : "Release hold off" },
+          { ok: agent.releaseHold === false, text: agent.releaseHold ? "Release hold on: no calls" : "Release hold off" },
           { ok: agent.callingWindow === "standard", text: agent.callingWindow === "standard" ? "Calling hours: standard" : "Calling hours: pilot (weekdays 9am–5pm)" },
           { ok: Boolean(agent.holidayYearsConfirmed?.length), text: agent.holidayYearsConfirmed?.length ? `Holiday dates confirmed: ${agent.holidayYearsConfirmed.join(", ")}` : "Holiday dates: none confirmed" },
           { ok: agent.campaignConfigured === true, text: agent.campaignConfigured ? "Campaign details set" : "Campaign details missing" },
@@ -205,7 +205,7 @@ export function TradeSalesBoard() {
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
       <Icon name="info" className="mt-px text-[16px] text-primary" />{anyNumber
         ? "Calls are a controlled feature: a super admin approves each call, only Australian numbers are dialled within calling hours, and opt-outs are always honoured. Campaigns are not available."
-        : "Test calls are a controlled feature: a super admin approves each call for an authorised test number, and nothing is dialled otherwise. Campaigns are not available."}
+        : "Calls to phone numbers are switched off in Command Center, so nothing is dialled. Campaigns are not available."}
     </p>
 
     {agentError && agent ? <div role="alert" className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-body text-[13px] text-rose-700">{agentError}</div> : null}

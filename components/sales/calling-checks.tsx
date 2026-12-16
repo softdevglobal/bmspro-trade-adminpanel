@@ -68,11 +68,9 @@ export function CallingChecks({ lead, api, onMessage, onChanged }: { lead: Lead;
             <span>{readiness.ready ? "Nothing is holding a call to this contact right now." : `On hold: ${holdText}`}</span>
           </p>
           <p className="mt-2 font-body text-[12px] text-on-surface-variant">
-            {readiness.dncrRequired
-              ? readiness.dncr
-                ? `Do Not Call Register: ${DNCR_CHOICES.find(choice => choice.value === readiness.dncr?.result)?.label ?? readiness.dncr.result}, checked ${formatDateTime(readiness.dncr.checkedAt)} (${readiness.dncr.reference}).`
-                : "Do Not Call Register: no check on record. A call cannot be approved until one is saved."
-              : "This is a test number, so no Do Not Call Register check is needed."}
+            {readiness.dncr
+              ? `Do Not Call Register: ${DNCR_CHOICES.find(choice => choice.value === readiness.dncr?.result)?.label ?? readiness.dncr.result}, checked ${formatDateTime(readiness.dncr.checkedAt)} (${readiness.dncr.reference}).`
+              : "Do Not Call Register: no check on record. A call cannot be approved until one is saved."}
           </p>
 
           <form className="mt-3 grid gap-2 sm:grid-cols-[1fr_1.4fr_auto] sm:items-end" onSubmit={recordCheck}>
