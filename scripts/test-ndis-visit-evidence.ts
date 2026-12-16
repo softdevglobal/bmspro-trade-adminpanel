@@ -26,6 +26,7 @@ import {
   type EvidenceStatus,
   type EvidenceVisitFacts,
 } from "@/lib/ndis/visit-checklist";
+import { EVIDENCE_RETURNED_PUSH_TYPE, evidenceReturnedPush } from "@/lib/ndis/evidence-notifications";
 import { evidenceSyncState } from "@/lib/ndis/visit-evidence-delivery";
 import type { NdisVisitScope } from "@/lib/ndis/visit-scope";
 
@@ -381,5 +382,32 @@ describe("approved evidence event", () => {
     );
     assert.equal(isCareplusOutboundPayloadAllowed({ ...event, source: { ...event.source, jobId: "job-2" } }), false);
     assert.equal(isCareplusOutboundBodyAllowed(JSON.stringify(event), "job.completed"), false);
+  });
+});
+
+describe("returned evidence push", () => {
+  it("goes to the assigned worker and opens the job", () => {
+    const push = evidenceReturnedPush({ jobId: "job-7", workerUid: "w1", reviewerUid: "o1" });
+    assert.ok(push);
+    assert.equal(push.uid, "w1");
+    assert.deepEqual(push.data, {
+      type: EVIDENCE_RETURNED_PUSH_TYPE,
+      bookingId: "job-7",
+      audience: "staff",
+      targetUid: "w1",
+    });
+  });
+
+  it("names no participant, task, answer or reason", () => {
+    const push = evidenceReturnedPush({ jobId: "job-7", workerUid: "w1", reviewerUid: "o1" })!;
+    const shown = `${push.title} ${push.body}`;
+    for (const item of template.items) assert.ok(!shown.includes(item.label));
+    assert.doesNotMatch(shown, /job-7|w1|o1|done|not applicable|reason/i);
+  });
+
+  it("is not sent without an assigned worker, or to the person who returned it", () => {
+    assert.equal(evidenceReturnedPush({ jobId: "job-7", workerUid: null, reviewerUid: "o1" }), null);
+    assert.equal(evidenceReturnedPush({ jobId: "job-7", workerUid: "  ", reviewerUid: "o1" }), null);
+    assert.equal(evidenceReturnedPush({ jobId: "job-7", workerUid: "o1", reviewerUid: "o1" }), null);
   });
 });

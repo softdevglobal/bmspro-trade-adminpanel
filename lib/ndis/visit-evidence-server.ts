@@ -17,6 +17,7 @@ import {
 import { isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
 import { deliverCareplusOutboxEvent } from "@/lib/integrations/careplus/outbox";
 import type { CareplusRecordPayload } from "@/lib/integrations/careplus/types";
+import { evidenceReturnedPush } from "@/lib/ndis/evidence-notifications";
 import { NdisError, type NdisActor } from "@/lib/ndis/server";
 import {
   approvedRevision,
@@ -59,6 +60,7 @@ import {
 } from "@/lib/ndis/visit-evidence-records";
 import { ndisScopeLabel } from "@/lib/ndis/visit-scope";
 import { ndisSchedulingContext } from "@/lib/ndis/visit-scope-server";
+import { sendStaffMobilePush } from "@/lib/notifications/push";
 import { platformTodayIso } from "@/lib/platform/timezone";
 
 export { NDIS_VISIT_EVIDENCE_COLLECTION, mapEvidenceRevision };
@@ -470,10 +472,18 @@ export async function returnVisitEvidence(
       adminDb.collection(JOBS_COLLECTION).doc(jobId),
       headPatch(withRevision(loaded.revisions, { ...latest, status: "returned", review })),
     );
-    return { revision: latest.revision, items: parsed.value.map((row) => row.key) };
+    return {
+      revision: latest.revision,
+      items: parsed.value.map((row) => row.key),
+      workerUid: loaded.booking.assignedTo?.uid ?? null,
+    };
   });
+  const { workerUid, ...returned } = outcome;
   await audit(actor, context.actorName, jobId, "booking.ndis_evidence_returned",
-    `NDIS visit evidence revision ${outcome.revision} returned to the worker`, outcome);
+    `NDIS visit evidence revision ${outcome.revision} returned to the worker`, returned);
+  // Best effort: a failed push never undoes the return (sendStaffMobilePush logs it).
+  const push = evidenceReturnedPush({ jobId, workerUid, reviewerUid: actor.uid });
+  if (push) await sendStaffMobilePush(push);
   return getVisitEvidence(actor, jobId);
 }
 
