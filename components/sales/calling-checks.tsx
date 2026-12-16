@@ -70,7 +70,9 @@ export function CallingChecks({ lead, api, onMessage, onChanged }: { lead: Lead;
           <p className="mt-2 font-body text-[12px] text-on-surface-variant">
             {readiness.dncr
               ? `Do Not Call Register: ${DNCR_CHOICES.find(choice => choice.value === readiness.dncr?.result)?.label ?? readiness.dncr.result}, checked ${formatDateTime(readiness.dncr.checkedAt)} (${readiness.dncr.reference}).`
-              : "Do Not Call Register: no check on record. A call cannot be approved until one is saved."}
+              : readiness.dncrRequired
+                ? "Do Not Call Register: no check on record. A call cannot be approved until one is saved."
+                : "Do Not Call Register: no check on record. Command Center does not need one before a call. If you save a check that says the number is on the register, calls stop."}
           </p>
 
           <form className="mt-3 grid gap-2 sm:grid-cols-[1fr_1.4fr_auto] sm:items-end" onSubmit={recordCheck}>

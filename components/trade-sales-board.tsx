@@ -190,6 +190,7 @@ export function TradeSalesBoard() {
           { ok: Boolean(agent.holidayYearsConfirmed?.length), text: agent.holidayYearsConfirmed?.length ? `Holiday dates confirmed: ${agent.holidayYearsConfirmed.join(", ")}` : "Holiday dates: none confirmed" },
           { ok: agent.campaignConfigured === true, text: agent.campaignConfigured ? "Campaign details set" : "Campaign details missing" },
           { ok: agent.recordingMode === "on", text: agent.recordingMode === "on" ? "Recording on (approved)" : "Recording off" },
+          ...(agent.dncrRequired === undefined ? [] : [{ ok: agent.dncrRequired === false, text: agent.dncrRequired ? "Do Not Call check: needed before each call" : "Do Not Call check: not needed" }]),
         ].map(chip => (
           <li key={chip.text} className="inline-flex items-center gap-1 rounded-full border border-outline-variant/60 bg-surface-container-low px-2.5 py-1">
             <Icon name={chip.ok ? "check_circle" : "info"} className={`text-[14px] ${chip.ok ? "text-primary" : "text-tertiary"}`} />{chip.text}

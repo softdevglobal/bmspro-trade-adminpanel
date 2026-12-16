@@ -149,7 +149,7 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
   },
   "/dashboard/sales": {
     title: "Sales",
-    subtitle: "Trade prospects, their next actions, follow-ups and Sales Agent test calls.",
+    subtitle: "Trade prospects, their next actions, follow-ups and Sales Agent calls.",
     icon: "handshake",
   },
   "/dashboard/did-mappings": {
