@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { HandoffCard } from "./handoff-card";
+import { MemoryCard } from "./memory-card";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, OutcomePill, RESPONSE_OPTIONS, responseDescription, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
   CALL_TYPE_OPTIONS, STYLE_OPTIONS, callTypeLabel, defaultCallTypeFor, linesToList, styleLabel,
@@ -372,6 +373,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
         </section>
 
         <HandoffCard lead={lead} api={api} onMessage={onMessage} onChanged={() => onLeadChanged()} />
+
+        <MemoryCard lead={lead} api={api} onMessage={onMessage} />
 
         <section className={sectionClass} aria-labelledby="lead-account-title">
           <h3 id="lead-account-title" className={sectionTitleClass}><Icon name="domain" className="text-[18px] text-primary" />Trade account</h3>
