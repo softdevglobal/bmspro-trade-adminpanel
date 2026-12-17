@@ -87,7 +87,10 @@ export const GATE_HOLD_LABELS: Record<string, string> = {
   DNCR_EVIDENCE_STALE: "the Do Not Call Register check is too old. Save a new one below.",
   DNCR_REGISTERED: "this number is on the Do Not Call Register.",
 };
-export type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string };
+export type DueTask = { id: string; leadId: string; businessName: string; type: string; dueAt: string; status: string; notes: string; createdBy: string; automaticCallback?: boolean };
+/** Older Command Center versions saved an explicit customer callback as an AI follow-up. */
+export const isAutomaticCallbackTask = (task: Pick<DueTask, "automaticCallback" | "createdBy" | "type" | "notes">) =>
+  task.automaticCallback === true || (task.createdBy === "ai" && task.type === "follow_up" && /\b(?:requested|asked|agreed)\b.{0,80}\bcall\s?back\b|\b(?:requested|asked|agreed)\b.{0,80}\bcallback\b/i.test(task.notes));
 export type LinkedBusiness = { id: string; businessName: string; status: string; billingStatus: string; linkSource: "signup_link" | "manual" | "unknown"; linkedAt: string | null; events: Partial<Record<"trial" | "paid" | "active", "sent" | "queued">> };
 export type LinkState = { business: LinkedBusiness | null; eventsEnabled: boolean };
 export type BusinessChoice = { id: string; businessName: string; status: string; linked: boolean };
@@ -217,24 +220,14 @@ export function timeOptions(fromMinutes: number, toMinutesExclusive: number, ste
   return options;
 }
 
-/**
- * Call plan times the backend accepts, every 5 minutes, business time; never Sunday.
- * Standard window: weekdays 9am to 8pm, Saturday 9am to 5pm. Pilot window: weekdays 9am to 5pm, no Saturday.
- * `window` is the server's calling window; when it is not known the pilot window is used, the stricter one.
- * Every number follows the same window.
- */
-export function callingTimeOptions(dateIso: string, timeZone: string, window: "pilot" | "standard" = "pilot"): { options: TimeOption[]; note: string | null } {
+/** Full-day Sales call times, with one-minute precision. */
+export function callingTimeOptions(dateIso: string, timeZone: string, _window: "pilot" | "standard" = "pilot"): { options: TimeOption[]; note: string | null } {
   if (!dateIso) return { options: [], note: null };
-  const weekday = new Date(`${dateIso}T12:00:00Z`).getUTCDay();
-  if (weekday === 0) return { options: [], note: "No calls on Sundays. Choose a weekday." };
-  if (weekday === 6 && window === "pilot") return { options: [], note: "No calls on Saturdays while the calling window is the pilot (weekdays 9am to 5pm). Choose a weekday." };
-  const all = timeOptions(9 * 60, (window === "pilot" ? 17 : weekday === 6 ? 17 : 20) * 60, 5);
+  const all = timeOptions(0, 24 * 60, 1);
   const now = nowIn(timeZone);
-  // A plan must be at least 5 minutes ahead; drop times that have already passed today.
-  const options = dateIso === now.date ? all.filter(option => minutesOf(option.value) >= now.minutes + 6) : all;
-  return { options, note: options.length === 0 ? "No calling time is left on this day. Choose another day." : null };
+  const options = dateIso < now.date ? [] : dateIso === now.date ? all.filter(option => minutesOf(option.value) > now.minutes) : all;
+  return { options, note: options.length === 0 ? "Choose a future date and time." : null };
 }
-
 export function TimeSelect({ value, onChange, options, disabled, ariaLabel, placeholder = "Select time" }: { value: string; onChange: (value: string) => void; options: TimeOption[]; disabled?: boolean; ariaLabel: string; placeholder?: string }) {
   const withCurrent = value && !options.some(option => option.value === value) ? [{ value, label: formatClockTime(value) ?? value }, ...options] : options;
   return <select value={value} disabled={disabled} aria-label={ariaLabel} onChange={event => onChange(event.target.value)} className={selectClass.replace("mt-1 ", "mt-0.5 ")} style={selectArrowStyle}>
