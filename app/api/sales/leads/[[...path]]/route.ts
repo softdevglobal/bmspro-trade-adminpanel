@@ -11,7 +11,7 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
   const { path = [] } = await context.params;
   // Paths: none (list or create), /:id (edit or delete), and /:id/<action>. Each action allows only the methods listed here.
   const ACTION_METHODS: Record<string, readonly string[]> = {
-    timeline: ["GET"], "call-readiness": ["GET"], "dncr-check": ["POST"], suppress: ["POST"], unsuppress: ["POST"], handoff: ["GET", "POST"], "provision-request": ["POST"],
+    timeline: ["GET"], "call-readiness": ["GET"], "dncr-check": ["POST"], suppress: ["POST"], unsuppress: ["POST"], handoff: ["GET", "POST"], "provision-request": ["POST"], memory: ["GET", "PUT", "DELETE"],
   };
   const action = path.length === 2 ? path[1] : "";
   const known = Object.hasOwn(ACTION_METHODS, action);
@@ -40,4 +40,5 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
 export const GET = proxy;
 export const POST = proxy;
 export const PATCH = proxy;
+export const PUT = proxy;
 export const DELETE = proxy;
