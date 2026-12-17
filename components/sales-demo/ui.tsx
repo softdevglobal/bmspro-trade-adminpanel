@@ -24,17 +24,19 @@ export function Result({ state, retry }: { state: Report; retry: () => void }) {
   return <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">That could not be saved. <button type="button" className="font-semibold underline" onClick={retry}>Try again</button></p>;
 }
 
-/** The two-column layout every screen uses: the task on the left, the practice screen on the right. */
-export function Task({ title, intro, children, side }: { title: string; intro: string; children?: React.ReactNode; side: React.ReactNode }) {
-  return <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
-    <section className={card}>
+/**
+ * The two-column layout every screen uses: the task and its guide on the left, the practice screen on the right.
+ * The right card is `relative` so a finished task can show confetti across it.
+ */
+export function Task({ title, intro, guide, children, side }: { title: string; intro: string; guide?: React.ReactNode; children?: React.ReactNode; side: React.ReactNode }) {
+  return <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.25fr)]">
+    <section className={`${card} h-fit lg:sticky lg:top-6`}>
       <p className={label}>Your task</p>
-      <h2 className="mt-1 font-display text-[1.1rem] font-semibold text-on-surface">{title}</h2>
+      <h2 className="mt-1 font-display text-[1.15rem] font-semibold text-on-surface">{title}</h2>
       <p className="mt-2 font-body text-[14px] text-on-surface-variant">{intro}</p>
+      {guide}
       {children}
     </section>
-    <section className={card}>{side}</section>
+    <section className={`${card} relative`}>{side}</section>
   </div>;
 }
-
-export type ScreenProps = { state: Report; onDone: () => void };
