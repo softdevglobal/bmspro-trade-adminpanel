@@ -284,7 +284,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
             <button type="button" className="rounded-lg p-1.5 text-on-surface-variant transition-colors hover:bg-surface-container-low" aria-label="Refresh call plans" disabled={planBusy} onClick={() => void Promise.all([onLeadChanged(), loadPlans()])}><Icon name="refresh" /></button>
           </div>
           <p className="mt-1 font-body text-[12px] text-on-surface-variant">{anyNumber
-            ? "Saving schedules the call. The Sales Agent calls only Australian numbers within calling hours, and never a number that opted out."
+            ? "Saving schedules the call. The Sales Agent calls only Australian numbers at the scheduled time, and never a number that opted out."
             : "Calls to phone numbers are switched off in Command Center, so a call cannot be scheduled yet."}</p>
           {planError ? <p role="alert" className="mt-3 rounded-lg border border-error/30 bg-error-container/50 px-3 py-2 font-body text-[13px] text-on-error-container">{planError}</p> : null}
           {callPlans === null && !planError ? <p className="mt-3 font-body text-[13px] text-on-surface-variant">Loading call plans…</p> : null}
@@ -341,7 +341,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
           {!lead.pendingCallPlanId ? <form className="mt-4 space-y-3 border-t border-outline-variant/60 pt-4" onSubmit={saveCallPlan}>
             <DateTimeFields label={`Call time (${lead.timezone.replaceAll("_", " ")} time)`} date={planDate} time={callTime} onDateChange={setPlanDate} onTimeChange={setPlanTime}
               minDate={nowIn(lead.timezone).date} timeOptions={calling.options} timeNote={calling.note} disabled={planBusy || !lead.phone}
-              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : callingWindow === "pilot" ? "Pilot window: weekdays 9am to 5pm, business time." : "Weekdays 9am to 8pm, Saturdays 9am to 5pm, business time."} />
+              hint={planInstant && deviceZone !== lead.timezone ? `That's ${formatDateTime(planInstant.toISOString())} your time.` : "Choose any future time, 00:00 to 23:59, in the displayed timezone."} />
             <div className="grid gap-3 sm:grid-cols-2">
               <label className="block"><span className={labelClass}>Type of call</span>
                 <select className={selectClass} style={selectArrowStyle} disabled={planBusy || !lead.phone} value={planType?.value ?? ""}

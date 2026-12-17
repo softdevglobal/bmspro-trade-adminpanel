@@ -11,7 +11,7 @@ import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
 import { LeadFormModal } from "./sales/lead-form-modal";
 import { ScheduledCalls } from "./sales/scheduled-calls";
 import { SalesCallHistory } from "./sales/call-history";
-import { ALL_STAGES, Icon, STAGE_LABELS, StagePill, formatDateTime, primaryButtonClass, secondaryButtonClass, useSalesApi, type AgentSettings, type DueTask, type Lead } from "./sales/sales-shared";
+import { ALL_STAGES, Icon, STAGE_LABELS, StagePill, formatDateTime, isAutomaticCallbackTask, primaryButtonClass, secondaryButtonClass, useSalesApi, type AgentSettings, type DueTask, type Lead } from "./sales/sales-shared";
 import { TradeSalesSyncPanel } from "./trade-sales-sync-panel";
 
 type Tab = "all" | (typeof ALL_STAGES)[number];
@@ -150,7 +150,8 @@ export function TradeSalesBoard() {
       && (!query || [lead.businessName, lead.contactName, lead.phone, lead.email, lead.tradeType, lead.location, lead.source].some(value => value?.toLowerCase().includes(query))));
   }, [leads, tab, search]);
   const followUpState = (task: DueTask) => task.status === "due" || task.status === "failed" ? "Due now" : new Date(task.dueAt).getTime() <= agentLoadedAt ? "Due" : "Upcoming";
-  const dueCount = dueTasks.filter(task => followUpState(task) !== "Upcoming").length;
+  const staffTasks = dueTasks.filter(task => !isAutomaticCallbackTask(task));
+  const dueCount = staffTasks.filter(task => followUpState(task) !== "Upcoming").length;
   const inPipeline = counts.screen + counts.qualify + counts.demo + counts.trial;
   const won = counts.paid + counts.active;
   const overdueCount = leads.filter(lead => new Date(lead.nextActionAt).getTime() < loadedAt).length;
@@ -177,7 +178,7 @@ export function TradeSalesBoard() {
         detail={agent ? `Calls ${anyNumber && agent.outboundEnabled && agent.workerEnabled ? "on" : "off"} · Australian numbers · voice ${agent.bridgeConfigured ? "connected" : "not connected"}` : agentError || undefined}>
         {agent ? <button type="button" className={`${agent.paused ? primaryButtonClass : secondaryButtonClass} mt-1 !py-1.5`} disabled={agentBusy} onClick={togglePaused}><Icon name={agent.paused ? "play_arrow" : "pause"} className="text-[16px]" />{agent.paused ? "Resume" : "Pause"}</button> : null}
       </StatCard>
-      <StatCard icon="notifications_active" label="Follow-ups due" value={String(dueCount)} tone={dueCount > 0 ? "amber" : "default"} detail={dueTasks.length > dueCount ? `${dueTasks.length - dueCount} upcoming` : "Booked by the Sales Agent on calls"} />
+      <StatCard icon="notifications_active" label="Follow-ups due" value={String(dueCount)} tone={dueCount > 0 ? "amber" : "default"} detail={staffTasks.length > dueCount ? `${staffTasks.length - dueCount} upcoming` : "Booked by the Sales Agent on calls"} />
       <StatCard icon="filter_alt" label="In the pipeline" value={String(inPipeline)} detail={`${counts.trial} on trial · ${counts.demo} at demo`} />
       <StatCard icon="workspace_premium" label="Won" value={String(won)} tone={won > 0 ? "green" : "default"} detail={`${counts.paid} paid · ${counts.active} active`} />
     </div>
@@ -205,7 +206,7 @@ export function TradeSalesBoard() {
 
     <p className="mb-4 flex items-start gap-2 rounded-xl border border-outline-variant/60 bg-surface-container-low px-4 py-2.5 font-body text-[12px] text-on-surface-variant">
       <Icon name="info" className="mt-px text-[16px] text-primary" />{anyNumber
-        ? "Calls are a controlled feature: a super admin approves each call, only Australian numbers are dialled within calling hours, and opt-outs are always honoured. Campaigns are not available."
+        ? "Calls are a controlled feature: a super admin approves initial calls, customer-requested callbacks follow the agreed time, and opt-outs are always honoured. Only Australian numbers are dialled."
         : "Calls to phone numbers are switched off in Command Center, so nothing is dialled. Campaigns are not available."}
     </p>
 
@@ -236,9 +237,9 @@ export function TradeSalesBoard() {
     </div> : null}
 
     {salesView === "leads" ? <div id="sales-panel-leads" role="tabpanel" aria-labelledby="sales-tab-leads" tabIndex={0}>
-    {dueTasks.length > 0 ? <section aria-labelledby="sales-follow-ups" className="mb-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:p-5">
+    {staffTasks.length > 0 ? <section aria-labelledby="sales-follow-ups" className="mb-4 rounded-xl border border-amber-200 bg-amber-50/50 p-4 sm:p-5">
       <h2 id="sales-follow-ups" className="flex items-center gap-2 font-display text-[15px] font-semibold text-on-surface"><Icon name="notifications_active" className="text-[18px] text-amber-700" />Follow-ups</h2>
-      <ul className="mt-3 space-y-2">{dueTasks.map(task => {
+      <ul className="mt-3 space-y-2">{staffTasks.map(task => {
         const lead = leads.find(item => item.id === task.leadId), state = followUpState(task);
         return <li key={task.id} className="flex flex-col gap-3 rounded-lg border border-outline-variant/60 bg-surface-container-lowest p-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="min-w-0">
