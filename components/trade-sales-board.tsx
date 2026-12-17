@@ -187,7 +187,7 @@ export function TradeSalesBoard() {
       <ul aria-label="Why calls may be on hold" className="mb-4 flex flex-wrap gap-2 font-body text-[12px] text-on-surface-variant">
         {[
           { ok: agent.releaseHold === false, text: agent.releaseHold ? "Release hold on: no calls" : "Release hold off" },
-          { ok: agent.callingWindow === "standard", text: agent.callingWindow === "standard" ? "Calling hours: standard" : "Calling hours: pilot (weekdays 9am–5pm)" },
+          { ok: true, text: "Sales calls: any time, 24 hours" },
           { ok: Boolean(agent.holidayYearsConfirmed?.length), text: agent.holidayYearsConfirmed?.length ? `Holiday dates confirmed: ${agent.holidayYearsConfirmed.join(", ")}` : "Holiday dates: none confirmed" },
           { ok: agent.campaignConfigured === true, text: agent.campaignConfigured ? "Campaign details set" : "Campaign details missing" },
           { ok: agent.recordingMode === "on", text: agent.recordingMode === "on" ? "Recording on (approved)" : "Recording off" },
