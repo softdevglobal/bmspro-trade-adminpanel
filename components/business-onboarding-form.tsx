@@ -35,6 +35,7 @@ import {
   mergeSignupDraft,
   readSignupDraft,
   saveSignupDraft,
+  SIGNUP_EMAIL_KEY,
   withoutSecrets,
 } from "@/lib/onboarding/signup-draft";
 import {
@@ -689,13 +690,14 @@ export const BusinessOnboardingForm = forwardRef<
       setDraftNotice(null);
 
       if (mode === "self_signup") {
-        setSuccessMessage(
-          ndisChosen
-            ? "Check your email to verify and activate your account. After activation, sign in and open NDIS setup to confirm your services and connect CarePlus. Nothing NDIS-related turns on until you do."
-            : "Check your email to verify and activate your account. After activation, sign in to choose your subscription.",
-        );
-        setForm(INITIAL_STATE);
-        setStep(1);
+        // Go to the login page, which says the account was created and to verify the email first. Staying here and
+        // resetting to step 1 looked as if nothing had been created.
+        try {
+          window.sessionStorage.setItem(SIGNUP_EMAIL_KEY, form.accountEmail.trim());
+        } catch {
+          // Storage can be blocked (private browsing); the login page then just leaves the email empty.
+        }
+        router.replace(`/login?created=${ndisChosen ? "ndis" : "1"}`);
         return;
       }
 

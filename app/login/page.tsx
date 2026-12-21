@@ -1,6 +1,7 @@
 import { LoginForm } from "@/components/login-form";
 import { LoginRedirect } from "@/components/login-redirect";
 import Link from "next/link";
+import { Suspense } from "react";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -140,7 +141,9 @@ export default function LoginPage() {
             </header>
 
             <div className="rounded-2xl border border-outline-variant bg-surface-container-lowest p-5 shadow-[0_4px_20px_rgba(15,23,42,0.04)] sm:p-6">
-              <LoginForm />
+              <Suspense>
+                <LoginForm />
+              </Suspense>
 
               <div className="mt-4 border-t border-outline-variant pt-4">
                 <Link

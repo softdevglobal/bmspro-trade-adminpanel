@@ -3,7 +3,9 @@
 import { useAuth } from "@/lib/auth/auth-context";
 import { ForgotPasswordModal } from "@/components/forgot-password-modal";
 import { loginReturnPath } from "@/lib/auth/return-path";
-import { FormEvent, useRef, useState } from "react";
+import { SIGNUP_EMAIL_KEY } from "@/lib/onboarding/signup-draft";
+import { useSearchParams } from "next/navigation";
+import { FormEvent, useEffect, useRef, useState } from "react";
 
 type FirebaseAuthError = { code?: string; message?: string };
 
@@ -17,6 +19,14 @@ function describeAuthError(error: unknown): string {
 
   if (error instanceof Error && error.message === "UNAUTHORIZED") {
     return "This account is not authorized. Use an owner or admin login.";
+  }
+
+  if (error instanceof Error && error.message === "ACCOUNT_NOT_VERIFIED") {
+    return "Please verify your email first. Open the email we sent you and click the link, then sign in. No email? Use Forgot password to get a new one.";
+  }
+
+  if (error instanceof Error && error.message === "SETUP_NOT_FINISHED") {
+    return "Your business setup is not finished yet. Open your setup link to carry on.";
   }
 
   if (error instanceof Error && error.message === "BUSINESS_SUSPENDED") {
@@ -49,6 +59,20 @@ export function LoginForm() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [forgotOpen, setForgotOpen] = useState(false);
+  // Set by the sign-up form after it creates the account: "1", or "ndis" when NDIS was chosen.
+  const created = useSearchParams().get("created");
+  const emailRef = useRef<HTMLInputElement>(null);
+
+  // The sign-up form leaves the new account's email for this tab only, so the person does not type it again.
+  useEffect(() => {
+    try {
+      const email = window.sessionStorage.getItem(SIGNUP_EMAIL_KEY);
+      window.sessionStorage.removeItem(SIGNUP_EMAIL_KEY);
+      if (email && emailRef.current && !emailRef.current.value) emailRef.current.value = email;
+    } catch {
+      // Storage can be blocked (private browsing). The person types the email instead.
+    }
+  }, []);
 
   async function handleLogin(email: string, password: string, remember: boolean) {
     setErrorMessage(null);
@@ -87,6 +111,18 @@ export function LoginForm() {
       onSubmit={handleSubmit}
       noValidate
     >
+      {created && !errorMessage && (
+        <div role="status" className="flex items-start gap-2 rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2.5 font-body text-[13px] text-emerald-900">
+          <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-emerald-600">
+            mark_email_read
+          </span>
+          <span>
+            <span className="font-semibold">Your account has been created.</span> We have sent you an email. Click the link in it to verify your account, then sign in here.
+            {created === "ndis" ? " After signing in, open NDIS setup to confirm your services and connect CarePlus." : " After signing in, you can choose your subscription."}
+          </span>
+        </div>
+      )}
+
       {errorMessage && (
         <div className="flex items-start gap-2 rounded-lg border border-error/30 bg-error-container/60 px-3 py-2.5 font-body text-[13px] text-on-error-container">
           <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-error">
@@ -108,6 +144,7 @@ export function LoginForm() {
             mail
           </span>
           <input
+            ref={emailRef}
             id="email"
             name="email"
             type="email"

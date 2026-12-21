@@ -8,6 +8,8 @@
  */
 
 export const SIGNUP_DRAFT_KEY = "bms-trade:signup-draft:v1";
+/** sessionStorage key: the new account's email, handed from the sign-up form to the login page in the same tab. */
+export const SIGNUP_EMAIL_KEY = "bms-trade:signup-email";
 export const SIGNUP_DRAFT_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_DRAFT_BYTES = 64 * 1024;
 

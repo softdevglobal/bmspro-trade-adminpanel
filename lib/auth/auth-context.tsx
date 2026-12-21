@@ -53,9 +53,12 @@ async function verifySuperAdmin(user: User): Promise<boolean> {
   return snap.exists() && snap.data()?.isActive !== false;
 }
 
+/** Why a signed-in account cannot use the web app yet, when that is known from its token alone. */
+type AccountBlock = "verify_email" | "finish_setup";
+
 async function resolveAuthRole(
   user: User,
-): Promise<{ role: AuthRole; businessId: string | null }> {
+): Promise<{ role: AuthRole; businessId: string | null; blocked?: AccountBlock }> {
   // Check JWT claims first — avoids a Firestore round-trip for most business owners.
   const tokenResult = await user.getIdTokenResult();
   const businessId =
@@ -79,6 +82,15 @@ async function resolveAuthRole(
 
   if (superAdminClaim) {
     return { role: "super_admin", businessId: null };
+  }
+
+  // A new owner who has not verified their email yet, or a login made only to finish AI setup. The database refuses
+  // these accounts, so say why here instead of reading it and showing a raw "insufficient permissions" error.
+  if (claimRole === "pending_owner") {
+    return { role: null, businessId: null, blocked: "verify_email" };
+  }
+  if (tokenResult.claims.onboardingOnly === true) {
+    return { role: null, businessId: null, blocked: "finish_setup" };
   }
 
   const isSuperAdmin = await verifySuperAdmin(user);
@@ -316,6 +328,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (resolved.role === "staff") {
           throw new Error("STAFF_WEB_LOGIN_DISABLED");
         }
+        if (resolved.blocked === "verify_email") throw new Error("ACCOUNT_NOT_VERIFIED");
+        if (resolved.blocked === "finish_setup") throw new Error("SETUP_NOT_FINISHED");
         throw new Error("UNAUTHORIZED");
       }
       if (!(await ensureBusinessOwnerCanAccess(resolved))) {
