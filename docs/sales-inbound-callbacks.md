@@ -1,0 +1,13 @@
+# Sales inbound callbacks
+
+Deploy Command Center, the Voice Bridge, and Trade together. Provision **one public Sales number** that accepts inbound calls and is authorised by the trunk provider for outbound caller ID. Configure it in two PBX settings: an inbound DID route and an outbound caller ID. These settings can use the same number; the outbound caller ID setting does not itself route incoming calls.
+
+In Yeastar, add an inbound route for the Sales DID, sending it to extension 2000 with `Inbound Alert Info: bmsdid<sales inbound DID>`. The existing Asterisk entry passes that marker as `BMS_ROUTE_INFO` and the customer's caller number as `BMS_CALLER_ID` to the bridge. Keep this DID out of the Trade, workshop, and onboarding routes. The bridge refuses calls without the normal DID marker.
+
+Set `BMSPRO_SALES_TRADE_INBOUND_DID` on the Voice Bridge to the Sales route marker's DID digits. Set `BMSPRO_SALES_TRADE_CALLER_ID` to that same public number in the format Yeastar accepts for outbound presentation, which may differ from the inbound DID format. Keep `BMSPRO_SALES_TRADE_CONTROL_SECRET` equal to Command Center's `AI_SALES_TRADE_CONTROL_SECRET`; both protect Sales control calls. Set `BMSPRO_SALES_TRADE_MCP_URL` if the Sales MCP endpoint is on a separate Command Center host. `AI_SALES_TRADE_ENABLED`, `AI_SALES_TENANT_ID`, and `AI_SALES_TRADE_SCOPE_SECRET` must be configured on Command Center. Restart both services.
+
+When a caller dials the Sales DID, the bridge sends the PBX caller number to Command Center. It normalizes Australian local and international numbers and matches active Trade Sales leads in the configured tenant. Exactly one match creates an inbound call entry and a short lived, lead scoped token for the existing Sales agent tools. Tinara asks for the caller's name and business before sharing saved information. Caller ID alone is not proof of identity.
+
+Unknown, withheld, invalid, or duplicate numbers receive a generic Sales greeting without lead tools or saved customer details. The agent tells them to use their usual sales contact channel for account help. The Sales history labels matched calls **Customer called back**. Inbound recording and transcript retrieval are currently unavailable; the agent's saved outcome appears in the lead history.
+
+Verify with a test lead and its actual phone, an unrelated phone, and two active leads with the same phone. Call the Sales DID and check the matched call's outcome in Sales history; neither unmatched case should expose a lead name or context. Place an outbound Sales test call and confirm the same public number appears as caller ID. Call it back and confirm the Sales inbound route answers. Live PBX calls are needed to validate routing, caller ID, audio and hangup.
