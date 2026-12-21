@@ -1,8 +1,10 @@
+import {quotationFollowUpFields} from "@/lib/ai/calls/quotation-follow-up-policy";
 import "server-only";
 
 import { logQuotationAuditForActor } from "@/lib/audit/action-logs";
 import { adminDb } from "@/lib/firebase/admin";
 import { parseBookingStatus } from "@/lib/bookings/types";
+import { readSeriesRequestLinks } from "@/lib/bookings/series-records";
 import type {
   CreateQuotationInput,
   QuotationDepositRequest,
@@ -131,7 +133,7 @@ function depositPaymentNote(deposit: QuotationDepositRequest): string {
   return `${basis}: $${amount} due by ${due}.`;
 }
 
-function mapQuotationDoc(
+export function mapQuotationDoc(
   id: string,
   data: Record<string, unknown>,
 ): QuotationDetail {
@@ -306,6 +308,7 @@ function mapQuotationDoc(
         ? data.customerDecision
         : null,
     customerDecisionAt: toMillis(data.customerDecisionAt),
+    sophieFollowUpEnabled: data.sophieFollowUpEnabled === true,
     bookingId: typeof data.bookingId === "string" ? data.bookingId : null,
     bookingCode:
       typeof data.bookingCode === "string" && data.bookingCode.trim()
@@ -736,6 +739,7 @@ export async function createQuotationForInspection(
   await requestSnap.ref.set(requestUpdate, { merge: true });
 
   await ref.set({
+    ...quotationFollowUpFields((input.sophieFollowUpEnabled === true), false),
     quotationCode,
     businessId,
     inspectionRequestId: inspectionId,
@@ -847,6 +851,7 @@ export async function createQuotationForInspection(
     if (shouldSend) {
       await ref.set(
         {
+          ...quotationFollowUpFields((input.sophieFollowUpEnabled === true), false),
           status: "sent",
           ...awaitingBookingFields(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -1155,6 +1160,7 @@ export async function updateDraftQuotation(
 
   await quotationRef.set(
     {
+      ...quotationFollowUpFields((input.sophieFollowUpEnabled ?? quotationData.sophieFollowUpEnabled === true), false),
       serviceTitle,
       serviceDescription,
       customer,
@@ -1261,6 +1267,7 @@ export async function updateDraftQuotation(
     if (shouldSend && previousStatus !== "sent") {
       await quotationRef.set(
         {
+          ...quotationFollowUpFields((input.sophieFollowUpEnabled ?? quotationData.sophieFollowUpEnabled === true), false),
           status: "sent",
           ...awaitingBookingFields(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -1271,6 +1278,7 @@ export async function updateDraftQuotation(
     } else if (shouldSend) {
       await quotationRef.set(
         {
+          ...quotationFollowUpFields((input.sophieFollowUpEnabled ?? quotationData.sophieFollowUpEnabled === true), false),
           status: "sent",
           updatedAt: FieldValue.serverTimestamp(),
         },
@@ -1641,6 +1649,7 @@ export type StandaloneQuotationInput = {
   depositRequest?: unknown;
   /** When true, emails/SMS the customer and marks the quotation as sent. */
   send?: boolean;
+  sophieFollowUpEnabled?: boolean;
   /** How the backing request is tagged. Defaults to `quotation_direct`. */
   createdSource?: "quotation_direct" | "invoice_direct";
 };
@@ -1928,6 +1937,7 @@ export async function createStandaloneQuotation(
   const quotationCode = await allocateQuotationCode(businessId);
 
   await ref.set({
+    ...quotationFollowUpFields((input.sophieFollowUpEnabled === true), false),
     quotationCode,
     businessId,
     inspectionRequestId: inspectionRef.id,
@@ -2031,6 +2041,7 @@ export async function createStandaloneQuotation(
     if (shouldSend) {
       await ref.set(
         {
+          ...quotationFollowUpFields((input.sophieFollowUpEnabled === true), false),
           status: "sent",
           ...awaitingBookingFields(),
           updatedAt: FieldValue.serverTimestamp(),
@@ -2629,6 +2640,18 @@ async function applyQuotationCustomerDecision(
     };
   });
   if (!transition.ok) return transition;
+  if (decision === "accepted") {
+    // Drafts the invoice for an accepted quotation; a failure here never undoes the decision.
+    try {
+      const { draftAcceptedQuotationInvoice } = await import("@/lib/ai/mcp/tools/invoice.tools");
+      const result = await draftAcceptedQuotationInvoice(transition.request.businessId, quotationId);
+      if (result.status === "REJECTED") {
+        console.error("[quotations] Automatic invoice draft rejected", { quotationId, message: result.message });
+      }
+    } catch {
+      console.error("[quotations] Automatic invoice draft failed", { quotationId });
+    }
+  }
 
   if (transition.changed && options.notifyBusiness) {
     try {
@@ -2775,6 +2798,9 @@ async function sendQuotationCreatedEmail(
   const email = customer.email?.trim();
   if (!email) return;
 
+  const followUpRef = quotation.sophieFollowUpEnabled ? adminDb.collection(QUOTATION_COLLECTION).doc(quotation.id) : null;
+  const followUpVersion = followUpRef ? (await followUpRef.get()).get("sophieFollowUpVersion") : null;
+
   const { sendQuotationSentEmail } = await import(
     "@/lib/email/templates/quotation-sent"
   );
@@ -2800,6 +2826,12 @@ async function sendQuotationCreatedEmail(
     pdfBytes,
     pdfFileName: `${quoteCode || "quotation"}.pdf`.replace(/[^a-z0-9.\-]+/gi, "-"),
   });
+  if (followUpRef) await adminDb.runTransaction(async tx => {
+    const current=await tx.get(followUpRef);
+    if(current.get("businessId")===businessId && current.get("status")==="sent" && current.get("sophieFollowUpEnabled")===true && current.get("sophieFollowUpVersion")===followUpVersion && !current.get("customerDecision"))
+      tx.update(followUpRef,quotationFollowUpFields(true,true));
+  });
+
 }
 
 /**
@@ -2810,8 +2842,9 @@ async function sendQuotationCreatedEmail(
 export async function deleteBusinessQuotation(
   businessId: string,
   quotationId: string,
+  deleteSeries = false,
 ): Promise<
-  | { ok: true; quotation: QuotationDetail }
+  | { ok: true; quotation: QuotationDetail; deletedIds?: string[] }
   | { ok: false; status: number; error: string }
 > {
   const id = quotationId.trim();
@@ -2820,6 +2853,41 @@ export async function deleteBusinessQuotation(
   }
 
   const quotationRef = adminDb.collection(QUOTATION_COLLECTION).doc(id);
+  if (deleteSeries) {
+    return adminDb.runTransaction(async (transaction) => {
+      const current = await transaction.get(quotationRef);
+      const data = current.data();
+      if (!data || data.businessId !== businessId) return { ok: false, status: 404, error: "Quotation not found." };
+      const quotation = mapQuotationDoc(current.id, data);
+      if (!quotation.inspectionRequestId) return { ok: false, status: 409, error: "Quotation has no linked request." };
+      const requests = adminDb.collection(REQUESTS_COLLECTION);
+      const linkedRequest = await transaction.get(requests.doc(quotation.inspectionRequestId));
+      const linkedBooking = linkedRequest.get("businessId") === businessId ? linkedRequest.get("bookingId") : null;
+      const links = await readSeriesRequestLinks(
+        transaction, businessId, quotation.bookingId ?? linkedBooking, quotation.inspectionRequestId,
+      );
+      if (!links) return { ok: false, status: 409, error: "This quotation is no longer linked to a recurring series." };
+      const ids = [...links.keys()];
+      const quotations = adminDb.collection(QUOTATION_COLLECTION).where("businessId", "==", businessId);
+      const [groups, mirrors] = await Promise.all([
+        Promise.all(ids.map((requestId) => transaction.get(quotations.where("inspectionRequestId", "==", requestId)))),
+        transaction.getAll(...ids.map((requestId) => requests.doc(requestId))),
+      ]);
+      const records = groups.flatMap((group, index) => {
+        const mirror = mirrors[index];
+        const requestBooking = mirror.get("businessId") === businessId ? mirror.get("bookingId") : null;
+        return group.docs.filter((record) => links.get(ids[index])?.has(record.get("bookingId") || requestBooking));
+      });
+      const deleted = new Set(records.map((record) => record.id));
+      for (const record of records) transaction.delete(record.ref);
+      for (const mirror of mirrors) {
+        if (mirror.get("businessId") === businessId && deleted.has(mirror.get("quotation.id"))) {
+          transaction.update(mirror.ref, { quotation: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() });
+        }
+      }
+      return { ok: true, quotation, deletedIds: [...deleted] };
+    });
+  }
   const quotationSnap = await quotationRef.get();
   if (!quotationSnap.exists) {
     return { ok: false, status: 404, error: "Quotation not found." };

@@ -333,6 +333,43 @@ export async function computeCapacityUnavailableSessions(
   return unavailable;
 }
 
+/**
+ * For each date in the range (at most 31 days): whether the morning and afternoon sessions exist inside
+ * the working hours, and whether every hourly slot in them is at inspection-request capacity. One load
+ * for the whole range. Used to suggest free times for a new request (lib/ai/email/free-sessions.ts).
+ * It says nothing about open days or closed dates: the caller applies those.
+ */
+export async function computeRequestSessionDays(
+  businessId: string,
+  fromDate: string,
+  toDate: string,
+): Promise<{ date: string; sessions: { timeRange: InspectionTimeRange; exists: boolean; full: boolean }[] }[]> {
+  if (!isIsoDate(fromDate) || !isIsoDate(toDate) || fromDate > toDate) return [];
+  const snap = await adminDb.collection("businesses").doc(businessId).get();
+  const businessData = snap.exists ? (snap.data() ?? {}) : {};
+  const capacity = parseSlotCapacityFromBusiness(businessData);
+  const workingHours = parseWorkingHoursFromBusiness(businessData);
+  const [requestsSnap, jobsSnap, personalEvents] = await Promise.all([
+    adminDb.collection(REQUESTS_COLLECTION).where("businessId", "==", businessId).get(),
+    adminDb.collection(JOBS_COLLECTION).where("businessId", "==", businessId).get(),
+    listPersonalCalendarEvents(businessId),
+  ]);
+  const days: { date: string; sessions: { timeRange: InspectionTimeRange; exists: boolean; full: boolean }[] }[] = [];
+  let cursor = fromDate;
+  for (let count = 0; cursor <= toDate && count < 31; count += 1) {
+    const slots = buildHourSlotOccupancyForDate(cursor, capacity, workingHours, requestsSnap, jobsSnap, personalEvents);
+    days.push({
+      date: cursor,
+      sessions: TIME_RANGES.map((timeRange) => {
+        const inSession = slots.filter((slot) => hourSession(slot.startTime) === timeRange);
+        return { timeRange, exists: inSession.length > 0, full: isSessionFullyBookedForRequests(slots, timeRange) };
+      }),
+    });
+    cursor = addDaysIso(cursor, 1);
+  }
+  return days;
+}
+
 export function rangeOverlapsFullSlots(
   slots: HourSlotOccupancy[],
   startTime: string,

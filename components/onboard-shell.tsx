@@ -37,13 +37,17 @@ const STEP_COPY: Record<
   },
   plan: {
     title: "Choose your plan",
-    description: "Select a subscription plan for your trade business.",
+    description: "Choose an AI Agent package with software included free, or software only.",
   },
 };
 
 export function OnboardShell() {
   const searchParams = useSearchParams();
   const initialPlanId = searchParams.get("planId")?.trim() || undefined;
+  // A Sales sign-up link (?salesRef=<lead id>) links the new business to its Sales lead.
+  const salesRef = /^[a-f0-9]{64}$/.test(searchParams.get("salesRef")?.trim() ?? "")
+    ? searchParams.get("salesRef")!.trim()
+    : undefined;
   const [step, setStep] = useState(1);
   const [stepKey, setStepKey] = useState<OnboardingStepKey>("business");
   const [steps, setSteps] = useState<OnboardingStepInfo[]>(ONBOARDING_WIZARD_STEPS);
@@ -172,6 +176,7 @@ export function OnboardShell() {
             submitLabel="Finish & sign in"
             onStepChange={handleStepChange}
             initialPlanId={initialPlanId}
+            salesRef={salesRef}
           />
         </section>
       </main>

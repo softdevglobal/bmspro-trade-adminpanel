@@ -15,7 +15,7 @@ function cleanCheckoutParamsFromUrl() {
 type ConfirmResult = {
   ok?: boolean;
   alreadyFulfilled?: boolean;
-  type?: "sms_topup" | "subscription" | "skipped";
+  type?: "sms_topup" | "subscription" | "software_upgrade" | "skipped";
   balance?: BusinessSmsBalance;
   error?: string;
 };
@@ -69,7 +69,9 @@ export function useStripeCheckoutReturn(options?: {
 }) {
   const { user } = useAuth();
   const optionsRef = useRef(options);
-  optionsRef.current = options;
+  useEffect(() => {
+    optionsRef.current = options;
+  }, [options]);
 
   useEffect(() => {
     if (!user) return;

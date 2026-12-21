@@ -17,7 +17,7 @@ export async function GET(request: Request) {
 
   const [catalog, plans] = await Promise.all([
     getTenantPackageUsageCatalog(),
-    listSubscriptionPlans({ includeInactive: true, includeHidden: true }),
+    listSubscriptionPlans({ includeAi: true, includeInactive: true, includeHidden: true }),
   ]);
 
   return NextResponse.json({

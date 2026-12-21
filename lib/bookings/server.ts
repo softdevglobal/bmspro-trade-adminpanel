@@ -1,3 +1,4 @@
+import {updateVisitVersioned, visitVersion} from "@/lib/scheduling/visit-version";
 import "server-only";
 
 import { mapBookingDoc } from "@/lib/bookings/map-booking-doc";
@@ -58,7 +59,7 @@ import {
   resolveBusinessOwnerUid,
   sendStaffMobilePush,
 } from "@/lib/notifications/push";
-import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { FieldValue, Timestamp, type Transaction } from "firebase-admin/firestore";
 import { sortBookingsNewestFirst } from "@/lib/bookings/map-booking-doc";
 import type { BookingStatus } from "@/lib/bookings/types";
 import {
@@ -434,6 +435,7 @@ export async function assignBusinessBooking(
   businessId: string,
   bookingId: string,
   assignment: InspectionAssignment,
+  expectedVersion?: string,
 ): Promise<
   | { ok: true; booking: BookingDetail }
   | { ok: false; status: number; error: string }
@@ -449,7 +451,7 @@ export async function assignBusinessBooking(
     return { ok: false, status: 403, error: "Job not found." };
   }
 
-  if (current.status !== "scheduled") {
+  if (current.status !== "scheduled" && !(expectedVersion && current.status === "awaiting")) {
     return {
       ok: false,
       status: 400,
@@ -457,10 +459,10 @@ export async function assignBusinessBooking(
     };
   }
 
-  await ref.update({
+  if (!await updateVisitVersioned(ref, snap, {
     assignedTo: assignment,
     updatedAt: FieldValue.serverTimestamp(),
-  });
+  }, expectedVersion)) return { ok: false, status: 409, error: "This job changed. Prepare it again before confirming." };
   // A visit scoped as NDIS work is checked again for its new worker.
   if (current.ndisScope?.serviceScope === "ndis") {
     await recheckVisitNdisScopeSafe(businessId, bookingId, "assignment");
@@ -496,6 +498,7 @@ export async function validateBusinessBookingSchedule(
     endTime: string;
     notifyCustomer?: boolean;
     skipCareplus?: boolean;
+    expectedVersion?: string;
   },
 ): Promise<
   | { ok: true; booking: BookingDetail }
@@ -612,6 +615,7 @@ export async function updateBusinessBookingSchedule(
     endTime: string;
     notifyCustomer?: boolean;
     skipCareplus?: boolean;
+    expectedVersion?: string;
   },
 ): Promise<
   | { ok: true; booking: BookingDetail }
@@ -631,6 +635,9 @@ export async function updateBusinessBookingSchedule(
         !["awaiting", "scheduled", "ongoing"].includes(currentBooking.status)
       ) {
         throw new Error("BOOKING_CHANGED");
+      }
+      if (input.expectedVersion && visitVersion(currentSnap) !== input.expectedVersion) {
+        throw new Error("VERSION_CHANGED");
       }
       const lockRef = jobCapacityLockRef(businessId, input.slot.date);
       await transaction.get(lockRef);
@@ -659,6 +666,7 @@ export async function updateBusinessBookingSchedule(
       }
       transaction.set(lockRef, { updatedAt: FieldValue.serverTimestamp() }, { merge: true });
       transaction.update(ref, {
+        ...(input.expectedVersion && currentBooking.status === "awaiting" ? { status: "scheduled" } : {}),
         scheduledSlot: input.slot,
         scheduledStartTime: input.startTime,
         scheduledEndTime: input.endTime,
@@ -682,6 +690,9 @@ export async function updateBusinessBookingSchedule(
     }
     if (error instanceof Error && error.message.startsWith("STAFF_CONFLICT:")) {
       return { ok: false, status: 409, error: error.message.slice("STAFF_CONFLICT:".length) };
+    }
+    if (error instanceof Error && error.message === "VERSION_CHANGED") {
+      return { ok: false, status: 409, error: "This job changed. Prepare it again before confirming." };
     }
     if (error instanceof Error && error.message === "BOOKING_CHANGED") {
       return { ok: false, status: 409, error: "This job changed while it was being rescheduled. Reload and try again." };
@@ -712,6 +723,30 @@ export async function updateBusinessBookingSchedule(
     ok: true,
     booking,
   };
+}
+
+/**
+ * Side effects after Sophie moves a job inside her own transaction: the same customer
+ * notice and CarePlus update as an owner reschedule, plus a staff push when reassigned.
+ */
+export async function finishAiJobReschedule(
+  businessId: string,
+  bookingId: string,
+  reassigned: boolean,
+): Promise<BookingDetail | null> {
+  const booking = await getBusinessBooking(businessId, bookingId);
+  if (!booking) return null;
+  const summary = await loadBusinessSummary(businessId);
+  await notifyCustomerOfJobRescheduled(booking, summary);
+  await enqueueCareplusActivitySafe(
+    {
+      ...booking,
+      amendmentReason: `Rescheduled by Sophie to ${booking.scheduledSlot?.date ?? ""} ${booking.scheduledStartTime ?? ""}–${booking.scheduledEndTime ?? ""}.`,
+    },
+    "activity.scheduled",
+  );
+  if (reassigned) await notifyStaffOfJobAssignment(booking);
+  return booking;
 }
 
 async function loadBusinessSummary(businessId: string): Promise<{
@@ -1264,11 +1299,31 @@ export async function completeBusinessBooking(
   const summary = await loadBusinessSummary(businessId);
   await notifyCustomerOfJobCompleted(booking, summary);
   await enqueueCareplusJobCompletedSafe(booking);
+  // A return visit for a complaint: its case moves to follow-up and the owner is told (Sophie email, step 9).
+  if (updated.data()?.returnVisit === true) {
+    await noteReturnVisitCompletedSafe(businessId, booking.id);
+  }
 
   return {
     ok: true,
     booking,
   };
+}
+
+/** Best effort: the job is already completed, so a failure here is only logged. */
+async function noteReturnVisitCompletedSafe(businessId: string, jobId: string): Promise<void> {
+  try {
+    const [{ noteReturnVisitCompleted }, push] = await Promise.all([
+      import("@/lib/ai/email/complaints/follow-up"),
+      import("@/lib/notifications/push"),
+    ]);
+    await noteReturnVisitCompleted(adminDb, { businessId, jobId }, async (id, message) => {
+      const ownerUid = await push.resolveBusinessOwnerUid(id);
+      if (ownerUid) await push.sendOwnerMobilePush({ ownerUid, ...message });
+    });
+  } catch (error) {
+    console.error("[bookings] return visit follow-up failed", (error as Error)?.name);
+  }
 }
 
 function normalizeCompletionPhotoUrls(raw: unknown): string[] {
@@ -1351,6 +1406,7 @@ export type CreateDirectJobInput = {
   endTime: string;
   estimatedDurationMinutes: number;
   additionalJobDays?: InspectionSlot[];
+  jobPreferredSlots?: InspectionSlot[];
   note?: string | null;
   instructionDescription?: string | null;
   instructionTasks?: string[];
@@ -1365,6 +1421,11 @@ export type CreateDirectJobInput = {
   };
   skipCustomerNotify?: boolean;
   skipStaffNotify?: boolean;
+  /** Voice intake: never create an account without consent; use this verified reference or none. */
+  skipCustomerAccount?: boolean;
+  customerId?: string | null;
+  /** Runs first inside the write transaction; throw to abort when the plan is no longer valid. */
+  verifyInTransaction?: (transaction: Transaction) => Promise<void>;
 };
 
 type DirectJobSeriesOccurrence = {
@@ -1522,8 +1583,8 @@ export async function createDirectJob(
   const finalPriceAud = priceAud;
   const balanceDueAud = finalPriceAud;
 
-  let customerId: string | null = null;
-  try {
+  let customerId: string | null = input.skipCustomerAccount ? input.customerId ?? null : null;
+  if (!input.skipCustomerAccount) try {
     const businessSnap = await adminDb.collection("businesses").doc(businessId).get();
     const businessData = businessSnap.data() ?? {};
     const account = await ensureCustomerAccount({
@@ -1586,6 +1647,7 @@ export async function createDirectJob(
     address: input.address,
     preferredSlots: [],
     ownerProposedSlots: [],
+    ...(input.jobPreferredSlots ? { jobPreferredSlots: input.jobPreferredSlots } : {}),
     adminJobPreferredSlots: input.additionalJobDays ?? [],
     jobProposedSlots: input.additionalJobDays ?? [],
     scheduledSlot: input.slot,
@@ -1767,6 +1829,7 @@ export async function createDirectJob(
     .map((date) => jobCapacityLockRef(businessId, date));
   try {
     await adminDb.runTransaction(async (transaction) => {
+      await input.verifyInTransaction?.(transaction);
       // Every job writer reads and updates this date lock. Firestore retries a
       // competing transaction, which then sees the newly committed job before
       // checking capacity again.
@@ -1928,6 +1991,116 @@ export async function createDirectJob(
   }
 
   return { ok: true, booking, request };
+}
+
+/**
+ * A voice job Sophie could not confirm: a completed request plus an accepted
+ * quotation awaiting a job, holding the caller's preferred job days. It appears
+ * on the owner's request drawer under "Create job", like an accepted quote,
+ * so the owner schedules it with the existing flow. No booking is created.
+ */
+export async function createPendingJobRequest(
+  businessId: string,
+  input: {
+    serviceId: string;
+    customer: InspectionCustomer;
+    customerId: string | null;
+    address: InspectionAddress;
+    customerNotes: string | null;
+    preferredSlots: InspectionSlot[];
+    reason: string;
+  },
+): Promise<
+  | { ok: true; request: InspectionRequestDetail }
+  | { ok: false; error: string }
+> {
+  const service = await lookupBusinessServiceForJob(businessId, input.serviceId);
+  if (!service) return { ok: false, error: "Selected service is no longer available." };
+  const now = FieldValue.serverTimestamp();
+  const inspectionRef = adminDb.collection(REQUESTS_COLLECTION).doc();
+  const quotationRef = adminDb.collection(QUOTATION_COLLECTION).doc();
+  const [requestCode, quotationCode] = await Promise.all([
+    allocateInspectionRequestCode(),
+    allocateQuotationCode(businessId),
+  ]);
+  const lineItems: QuotationLineItem[] = [
+    { name: service.name, priceAud: 0, quantity: 1, description: "Agreed work" },
+  ];
+  const quotationSummary = {
+    id: quotationRef.id,
+    quotationCode,
+    finalPriceAud: 0,
+    subtotalAud: 0,
+    balanceDueAud: 0,
+    pdfUrl: null,
+    status: "sent",
+    customerDecision: "accepted",
+    customerDecisionAt: now,
+    createdAt: now,
+  };
+  await adminDb.runTransaction(async (transaction) => {
+    transaction.set(inspectionRef, {
+      id: inspectionRef.id,
+      businessId,
+      requestCode,
+      status: "completed",
+      requestType: "existing_service",
+      serviceId: input.serviceId,
+      serviceName: service.name,
+      serviceBusinessType: service.businessType,
+      customRequest: null,
+      customer: input.customer,
+      customerId: input.customerId,
+      createdSource: "call_center",
+      sophieJobRequest: true,
+      sophieJobReviewReason: input.reason,
+      address: input.address,
+      preferredSlots: [],
+      ownerProposedSlots: [],
+      jobPreferredSlots: input.preferredSlots,
+      adminJobPreferredSlots: [],
+      jobProposedSlots: [],
+      scheduledSlot: null,
+      assignedTo: null,
+      customerNotes: input.customerNotes,
+      budgetAud: null,
+      quotation: quotationSummary,
+      bookingStatus: "awaiting",
+      bookingStatusAt: now,
+      createdAt: now,
+      updatedAt: now,
+    });
+    transaction.set(quotationRef, {
+      quotationCode,
+      businessId,
+      inspectionRequestId: inspectionRef.id,
+      serviceTitle: service.name,
+      serviceDescription: null,
+      customer: input.customer,
+      address: input.address,
+      lineItems: serializeLineItemsForFirestore(lineItems),
+      subtotalAud: 0,
+      finalPriceAud: 0,
+      balanceDueAud: 0,
+      imageUrls: [],
+      notes: input.customerNotes,
+      paymentInstructions: null,
+      termsAndConditions: null,
+      discountAud: 0,
+      depositRequest: null,
+      validUntil: null,
+      status: "sent",
+      customerDecision: "accepted",
+      customerDecisionAt: now,
+      bookingStatus: "awaiting",
+      bookingStatusAt: now,
+      createdBy: "sophie",
+      createdAt: now,
+      updatedAt: now,
+    });
+  });
+  const snap = await inspectionRef.get();
+  return { ok: true, request: mapInspectionDoc(snap.id, snap.data() ?? {}) };
 }
 
 function seriesSortKey(booking: BookingDetail): string {
@@ -2214,12 +2387,13 @@ async function clearBookingMirrors(
   await batch.commit();
 }
 
-/** Permanently removes a job and clears its mirrors on the linked request. */
+/** Permanently removes a job or its series and clears the linked booking mirrors. */
 export async function deleteBusinessBooking(
   businessId: string,
   bookingId: string,
+  deleteSeries = false,
 ): Promise<
-  | { ok: true; booking: BookingDetail }
+  | { ok: true; booking: BookingDetail; deletedIds: string[] }
   | { ok: false; status: number; error: string }
 > {
   const id = bookingId.trim();
@@ -2227,33 +2401,48 @@ export async function deleteBusinessBooking(
     return { ok: false, status: 400, error: "Job is required." };
   }
 
-  const ref = adminDb.collection(JOBS_COLLECTION).doc(id);
-  const snap = await ref.get();
-  if (!snap.exists) {
-    return { ok: false, status: 404, error: "Job not found." };
-  }
+  const jobs = adminDb.collection(JOBS_COLLECTION);
+  const result = await adminDb.runTransaction(async (transaction) => {
+    const snap = await transaction.get(jobs.doc(id));
+    const data = snap.data();
+    if (data?.businessId !== businessId) {
+      return { ok: false as const, status: 404, error: "Job not found." };
+    }
+    const booking = mapBookingDoc(snap.id, data);
+    if (deleteSeries && !booking.seriesId && !booking.recurrence) {
+      return { ok: false as const, status: 409, error: "This job is no longer part of a recurring series." };
+    }
+    const series = deleteSeries && booking.seriesId
+      ? await transaction.get(jobs.where("businessId", "==", businessId).where("seriesId", "==", booking.seriesId))
+      : null;
+    const visits = series?.docs ?? [snap];
+    for (const visit of visits) transaction.delete(visit.ref);
+    return {
+      ok: true as const,
+      booking,
+      deleted: visits.map((visit) => ({ id: visit.id, requestId: visit.get("inspectionRequestId") as unknown, visit: mapBookingDoc(visit.id, visit.data() ?? {}) })),
+    };
+  });
+  if (!result.ok) return result;
 
-  const booking = mapBookingDoc(snap.id, snap.data() ?? {});
-  if (booking.businessId !== businessId) {
-    return { ok: false, status: 404, error: "Job not found." };
-  }
-
-  await ref.delete();
-  if (booking.ndisScope?.serviceScope === 'ndis') {
-    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
-    await enqueueNdisVisitStatus(booking, 'deleted');
-  }
-
-  const requestId = booking.inspectionRequestId?.trim();
-  if (requestId) {
-    try {
-      await clearBookingMirrors(businessId, requestId, id);
-    } catch (error) {
-      console.error("[booking] request cleanup failed:", error);
+  // Each deleted visit scoped as NDIS work tells CarePlus it was deleted.
+  for (const { visit } of result.deleted) {
+    if (visit.ndisScope?.serviceScope === 'ndis') {
+      const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+      await enqueueNdisVisitStatus(visit, 'deleted');
     }
   }
 
-  return { ok: true, booking };
+  await Promise.all(result.deleted.map(async ({ id, requestId }) => {
+    if (typeof requestId !== "string" || !requestId.trim()) return;
+    try {
+      await clearBookingMirrors(businessId, requestId.trim(), id);
+    } catch (error) {
+      console.error("[booking] request cleanup failed:", error);
+    }
+  }));
+
+  return { ok: true, booking: result.booking, deletedIds: result.deleted.map((visit) => visit.id) };
 }
 
 /**
@@ -2264,6 +2453,7 @@ export async function deleteBusinessBooking(
 export async function cancelBusinessBooking(
   businessId: string,
   bookingId: string,
+  expectedVersion?: string,
 ): Promise<
   | { ok: true; booking: BookingDetail }
   | { ok: false; status: number; error: string }
@@ -2300,13 +2490,13 @@ export async function cancelBusinessBooking(
     };
   }
 
-  await ref.update({
+  if (!await updateVisitVersioned(ref, snap, {
     status: "cancelled",
     // Remember the pre-cancellation status so it can be restored on undo.
     cancelledFromStatus: current.status,
     cancelledAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
-  });
+  }, expectedVersion)) return { ok: false, status: 409, error: "This job changed. Prepare it again before confirming." };
 
   if (current.inspectionRequestId) {
     await Promise.all([

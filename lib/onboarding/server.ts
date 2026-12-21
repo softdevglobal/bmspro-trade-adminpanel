@@ -4,10 +4,12 @@ import { getStorageBucketName } from "@/lib/firebase/admin";
 import { trustedStorageObject } from "@/lib/security/file-types";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import "server-only";
+import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { inaccessibleInitialPassword, issueActivationLink } from "@/lib/auth/activation";
 import { parseSlotCapacityFromBusiness } from "@/lib/calendar/slot-capacity";
 import {
   DEFAULT_WORKING_HOURS,
+  parseOpenDays,
   parseWorkingHoursFromBusiness,
   type BusinessWorkingHours,
 } from "@/lib/calendar/working-hours";
@@ -181,6 +183,8 @@ async function createTenantWithOwnerAccount(
     source: TenantSource;
     createdByUid?: string | null;
     createdByEmail?: string | null;
+    /** A Sales lead id from the sign-up link (64 hex characters, already checked). */
+    salesLeadRef?: string | null;
   }
 ): Promise<CreateTenantResult> {
   try {
@@ -239,6 +243,7 @@ async function createTenantWithOwnerAccount(
           subscriptionValidityDays: selectedPlan.validityDays,
         })
       : {};
+    const salesLeadRef = await unclaimedSalesLeadRef(options.salesLeadRef);
     // The NDIS path is only recorded as a request here. A verified owner must
     // confirm it after activation; nothing is linked, enabled or charged.
     const ndisRequested = value.workspacePath === "ndis" && isNdisSetupEnabled();
@@ -256,17 +261,20 @@ async function createTenantWithOwnerAccount(
     }
     batch.set(
       businessRef,
-      businessDocument(businessRef, value, selectedPlan, {
-        ndisRequested,
-        status: options.status,
-        source: options.source,
-        ownerUid: uid,
-        bookingSlug,
-        createdByUid: options.createdByUid ?? null,
-        createdByEmail: options.createdByEmail ?? null,
-        tenantNumber,
-        subscriptionFields: { ...subscriptionFields.business, ...smsFields },
-      })
+      {
+        ...businessDocument(businessRef, value, selectedPlan, {
+          ndisRequested,
+          status: options.status,
+          source: options.source,
+          ownerUid: uid,
+          bookingSlug,
+          createdByUid: options.createdByUid ?? null,
+          createdByEmail: options.createdByEmail ?? null,
+          tenantNumber,
+          subscriptionFields: { ...subscriptionFields.business, ...smsFields },
+        }),
+        ...(salesLeadRef ? { salesLeadRef, salesLeadLinkSource: "signup_link", salesLeadLinkedAt: now } : {}),
+      }
     );
     batch.set(adminDb.collection("users").doc(uid), {
       uid,
@@ -397,6 +405,9 @@ export type BankTransferDetails = {
   accountNumber: string;
 };
 
+export type SophieCallingHours = { start: string; end: string; weekdaysOnly: boolean };
+export const DEFAULT_SOPHIE_CALLING_HOURS: SophieCallingHours = { start: "09:00", end: "17:00", weekdaysOnly: true };
+
 /** Reads a small profile for the current owner's business. */
 export type BusinessProfile = {
   businessName: string | null;
@@ -421,7 +432,20 @@ export type BusinessProfile = {
   slotCapacityInspectionRequests: number;
   /** Owner permission for Sophie to confirm assigned inspection requests. */
   sophieBookingAuthority: boolean;
+  /** Owner permission for Sophie to book, reschedule and cancel jobs by voice. */
+  sophieJobAuthority: boolean;
+  sophieTalkEnabled: boolean;
+  sophieAgentName: string;
+  sophieAgentVoice: string;
+  sophieLiveListenEnabled: boolean;
+  /** Owner permission for automatic missed-call callbacks. */
+  sophieMissedCallbacksEnabled: boolean;
+  /** Explicit business-owner permission for Sophie invoice calls. */
+  sophieInvoiceCallsEnabled: boolean;
+  sophieCallingHours: SophieCallingHours;
   workingHours: BusinessWorkingHours;
+  /** Open weekdays (0 = Sunday); null until the owner sets them. */
+  openDays: number[] | null;
   enabledModules: BusinessModuleSettings;
   /** Who covers the Stripe processing fee on customer payments. */
   feePayerMode: FeePayerMode;
@@ -515,7 +539,25 @@ export async function getBusinessProfile(
     slotCapacityInspectionRequests:
       parseSlotCapacityFromBusiness(data).maxInspectionsPerHour,
     sophieBookingAuthority: data.sophieBookingAuthority === true,
+    sophieTalkEnabled: data.sophieTalkEnabled === true,
+    sophieAgentName: agentName(data.sophieAgentName),
+    sophieAgentVoice: agentVoice(data.sophieAgentVoice),
+    sophieLiveListenEnabled: data.sophieLiveListenEnabled === true,
+    sophieMissedCallbacksEnabled: data.sophieMissedCallbacksEnabled === true,
+    sophieInvoiceCallsEnabled: data.sophieInvoiceCallsEnabled === true,
+    sophieCallingHours: (() => {
+      const hours = data.sophieCallingHours;
+      if (!hours || typeof hours !== "object") return DEFAULT_SOPHIE_CALLING_HOURS;
+      const value = hours as Record<string, unknown>;
+      const start = typeof value.start === "string" ? value.start : "";
+      const end = typeof value.end === "string" ? value.end : "";
+      const validTime = (time: unknown) => typeof time === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(time);
+      if (!validTime(start) || !validTime(end) || start >= end) return DEFAULT_SOPHIE_CALLING_HOURS;
+      return { start, end, weekdaysOnly: value.weekdaysOnly !== false };
+    })(),
+    sophieJobAuthority: data.sophieJobAuthority === true,
     workingHours: parseWorkingHoursFromBusiness(data),
+    openDays: parseOpenDays(data.openDays),
     enabledModules: parseBusinessModuleSettings(data),
     feePayerMode: parseFeePayerMode(data.feePayerMode),
     stripeConnectAccountId:
@@ -561,7 +603,9 @@ export async function updateBusinessProfile(
     slotCapacityJobs?: number;
     slotCapacityInspectionRequests?: number;
     sophieBookingAuthority?: boolean;
+    sophieJobAuthority?: boolean;
     workingHours?: BusinessWorkingHours;
+    openDays?: number[];
     enabledModules?: BusinessModuleSettings;
     feePayerMode?: FeePayerMode;
     bankTransferDetails?: BankTransferDetails | null;
@@ -644,8 +688,17 @@ export async function updateBusinessProfile(
     payload.sophieBookingAuthorityUpdatedAt = FieldValue.serverTimestamp();
   }
 
+  if ("sophieJobAuthority" in updates) {
+    payload.sophieJobAuthority = updates.sophieJobAuthority === true;
+    payload.sophieJobAuthorityUpdatedAt = FieldValue.serverTimestamp();
+  }
+
   if ("workingHours" in updates && updates.workingHours) {
     payload.workingHours = updates.workingHours;
+  }
+
+  if ("openDays" in updates && updates.openDays) {
+    payload.openDays = updates.openDays;
   }
 
   if ("enabledModules" in updates && updates.enabledModules) {
@@ -654,6 +707,7 @@ export async function updateBusinessProfile(
       quotations: updates.enabledModules.quotations,
       invoices: updates.enabledModules.invoices,
       jobs: updates.enabledModules.jobs,
+      expenses: updates.enabledModules.expenses,
     };
   }
 
@@ -681,6 +735,7 @@ export async function updateTenantModules(
       quotations: enabledModules.quotations,
       invoices: enabledModules.invoices,
       jobs: enabledModules.jobs,
+      expenses: enabledModules.expenses,
     },
     updatedAt: FieldValue.serverTimestamp(),
   });
@@ -885,8 +940,23 @@ export async function resolveAuditLogAccess(
   }
 }
 
+/**
+ * A lead id from a Sales sign-up link, kept only while no other business is linked to that lead.
+ * One lead links to one business; a second sign-up with the same link is created without the link.
+ */
+async function unclaimedSalesLeadRef(leadRef: string | null | undefined): Promise<string | null> {
+  if (!leadRef) return null;
+  try {
+    const taken = await adminDb.collection("businesses").where("salesLeadRef", "==", leadRef).limit(1).get();
+    return taken.empty ? leadRef : null;
+  } catch {
+    return null;
+  }
+}
+
 export async function registerSelfSignupTenant(
-  raw: Partial<OnboardingPayload>
+  raw: Partial<OnboardingPayload>,
+  extras: { salesLeadRef?: string | null } = {},
 ): Promise<CreateTenantResult> {
   const validated = validateOnboardingPayload(raw, { requirePassword: true });
   if (!validated.ok) {
@@ -906,6 +976,7 @@ export async function registerSelfSignupTenant(
     password,
     status: "pending_review",
     source: "self_signup",
+    salesLeadRef: extras.salesLeadRef ?? null,
   });
 }
 

@@ -1,3 +1,4 @@
+import {updateVisitVersioned, visitVersion} from "@/lib/scheduling/visit-version";
 import "server-only";
 import { createAiAssignedInspection, commitAiInspectionApproval } from "@/lib/team/ai-assignment-server";
 
@@ -19,6 +20,7 @@ import {
   sortInspectionRequestsNewestFirst,
 } from "@/lib/inspection/map-inspection-doc";
 import { getRequestDocument } from "@/lib/inspection/request-document";
+import { readSeriesRequestLinks } from "@/lib/bookings/series-records";
 import { REQUESTS_COLLECTION } from "@/lib/inspection/types";
 import {
   InspectionAssignment,
@@ -177,11 +179,27 @@ export async function createInspectionRequest(
     assignmentSource?: "sophie" | "customer_portal";
     /** Route handlers can schedule delivery after returning the saved result. */
     scheduleNotifications?: (task: () => Promise<void>) => void;
+    /**
+     * A fixed document id, for callers that may run twice (Sophie's email actions). When a request
+     * with this id already exists for the business it is returned as it is, and nobody is notified again.
+     */
+    requestId?: string;
+    /** Extra fields recording where the request came from, e.g. the email Sophie read. */
+    markers?: { sophieEmailTriageId: string; sophieEmailKind: "inspection_request" | "job_request" };
   },
 ): Promise<
-  | { ok: true; request: InspectionRequestDetail }
+  | { ok: true; request: InspectionRequestDetail; existing?: boolean }
   | { ok: false; error: string }
 > {
+  if (options.requestId) {
+    const existing = await adminDb.collection(REQUESTS_COLLECTION).doc(options.requestId).get();
+    if (existing.exists) {
+      const data = existing.data() ?? {};
+      if (data.businessId !== businessId) return { ok: false, error: "Request not found." };
+      return { ok: true, request: mapInspectionDoc(existing.id, data), existing: true };
+    }
+  }
+
   let serviceName: string | null = null;
   let serviceBusinessType: string | null = null;
 
@@ -194,7 +212,9 @@ export async function createInspectionRequest(
     serviceBusinessType = service.businessType;
   }
 
-  const ref = adminDb.collection(REQUESTS_COLLECTION).doc();
+  const ref = options.requestId
+    ? adminDb.collection(REQUESTS_COLLECTION).doc(options.requestId)
+    : adminDb.collection(REQUESTS_COLLECTION).doc();
   const now = FieldValue.serverTimestamp();
   const requestCode = await allocateInspectionRequestCode();
 
@@ -258,10 +278,11 @@ export async function createInspectionRequest(
     customerNotes: input.customerNotes,
     budgetAud: input.budgetAud,
     customerImageUrls: input.customerImageUrls,
+    ...(options.markers ?? {}),
     createdAt: now,
     updatedAt: now,
   };
-  if (options.autoAssignStaff && !schedule && input.serviceId) {
+  if (options.autoAssignStaff && !schedule && (input.serviceId || input.requestType === "custom_quote")) {
     await createAiAssignedInspection(adminDb, ref, record, options.assignmentSource ?? "sophie", options.autoConfirmStaff === true);
   } else {
     await ref.set(record);
@@ -269,6 +290,15 @@ export async function createInspectionRequest(
 
   const snap = await ref.get();
   const request = mapInspectionDoc(ref.id, snap.data() ?? {});
+
+  // Persist a deduplicated call intent after the inspection exists; never dial
+  // on this request or fail inspection creation because an alert is unavailable.
+  try {
+    const { queueOwnerInspectionCall } = await import("@/lib/ai/calls/owner-notifications");
+    await queueOwnerInspectionCall(businessId, request.id, { automatic: true });
+  } catch {
+    console.error("[owner-call-notification] Could not queue new inspection alert", { requestId: request.id });
+  }
 
   const notify = async () => {
     const summary = await loadBusinessSummary(businessId);
@@ -344,6 +374,7 @@ export async function applyOwnerAction(
   businessId: string,
   action: OwnerAction,
   audit: InspectionActionActor = SYSTEM_ACTOR,
+  expectedVersion?: string,
 ): Promise<
   | { ok: true; request: InspectionRequestDetail }
   | { ok: false; status: number; error: string }
@@ -357,6 +388,8 @@ export async function applyOwnerAction(
   if (!current || current.businessId !== businessId) {
     return { ok: false, status: 404, error: "Request not found." };
   }
+
+  if (expectedVersion && visitVersion(snap) !== expectedVersion) return { ok: false, status: 409, error: "This inspection changed. Prepare it again before confirming." };
 
   const updates: Record<string, unknown> = {
     updatedAt: FieldValue.serverTimestamp(),
@@ -435,7 +468,7 @@ export async function applyOwnerAction(
     }
     if (typeof action.note === "string") updates.ownerNote = action.note;
   } else if (action.type === "assign") {
-    if (current.status !== "scheduled") {
+    if (current.status !== "scheduled" && !(expectedVersion && ["pending", "owner_proposed"].includes(current.status))) {
       return {
         ok: false,
         status: 400,
@@ -562,7 +595,7 @@ export async function applyOwnerAction(
     const saved = await commitAiInspectionApproval(adminDb, ref, snap.updateTime!, updates);
     if (!saved) return { ok: false, status: 409, error: "The assigned inspector's availability or this request changed. Review staff and visit time before confirming." };
   } else {
-    await ref.update(updates);
+    if (!await updateVisitVersioned(ref, snap, updates, expectedVersion)) return { ok: false, status: 409, error: "This inspection changed. Prepare it again before confirming." };
   }
 
   if (action.type === "mark_awaiting_decision") {
@@ -1106,8 +1139,9 @@ export async function customerRejectJobProposedSlots(
 export async function deleteBusinessInspectionRequest(
   businessId: string,
   requestId: string,
+  options?: { pendingCallJobOnly?: true; deleteSeries?: true },
 ): Promise<
-  | { ok: true; request: InspectionRequestDetail }
+  | { ok: true; request: InspectionRequestDetail; deletedIds?: string[] }
   | { ok: false; status: number; error: string }
 > {
   const id = requestId.trim();
@@ -1118,6 +1152,59 @@ export async function deleteBusinessInspectionRequest(
   const snap = await getRequestDocument(id);
   if (!snap) {
     return { ok: false, status: 404, error: "Request not found." };
+  }
+
+  if (options?.deleteSeries) {
+    return adminDb.runTransaction(async (transaction) => {
+      const current = await transaction.get(snap.ref);
+      const data = current.data();
+      if (!data || data.businessId !== businessId) return { ok: false, status: 404, error: "Request not found." };
+      const request = mapInspectionDoc(current.id, data);
+      const links = await readSeriesRequestLinks(transaction, businessId, request.bookingId, request.id);
+      if (!links) return { ok: false, status: 409, error: "This request is no longer linked to a recurring series." };
+      const requests = adminDb.collection(REQUESTS_COLLECTION);
+      const siblings = [...links.keys()].filter((id) => id !== request.id).map((id) => requests.doc(id));
+      const records = siblings.length ? [current, ...await transaction.getAll(...siblings)] : [current];
+      const owned = records.filter((record) =>
+        record.get("businessId") === businessId && links.get(record.id)?.has(record.get("bookingId")));
+      for (const record of owned) transaction.delete(record.ref);
+      return { ok: true, request, deletedIds: owned.map((record) => record.id) };
+    });
+  }
+
+  if (options?.pendingCallJobOnly) {
+    return adminDb.runTransaction(async (transaction) => {
+      const current = await transaction.get(snap.ref);
+      const data = current.data();
+      if (!data || data.businessId !== businessId) {
+        return { ok: false, status: 404, error: "Request not found." };
+      }
+      const request = mapInspectionDoc(current.id, data);
+      if (!request.sophieJobRequest || request.status !== "completed" ||
+          request.bookingStatus !== "awaiting" || request.bookingId) {
+        return { ok: false, status: 409, error: "This request is no longer a call job awaiting scheduling." };
+      }
+      const linkedInvoiceError = { ok: false as const, status: 409, error: "This request has a linked invoice. Review it before deleting the request." };
+      if (request.invoice) return linkedInvoiceError;
+
+      const quotationId = request.quotation?.id;
+      if (quotationId) {
+        const quotationRef = adminDb.collection("quotations").doc(quotationId);
+        const invoiceRef = adminDb.collection("invoices").doc(quotationId);
+        const [quotation, invoice] = await transaction.getAll(quotationRef, invoiceRef);
+        if (invoice.exists) return linkedInvoiceError;
+        if (quotation.exists) {
+          const quote = quotation.data();
+          if (quote?.businessId !== businessId || quote.inspectionRequestId !== request.id ||
+              quote.createdBy !== "sophie" || quote.bookingId) {
+            return { ok: false, status: 409, error: "This request has a linked quotation that needs review before deletion." };
+          }
+          transaction.delete(quotationRef);
+        }
+      }
+      transaction.delete(current.ref);
+      return { ok: true, request };
+    });
   }
 
   const data = snap.data();

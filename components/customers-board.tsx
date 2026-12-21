@@ -1,9 +1,13 @@
 "use client";
 
-import { CustomerFormModal } from "@/components/customer-form-modal";
-import { consumeOpenCustomerForm, OPEN_CUSTOMER_FORM_EVENT, type OpenCustomerRequest } from "@/lib/ai/owner-call/owner-customer";
-import { CUSTOMERS_CHANGED_EVENT } from "@/lib/customer/form";
 import { CareplusCaptureShortcut } from "@/components/careplus-capture-shortcut";
+import { CustomerFormModal } from "@/components/customer-form-modal";
+import {
+  consumeOpenCustomerForm,
+  OPEN_CUSTOMER_FORM_EVENT,
+  type OpenCustomerRequest,
+} from "@/lib/ai/owner-call/owner-customer";
+import { CUSTOMERS_CHANGED_EVENT } from "@/lib/customer/form";
 import { InspectionRequestCode } from "@/components/inspection-request-code";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBookings } from "@/lib/bookings/use-bookings";
@@ -596,8 +600,8 @@ export function CustomersBoard() {
               No customers yet
             </p>
             <p className="mt-1 font-body text-body-md text-on-surface-variant">
-              Add a customer using the button above, or when they submit a request or you
-              import them from Settings.
+              Add a customer with the button above, or customers appear here
+              when they submit a request or you import them from Settings.
             </p>
           </div>
         ) : (
@@ -620,11 +624,25 @@ export function CustomersBoard() {
         bookingById={bookingById}
         invoiceByRequestId={invoiceByRequestId}
         onClose={() => setSelectedId(null)}
-        onEdit={selectedProfile ? () => { setSelectedId(null); setFormTarget({ mode: "edit", customer: selectedProfile }); } : undefined}
+        onEdit={
+          selectedProfile
+            ? () => {
+                setSelectedId(null);
+                setFormTarget({ mode: "edit", customer: selectedProfile });
+              }
+            : undefined
+        }
       />
-      {activeTarget && <CustomerFormModal key={activeTarget.mode === "edit" ? activeTarget.customer.uid : "add"}
-        customer={activeTarget.mode === "edit" ? activeTarget.customer : null} existing={registeredCustomers}
-        onClose={closeForm} onSaved={() => { void loadRegisteredCustomers(); }} />}
+
+      {activeTarget ? (
+        <CustomerFormModal
+          key={activeTarget.mode === "edit" ? activeTarget.customer.uid : "add"}
+          customer={activeTarget.mode === "edit" ? activeTarget.customer : null}
+          existing={registeredCustomers}
+          onClose={closeForm}
+          onSaved={() => { void loadRegisteredCustomers(); }}
+        />
+      ) : null}
     </>
   );
 }
@@ -731,6 +749,7 @@ function CustomerPreviewDrawer({
               bookingById={bookingById}
               invoiceByRequestId={invoiceByRequestId}
               onClose={onClose}
+              onEdit={onEdit}
             />
           </motion.aside>
         </motion.div>
@@ -763,10 +782,19 @@ function CustomerPreviewContent({
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-outline-variant/60 px-4 py-3 sm:px-5">
-        {onEdit && <button type="button" onClick={onEdit} className="ml-auto rounded-lg border border-outline-variant px-3 py-1.5 text-sm font-semibold">Edit</button>}
         <p className="font-body text-[12px] font-bold uppercase tracking-wider text-on-surface-variant">
           Customer preview
         </p>
+        {onEdit ? (
+          <button
+            type="button"
+            onClick={onEdit}
+            className="ml-auto mr-1 flex items-center gap-1.5 rounded-lg border border-outline-variant px-3 py-1.5 font-body text-[13px] font-semibold text-on-surface hover:bg-surface-container-high"
+          >
+            <span className="material-symbols-outlined text-[18px]">edit</span>
+            Edit
+          </button>
+        ) : null}
         <button
           type="button"
           onClick={onClose}

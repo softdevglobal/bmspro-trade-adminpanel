@@ -489,6 +489,11 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
+    // AI test catalogue is accessed through authenticated backend APIs only.
+    match /ai_subscription_plans/{planId} {
+      allow read, write: if false;
+    }
+
     // SMS package catalog — public read for onboarding; writes via Admin SDK.
     match /sms_packages/{packageId} {
       allow read: if true;
@@ -550,15 +555,54 @@ service cloud.firestore {
       ];
     }
 
+    // Sophie's background engine (the event queue and the audit log of what she
+    // did or would do) and her email data (settings, private and blocked
+    // senders). Written by the server, read through owner-only APIs.
+    function isSophieServerCollection() {
+      return request.path[3] in [
+        'ai_agent_events',
+        'ai_agent_actions',
+        'ai_email_settings',
+        'ai_email_private_senders',
+        'ai_email_blocked_senders',
+        'ai_email_triage',
+        'ai_email_examples',
+        'ai_email_decisions',
+        'ai_email_summaries',
+        'ai_email_rules',
+        'ai_email_kinds',
+        'ai_email_reply_threads',
+        'ai_email_reply_optouts',
+        'ai_email_style_samples',
+        'ai_complaint_cases',
+        'ai_staff_questions',
+        'ai_reply_templates',
+        'ai_reply_samples',
+        'email_bill_items'
+      ];
+    }
+
     function isAdminSdkOnlyCollection() {
-      return isCareplusCollection()
+      return request.path[3] in ['ai_subscription_plans', 'software_upgrade_checkouts', 'software_upgrade_invoices', 'ai_stripe_sandbox_checkouts', 'ai_stripe_sandbox_events', 'ai_stripe_sandbox_subscriptions', 'ai_usage_accounts', 'internal_trade_sales_leads', 'internal_sales_suppression', 'internal_sales_outbound_leases', 'ai_agent_link_actions', 'ai_agent_link_outbox']
+        || isCareplusCollection()
         || isEmailIntegrationCollection()
-        || request.path[3] in ['document_counters', 'participant_onboarding', 'account_activations', 'security_rate_limits', 'payment_checkout_sessions', 'payment_checkout_targets', 'payment_receipts', 'attendance_sessions', 'aiAssignmentGuards'];
+        || isSophieServerCollection()
+        || request.path[3] in ['document_counters', 'participant_onboarding', 'account_activations', 'security_rate_limits', 'payment_checkout_sessions', 'payment_checkout_targets', 'payment_receipts', 'attendance_sessions', 'aiAssignmentGuards', 'ai_voice_submissions', 'ai_did_mappings', 'ai_did_recording_periods', 'missed_call_read_states', 'missed_call_callback_states', 'ai_knowledge_sources', 'ai_knowledge_chunks', 'ai_knowledge_uploads', 'ai_unanswered_questions', 'ai_call_logs', 'ai_scheduled_callbacks', 'ai_invoice_call_attempts', 'ai_quotation_followup_calls', 'ai_knowledge_search_logs', 'ai_owner_service_drafts', 'ai_owner_pending_changes', 'ai_owner_call_settings'];
     }
 
     // Super admins can access remaining collections in the admin portal.
     match /{document=**} {
-      allow read, write: if isSuperAdmin() && !isAdminSdkOnlyCollection() && hasAccountAccess();
+      allow read: if isSuperAdmin() && !isAdminSdkOnlyCollection() && hasAccountAccess();
+      allow write: if isSuperAdmin() && !isAdminSdkOnlyCollection() && hasAccountAccess()
+        && !changesSophieVoicePermissions();
+    }
+
+    function changesSophieVoicePermissions() {
+      let permissionFields = ['sophieTalkEnabled', 'sophieLiveListenEnabled'];
+      return request.path[3] == 'businesses' && request.resource != null
+        && (resource == null
+          ? request.resource.data.keys().hasAny(permissionFields)
+          : request.resource.data.diff(resource.data).affectedKeys().hasAny(permissionFields));
     }
   }
 }

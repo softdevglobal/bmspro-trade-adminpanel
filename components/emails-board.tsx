@@ -2,23 +2,33 @@
 
 import { EmailConnectionSettings } from "@/components/email-connection-settings";
 import { EmailSendRow } from "@/components/email-send-row";
+import { ComplaintHistory } from "@/components/complaint-case-card";
+import { EmailSophieQueue, useSophieEmailAvailable } from "@/components/email-sophie-queue";
 import { MailboxPanel } from "@/components/mailbox-panel";
+import { emailsBoardVoice, type EmailsBoardState } from "@/lib/ai/owner-call/owner-email";
 import { useAuth } from "@/lib/auth/auth-context";
+import { usePageVisible } from "@/lib/notifications/use-page-visible";
 import {
   emailApi,
   PENDING_EMAIL_STATUSES,
   useEmailSending,
 } from "@/lib/email-integration/client";
 import type { EmailSendHistoryItem } from "@/lib/email-integration/types";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 type EmailFilter = "all" | "attention" | "in_progress" | "accepted";
-type EmailTab = "mailbox" | "log";
+type EmailTab = "mailbox" | "log" | "sophie" | "complaints";
 
 const TABS: { value: EmailTab; label: string; icon: string }[] = [
   { value: "mailbox", label: "Mailbox", icon: "mail" },
   { value: "log", label: "Send log", icon: "receipt_long" },
 ];
+/** Shown when Sophie's email sorting is switched on for the platform. */
+const SOPHIE_TAB = { value: "sophie" as const, label: "Sophie", icon: "smart_toy" };
+/** Finished complaint cases (resolved or closed), read only. Shown with Sophie's tab. */
+const COMPLAINTS_TAB = { value: "complaints" as const, label: "Complaints", icon: "report" };
 
 const FILTERS: { value: EmailFilter; label: string }[] = [
   { value: "all", label: "All" },
@@ -36,7 +46,9 @@ const EMPTY_MESSAGES: Record<EmailFilter, string> = {
 
 /** Every quote, invoice and test email sent from the business's mailbox. */
 export function EmailsBoard() {
+  const agentLabel = useAgentName();
   const { user } = useAuth();
+  const visible = usePageVisible();
   const { loading: settingsLoading, enabled } = useEmailSending();
   const [tab, setTab] = useState<EmailTab>("mailbox");
   const [filter, setFilter] = useState<EmailFilter>("all");
@@ -45,6 +57,21 @@ export function EmailsBoard() {
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // For Talk to Sophie: which filter last finished loading, and a count of finished loads.
+  const [loadedFilter, setLoadedFilter] = useState<EmailFilter | null>(null);
+  const [loadSeq, setLoadSeq] = useState(0);
+  const sophieAvailable = useSophieEmailAvailable();
+  const tabs = sophieAvailable ? [...TABS, SOPHIE_TAB, COMPLAINTS_TAB] : TABS;
+
+  useEffect(() => {
+    // Sophie's pushes link to /dashboard/emails?tab=sophie.
+    const wanted = new URLSearchParams(window.location.search).get("tab");
+    if (wanted === "complaints") {
+      queueMicrotask(() => setTab("complaints"));
+    } else if (wanted === "sophie") {
+      queueMicrotask(() => setTab("sophie"));
+    }
+  }, []);
 
   const fetchPage = useCallback(
     async (cursor: string | null) => {
@@ -70,24 +97,26 @@ export function EmailsBoard() {
       setError(err instanceof Error ? err.message : "Could not load emails.");
     } finally {
       setLoading(false);
+      setLoadedFilter(filter);
+      setLoadSeq((value) => value + 1);
     }
-  }, [fetchPage]);
+  }, [fetchPage, filter]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled || !visible) return;
     queueMicrotask(() => {
       setLoading(true);
       void reload();
     });
-  }, [enabled, reload]);
+  }, [enabled, visible, reload]);
 
   // Refresh while anything on screen is still sending.
   const hasPending = items.some((item) => PENDING_EMAIL_STATUSES.includes(item.status));
   useEffect(() => {
-    if (!hasPending) return;
+    if (!enabled || !visible || !hasPending) return;
     const timer = window.setInterval(() => void reload(), 5000);
     return () => window.clearInterval(timer);
-  }, [hasPending, reload]);
+  }, [enabled, visible, hasPending, reload]);
 
   async function loadMore() {
     if (!nextCursor) return;
@@ -101,8 +130,37 @@ export function EmailsBoard() {
       setError(err instanceof Error ? err.message : "Could not load more emails.");
     } finally {
       setLoadingMore(false);
+      setLoadSeq((value) => value + 1);
     }
   }
+
+  // Talk to Sophie switches tabs and reads the Send log through emailsBoardVoice (lib/ai/owner-call/owner-email.ts).
+  const live = useRef<EmailsBoardState | null>(null);
+  const latest = useRef({ reload, loadMore });
+  useEffect(() => {
+    live.current = {
+      ready: !settingsLoading, enabled, tab,
+      log: { filter, loadedFilter, loading, loadingMore, loadSeq, items, hasMore: Boolean(nextCursor), error },
+    };
+    latest.current = { reload, loadMore };
+  });
+  useEffect(() => emailsBoardVoice.register({
+    state: () => live.current!,
+    setTab: (next) => setTab(next),
+    showLog(next) {
+      if (next === live.current?.log.filter) return false;
+      setFilter(next);
+      setItems([]);
+      setNextCursor(null);
+      return true;
+    },
+    moreLog() {
+      if (!live.current?.log.hasMore) return false;
+      void latest.current.loadMore();
+      return true;
+    },
+    reloadLog: () => void latest.current.reload(),
+  }), []);
 
   if (settingsLoading) {
     return (
@@ -129,7 +187,7 @@ export function EmailsBoard() {
       <EmailConnectionSettings returnTo="emails" />
 
       <div role="tablist" aria-label="Email views" className="flex gap-1 border-b border-outline-variant/60">
-        {TABS.map((option) => (
+        {tabs.map((option) => (
           <button
             key={option.value}
             type="button"
@@ -143,12 +201,16 @@ export function EmailsBoard() {
             }`}
           >
             <span className="material-symbols-outlined text-[18px]">{option.icon}</span>
-            {option.label}
+            {withAgentName(option.label, agentLabel)}
           </button>
         ))}
       </div>
 
       {tab === "mailbox" ? <MailboxPanel /> : null}
+
+      {tab === "complaints" ? <ComplaintHistory /> : null}
+
+      {tab === "sophie" ? <EmailSophieQueue onEmailCustomer={() => setTab("mailbox")} /> : null}
 
       {tab === "log" ? (
         <>
@@ -169,7 +231,7 @@ export function EmailsBoard() {
                 : "border-outline-variant/60 bg-white text-on-surface hover:bg-surface-container-low"
             }`}
           >
-            {option.label}
+            {withAgentName(option.label, agentLabel)}
           </button>
         ))}
       </div>

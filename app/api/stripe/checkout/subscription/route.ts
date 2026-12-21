@@ -1,6 +1,7 @@
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { isStripeConfigured } from "@/lib/stripe/config";
 import { createSubscriptionCheckoutSession } from "@/lib/stripe/checkout";
+import { createSoftwareUpgradeCheckout } from "@/lib/stripe/software-upgrade";
 import { isTrialCalendarActive } from "@/lib/subscription-plans/access";
 import {
   assessPlanChange,
@@ -81,7 +82,7 @@ export async function POST(request: Request) {
   }
 
   const snapshot = await getTenantSubscriptionSnapshot(auth.businessId);
-  if (snapshot && isTrialCalendarActive(snapshot)) {
+  if (snapshot && isTrialCalendarActive(snapshot) && changeCheck.assessment.purchaseKind !== "software_upgrade") {
     return NextResponse.json(
       {
         ok: false,
@@ -93,6 +94,9 @@ export async function POST(request: Request) {
   }
 
   try {
+    if (changeCheck.assessment.purchaseKind === "software_upgrade") {
+      return NextResponse.json({ ok: true, ...await createSoftwareUpgradeCheckout(auth.businessId, auth.uid, planId) });
+    }
     const session = await createSubscriptionCheckoutSession({
       businessId: auth.businessId,
       planId,

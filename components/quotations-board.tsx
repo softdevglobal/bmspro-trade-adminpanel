@@ -17,6 +17,7 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { useBookings } from "@/lib/bookings/use-bookings";
 import {
   repeatingVisitCountForBookingId,
+  seriesKeyForBookingId,
   uniqueQuotationsForBoard,
 } from "@/lib/bookings/board-grouping";
 import { useBusinessModuleSettings } from "@/lib/business/use-business-module-settings";
@@ -61,6 +62,8 @@ import { useOpenFromViewParam } from "@/lib/ui/use-view-param";
 import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { withAgentName } from "@/lib/ai/agent-identity";
+import { useAgentName } from "@/lib/business/use-agent-name";
 import { ValueSummaryCards } from "@/components/value-summary-cards";
 import {
   isApprovedQuotation,
@@ -165,8 +168,9 @@ function CreatedSourcePill({
 }: {
   source: InspectionRequestCreatedSource | null | undefined;
 }) {
+  const agentLabel = useAgentName();
   if (!source) return null;
-  const label = CREATED_SOURCE_LABELS[source];
+  const label = withAgentName(CREATED_SOURCE_LABELS[source], agentLabel);
   const icon =
     source === "booking_engine"
       ? "language"
@@ -286,7 +290,7 @@ function QuotationCardMenu({
     };
     document.addEventListener("mousedown", handlePointerDown);
     return () => document.removeEventListener("mousedown", handlePointerDown);
-  }, [open]);
+  }, [open, setOpen]);
 
   const menuItemClass =
     "flex w-full items-center gap-2.5 px-3.5 py-2.5 text-left font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container-low disabled:cursor-not-allowed disabled:opacity-45";
@@ -1554,7 +1558,7 @@ function CancelQuotationConfirmModal({
 }
 
 export function QuotationsBoard() {
-  const { user, status: authStatus } = useAuth();
+  const { user, status: authStatus, role } = useAuth();
   const { canUseModule, modulesReady } = useBusinessModuleSettings();
   const jobsModuleEnabled = canUseModule("jobs");
   const profile = useBusinessProfile();
@@ -1838,6 +1842,11 @@ export function QuotationsBoard() {
     }
   }
 
+  const deleteSeries = role === "business_owner" && Boolean(deleteTarget && seriesKeyForBookingId(
+    deleteTarget.bookingId ?? requestById.get(deleteTarget.inspectionRequestId)?.bookingId,
+    bookingById,
+  ));
+
   async function confirmDeleteQuotation() {
     if (!user || !deleteTarget) return;
     setDeleting(true);
@@ -1845,20 +1854,19 @@ export function QuotationsBoard() {
     try {
       const token = await user.getIdToken();
       const response = await fetch(
-        `/api/quotations/${encodeURIComponent(deleteTarget.id)}`,
+        `/api/quotations/${encodeURIComponent(deleteTarget.id)}${deleteSeries ? "?scope=series" : ""}`,
         {
           method: "DELETE",
           headers: { Authorization: `Bearer ${token}` },
         },
       );
-      const data = (await response.json()) as { ok?: boolean; error?: string };
+      const data = (await response.json()) as { ok?: boolean; error?: string; deletedIds?: string[] };
       if (!response.ok || !data.ok) {
         throw new Error(data.error ?? "Could not delete quotation.");
       }
-      setQuotations((prev) =>
-        prev.filter((entry) => entry.id !== deleteTarget.id),
-      );
-      if (selectedId === deleteTarget.id) {
+      const deletedIds = new Set(data.deletedIds ?? [deleteTarget.id]);
+      setQuotations((prev) => prev.filter((entry) => !deletedIds.has(entry.id)));
+      if (selectedId && deletedIds.has(selectedId)) {
         setSelectedId(null);
         setPreviewMode("review");
       }
@@ -2100,9 +2108,11 @@ export function QuotationsBoard() {
       />
       <DeleteConfirmModal
         open={deleteTarget !== null}
-        title="Delete this quotation?"
+        title={deleteSeries ? "Delete quotations for this series?" : "Delete this quotation?"}
         description={
-          deleteTarget
+          deleteSeries
+            ? "All quotations grouped under this recurring series will be permanently removed. Linked jobs, requests and invoices will be kept."
+            : deleteTarget
             ? `Only ${displayQuotationCode(deleteTarget)} for ${
                 deleteTarget.customer.fullName || "this customer"
               } will be permanently removed.${
@@ -2112,7 +2122,7 @@ export function QuotationsBoard() {
               } This cannot be undone.`
             : ""
         }
-        confirmLabel="Yes, delete quotation"
+        confirmLabel={deleteSeries ? "Yes, delete series quotations" : "Yes, delete quotation"}
         cancelLabel="Keep quotation"
         onCancel={() => {
           if (!deleting) setDeleteTarget(null);

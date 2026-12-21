@@ -4,6 +4,7 @@ import { CancelConfirmModal } from "@/components/cancel-confirm-modal";
 import { CopyDataModal } from "@/components/copy-data-modal";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { DocumentEmailPanel } from "@/components/document-email-panel";
+import { InvoiceCallPanel } from "@/components/invoice-call-panel";
 import { PaymentLinkButton } from "@/components/payment-link-button";
 import { QuotationPdfViewerModal } from "@/components/quotation-pdf-viewer-modal";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -37,7 +38,7 @@ import {
   isUnpaidValueInvoice,
   summarizeInvoiceValues,
 } from "@/lib/invoices/summary";
-type InvoiceFilter = "due" | "draft" | "paid" | "cancelled" | "all";
+type InvoiceFilter = "due" | "overdue" | "draft" | "paid" | "cancelled" | "all";
 
 /** A draft or sent invoice can be cancelled; paid/cancelled cannot. */
 function canCancelInvoice(invoice: InvoiceDetail): boolean {
@@ -320,6 +321,12 @@ function InvoiceCard({
             {invoice.status === "draft"
               ? ADMIN_COPY.draftIssue
               : ADMIN_COPY.noAmountDue}
+          </span>
+        ) : null}
+        {invoice.overdueReminderCustomerSentAt ? (
+          <span className="inline-flex items-center gap-1 rounded-full bg-surface-container-low px-2.5 py-1 font-body text-[11px] text-on-surface-variant">
+            <span aria-hidden="true" className="material-symbols-outlined text-[14px]">mail</span>
+            Customer reminder sent · {formatWhen(invoice.overdueReminderCustomerSentAt, timeZone)}
           </span>
         ) : null}
         {/*
@@ -623,6 +630,8 @@ function InvoicePreviewDrawer({
                   {formatAddressForDisplay(invoice.address)}
                 </p>
               </section>
+              <InvoiceCallPanel key={invoice.id} invoiceId={invoice.id} customer={invoice.customer.fullName}
+                customerNumber={invoice.customer.phone} overdue={drawerPaymentDue.isOverdue} timeZone={timeZone} />
 
               <section className="rounded-xl border border-outline-variant/40 bg-surface-container-lowest p-3">
                 <p className="font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
@@ -999,13 +1008,13 @@ function InvoicePreviewDrawer({
   );
 }
 
-export function InvoicesBoard() {
+export function InvoicesBoard({ initialFilter = "due" }: { initialFilter?: InvoiceFilter }) {
   const { user, status: authStatus } = useAuth();
   const profile = useBusinessProfile();
   const [invoices, setInvoices] = useState<InvoiceDetail[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<InvoiceFilter>("due");
+  const [filter, setFilter] = useState<InvoiceFilter>(initialFilter);
   // Set by clicking a value tile: shows exactly the invoices it adds up.
   const [valueFilter, setValueFilter] = useState<"paid" | "unpaid" | null>(
     null,
@@ -1065,15 +1074,21 @@ export function InvoicesBoard() {
     return () => cancelAnimationFrame(frame);
   }, [load]);
 
+  const overdueInvoices = useMemo(() => {
+    const now = new Date();
+    return invoices.filter(invoice => resolveInvoicePaymentDue(invoice, timeZone, now).isOverdue);
+  }, [invoices, timeZone]);
+
   const filtered = useMemo(() => {
     if (valueFilter === "paid") return invoices.filter(isPaidValueInvoice);
     if (valueFilter === "unpaid") return invoices.filter(isUnpaidValueInvoice);
+    if (filter === "overdue") return overdueInvoices;
     if (filter === "due") {
       return invoices.filter((invoice) => invoice.status === "sent");
     }
     if (filter === "all") return invoices;
     return invoices.filter((invoice) => invoice.status === filter);
-  }, [invoices, filter, valueFilter]);
+  }, [invoices, filter, valueFilter, overdueInvoices]);
 
   const counts = useMemo(
     () => ({
@@ -1351,6 +1366,15 @@ export function InvoicesBoard() {
           active={valueFilter === null && filter === "due"}
           onClick={() => {
             setFilter("due");
+            setValueFilter(null);
+          }}
+        />
+        <FilterChip
+          label="Overdue"
+          count={overdueInvoices.length}
+          active={valueFilter === null && filter === "overdue"}
+          onClick={() => {
+            setFilter("overdue");
             setValueFilter(null);
           }}
         />

@@ -141,9 +141,9 @@ function mapCustomerDoc(uid: string, data: Record<string, unknown>): CustomerPro
 function mapAddress(value: unknown): CustomerProfile["address"] {
   if (!value || typeof value !== "object") return null;
   const a = value as Record<string, unknown>;
-  const text = (key: string) => typeof a[key] === "string" ? String(a[key]) : "";
+  const text = (key: string) => (typeof a[key] === "string" ? (a[key] as string) : "");
   const address = { street: text("street"), suburb: text("suburb"), state: text("state"), postcode: text("postcode") };
-  return Object.values(address).some(Boolean) ? address : null;
+  return address.street || address.suburb || address.state || address.postcode ? address : null;
 }
 
 async function resolveBusinessByBookingSlug(slug: string): Promise<{
@@ -205,6 +205,8 @@ export async function ensureCustomerAccount(input: {
   context?: "quotation" | "inspection" | "onboarding" | null;
   /** When false, skip the welcome email even for new accounts. Defaults to true. */
   sendWelcomeEmail?: boolean;
+  /** Voice intake cannot edit or take over an existing customer profile. */
+  preserveExistingProfile?: boolean;
 }): Promise<EnsuredCustomerAccount> {
   const email = normalizeEmail(input.email);
   const fullName = input.fullName.trim();
@@ -255,8 +257,19 @@ export async function ensureCustomerAccount(input: {
   // New to the customers collection - even if a login already existed.
   const isNewCustomer = !snap.exists;
 
+  if (input.preserveExistingProfile && created && snap.exists) throw new Error("Customer setup requires staff verification.");
+
+  if (input.preserveExistingProfile && !created) {
+    const data = snap.data();
+    if (!data || data.registeredBusinessId !== input.businessId || normalizeEmail(String(data.email ?? "")) !== email ||
+        normalizePhone(String(data.phone ?? "")) !== phone || (await adminAuth.getUser(uid)).disabled) {
+      throw new Error("Customer contact details could not be matched. Ask staff to verify the existing account.");
+    }
+    return { uid, email, created: false, welcomeEmailSent: false, welcomePreviouslySent: data.welcomeEmailSent === true };
+  }
+
   if (isNewCustomer) {
-    await ref.set({
+    const profile = {
       uid,
       email,
       fullName,
@@ -267,7 +280,9 @@ export async function ensureCustomerAccount(input: {
       registeredBusinessName: input.businessName ?? null,
       createdAt: now,
       updatedAt: now,
-    });
+    };
+    if (input.preserveExistingProfile) await ref.create(profile);
+    else await ref.set(profile);
   } else {
     const data = snap.data() ?? {};
     const update: Record<string, unknown> = { email, updatedAt: now };
@@ -284,8 +299,21 @@ export async function ensureCustomerAccount(input: {
   const profileSnap = await ref.get();
   const profileData = profileSnap.data() ?? {};
   const welcomeAlreadySent = profileData.welcomeEmailSent === true;
-  const shouldSendWelcome =
+  let shouldSendWelcome =
     input.sendWelcomeEmail !== false && !welcomeAlreadySent;
+  // Several emails from the same new customer can be handled at the same moment. Each would issue a new invitation and
+  // replace the one before, so only the last email's link would work. The first run claims the invitation in a
+  // transaction; the others skip it. A claim older than two minutes (a run that died) can be taken again.
+  if (shouldSendWelcome) {
+    shouldSendWelcome = await adminDb.runTransaction(async (tx) => {
+      const fresh = (await tx.get(ref)).data() ?? {};
+      if (fresh.welcomeEmailSent === true) return false;
+      const claimed = typeof fresh.welcomeClaimedAt === "number" ? fresh.welcomeClaimedAt : 0;
+      if (claimed && Date.now() - claimed < 2 * 60_000) return false;
+      tx.set(ref, { welcomeClaimedAt: Date.now() }, { merge: true });
+      return true;
+    }).catch(() => false);
+  }
 
   let welcomeEmailSent = false;
   if (shouldSendWelcome) {
@@ -301,14 +329,15 @@ export async function ensureCustomerAccount(input: {
         activationUrl: created || profileData.activationRequired === true ? await issueActivationLink(uid, "customer") : null,
         context: input.context ?? null,
       });
-      if (welcomeEmailSent) {
-        await ref.set(
-          { welcomeEmailSent: true, updatedAt: FieldValue.serverTimestamp() },
-          { merge: true },
-        );
-      }
+      await ref.set(
+        welcomeEmailSent
+          ? { welcomeEmailSent: true, welcomeClaimedAt: FieldValue.delete(), updatedAt: FieldValue.serverTimestamp() }
+          : { welcomeClaimedAt: FieldValue.delete() },
+        { merge: true },
+      );
     } catch {
-      /* welcome email is best-effort */
+      /* welcome email is best-effort; release the claim so a later email can try again */
+      await ref.set({ welcomeClaimedAt: FieldValue.delete() }, { merge: true }).catch(() => undefined);
     }
   }
 

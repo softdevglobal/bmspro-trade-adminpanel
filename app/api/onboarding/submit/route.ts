@@ -1,5 +1,6 @@
 import { allowResetCodeRequest } from "@/lib/auth/reset-codes";
 import { registerSelfSignupTenant } from "@/lib/onboarding/server";
+import { parseLeadRef } from "@/lib/sales/product-events";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -21,9 +22,11 @@ export async function POST(request: Request) {
   if (!(await allowResetCodeRequest("signup", String((body as Record<string, unknown>).accountEmail ?? ""), request))) {
     return NextResponse.json({ ok: false, error: "Please wait before registering again." }, { status: 429 });
   }
-  const result = await registerSelfSignupTenant(
-    body as Record<string, unknown>
-  );
+  // A Sales sign-up link carries the lead id (?salesRef=). Anything that is not a lead id is ignored.
+  const { salesRef, ...payload } = body as Record<string, unknown>;
+  const result = await registerSelfSignupTenant(payload, {
+    salesLeadRef: parseLeadRef(salesRef),
+  });
 
   if (!result.ok) {
     return NextResponse.json(result, { status: 400 });

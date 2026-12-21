@@ -48,6 +48,8 @@ export type EmailPayloadSnapshot = {
     references: string;
     replyToProviderMessageId?: string | null;
   } | null;
+  /** Sophie's automatic replies (RFC 3834): marked so auto-responders and other assistants never answer them. */
+  autoSubmitted?: boolean;
 };
 
 /** One send attempt as shown in a document's email history. */
@@ -135,6 +137,8 @@ export type MailboxMessageSummary = {
   unread: boolean;
   starred: boolean;
   match: MailboxMatch;
+  /** The type Sophie sorted it as (lib/ai/email/labels.ts), when she has. */
+  sophieKind?: string | null;
 };
 
 export type MailboxThreadMessage = MailboxMessageSummary & {
@@ -167,7 +171,8 @@ export type MailboxCustomerContext = {
   quotes: { id: string; code: string; status: string; amountAud: number; date: number | null }[];
   invoices: { id: string; code: string; status: string; amountAud: number; date: number | null }[];
   jobs: { id: string; code: string; status: string; date: number | null }[];
-  inspections: { id: string; code: string; status: string; date: number | null }[];
+  /** `date` is when the request was made. `visitDate` (YYYY-MM-DD), `startTime` and `endTime` are the confirmed visit, when there is one. */
+  inspections: { id: string; code: string; status: string; date: number | null; visitDate?: string | null; startTime?: string | null; endTime?: string | null }[];
 };
 
 export type MailboxAction =

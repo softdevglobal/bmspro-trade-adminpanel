@@ -269,6 +269,7 @@ export async function PATCH(
 
   const payload = body as Record<string, unknown>;
   const action = typeof payload.action === "string" ? payload.action : "";
+  const expectedVersion = typeof payload.expectedVersion === "string" ? payload.expectedVersion : undefined;
 
   if (action === "start") {
     const inspectorAuth = await requireAssignedInspector(request, id);
@@ -373,6 +374,7 @@ export async function PATCH(
         note,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -400,6 +402,7 @@ export async function PATCH(
         endTime: window.endTime,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -432,6 +435,7 @@ export async function PATCH(
         note,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -504,6 +508,7 @@ export async function PATCH(
         assignment,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -523,6 +528,7 @@ export async function PATCH(
         note,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -539,6 +545,7 @@ export async function PATCH(
       auth.businessId,
       { type: "undo_cancel" },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -558,6 +565,7 @@ export async function PATCH(
         note,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -654,6 +662,7 @@ export async function PATCH(
         assignedTo,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       return NextResponse.json(
@@ -673,6 +682,7 @@ export async function PATCH(
         note,
       },
       ownerAudit,
+      expectedVersion,
     );
     if (!result.ok) {
       
@@ -738,7 +748,13 @@ export async function DELETE(
   }
 
   const { id } = await context.params;
-  const result = await deleteBusinessInspectionRequest(auth.businessId, id);
+  const pendingCallJobOnly = new URL(request.url).searchParams.get("kind") === "pending-call-job";
+  const deleteSeries = new URL(request.url).searchParams.get("scope") === "series";
+  const result = await deleteBusinessInspectionRequest(
+    auth.businessId,
+    id,
+    pendingCallJobOnly ? { pendingCallJobOnly: true } : deleteSeries ? { deleteSeries: true } : undefined,
+  );
   if (!result.ok) {
     return NextResponse.json(
       { ok: false, error: result.error },
@@ -758,13 +774,14 @@ export async function DELETE(
       email: auth.email,
     },
     source: "admin_panel",
-    summary: `Request ${result.request.requestCode ?? id} deleted`,
+    summary: `${pendingCallJobOnly ? "Pending call job" : "Request"} ${result.request.requestCode ?? id} deleted`,
     targetId: result.request.id,
     targetLabel: result.request.customer.fullName || null,
     metadata: {
       requestCode: result.request.requestCode,
+      ...(result.deletedIds ? { deletedRequestIds: result.deletedIds } : {}),
     },
   });
 
-  return NextResponse.json({ ok: true });
+  return NextResponse.json({ ok: true, deletedIds: result.deletedIds });
 }

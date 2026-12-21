@@ -7,6 +7,10 @@ export type DashboardPageMeta = {
 };
 
 const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
+  "/dashboard/packages/ai": { title: "AI packages", subtitle: "Manage AI Agent packages and included software.", icon: "smart_toy", hidePageHeader: true },
+  "/dashboard/subscription/ai-packages": { title: "AI packages", subtitle: "Choose your AI-minute allowance and track usage.", icon: "inventory_2" },
+  "/dashboard/packages/ai-usage": { title: "AI time usage", subtitle: "Service minutes by business.", icon: "timer" },
+  "/dashboard/subscription/ai-usage": { title: "AI time usage", subtitle: "Your used and remaining service minutes.", icon: "timer" },
   "/dashboard": {
     title: "Dashboard",
     hidePageHeader: true,
@@ -42,6 +46,12 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
     title: "Invoices",
     subtitle: "Create and send invoices to your customers.",
     icon: "receipt_long",
+  },
+  "/dashboard/expenses": {
+    title: "Expenses",
+    subtitle:
+      "Receipts your team captures, read by Sophie and approved by you.",
+    icon: "payments",
   },
   "/dashboard/emails": {
     title: "Emails",
@@ -87,6 +97,11 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
     subtitle: "Reusable line items and prices for your quotations.",
     icon: "inventory_2",
   },
+  "/dashboard/call-recordings": {
+    title: "Calls",
+    subtitle: "Inbound recordings, Sophie outbound recordings, and missed calls from the last 30 days.",
+    icon: "record_voice_over",
+  },
   "/dashboard/sms": {
     title: "SMS Credits",
     subtitle:
@@ -131,6 +146,16 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
     subtitle:
       "Businesses onboarded onto BMS Pro Trade. View active and suspended tenants or onboard a new business directly.",
     icon: "domain",
+  },
+  "/dashboard/sales": {
+    title: "Sales",
+    subtitle: "Trade prospects, their next actions, follow-ups and Sales Agent calls.",
+    icon: "handshake",
+  },
+  "/dashboard/did-mappings": {
+    title: "DID mappings",
+    subtitle: "Connect reception numbers to the Trade businesses Sophie answers for.",
+    icon: "phone_forwarded",
   },
   "/dashboard/careplus": {
     title: "CarePlus records",

@@ -6,7 +6,10 @@
  */
 
 import { parseSlotCapacityInput } from "@/lib/calendar/slot-capacity";
-import { parseWorkingHoursInput } from "@/lib/calendar/working-hours";
+import { adminDb } from "@/lib/firebase/admin";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { aiPackageRequiredBody } from "@/lib/ai/package-access-message";
+import { parseOpenDays, parseWorkingHoursInput } from "@/lib/calendar/working-hours";
 import {
   mergeModuleSettings,
   normalizeModuleSettingsPatch,
@@ -120,6 +123,11 @@ export async function PATCH(request: Request) {
   }
 
   const raw = (body ?? {}) as Record<string, unknown>;
+  if ("sophieBookingAuthority" in raw || "sophieJobAuthority" in raw) {
+    try {
+      if (!await hasActiveAiPackage(adminDb, auth.businessId)) return NextResponse.json({ ok: false, ...aiPackageRequiredBody }, { status: 403 });
+    } catch { return NextResponse.json({ ok: false, error: "Could not check your AI package. Please retry." }, { status: 503 }); }
+  }
   const updates: {
     businessName?: string | null;
     businessAddress?: string | null;
@@ -136,11 +144,14 @@ export async function PATCH(request: Request) {
     slotCapacityJobs?: number;
     slotCapacityInspectionRequests?: number;
     sophieBookingAuthority?: boolean;
+    sophieJobAuthority?: boolean;
     workingHours?: { startTime: string; endTime: string };
+    openDays?: number[];
     enabledModules?: {
       quotations: boolean;
       invoices: boolean;
       jobs: boolean;
+      expenses: boolean;
       requests: boolean;
     };
     feePayerMode?: "business" | "customer";
@@ -395,11 +406,21 @@ export async function PATCH(request: Request) {
   if ("sophieBookingAuthority" in raw) {
     if (typeof raw.sophieBookingAuthority !== "boolean") {
       return NextResponse.json(
-        { ok: false, error: "Sophie booking authority must be enabled or disabled." },
+        { ok: false, error: "Assistant booking authority must be enabled or disabled." },
         { status: 400 },
       );
     }
     updates.sophieBookingAuthority = raw.sophieBookingAuthority;
+  }
+
+  if ("sophieJobAuthority" in raw) {
+    if (typeof raw.sophieJobAuthority !== "boolean") {
+      return NextResponse.json(
+        { ok: false, error: "Assistant job authority must be enabled or disabled." },
+        { status: 400 },
+      );
+    }
+    updates.sophieJobAuthority = raw.sophieJobAuthority;
   }
 
   if ("workingHours" in raw) {
@@ -418,6 +439,17 @@ export async function PATCH(request: Request) {
       );
     }
     updates.workingHours = parsed.value;
+  }
+
+  if ("openDays" in raw) {
+    const openDays = parseOpenDays(raw.openDays);
+    if (!openDays) {
+      return NextResponse.json(
+        { ok: false, error: "Choose at least one day you're open." },
+        { status: 400 },
+      );
+    }
+    updates.openDays = openDays;
   }
 
   const current = await getBusinessProfile(auth.businessId);

@@ -1,6 +1,10 @@
+import {invoiceContactBlock} from "@/lib/ai/calls/invoice-contact-guard";
 import "server-only";
 
 import { adminDb } from "@/lib/firebase/admin";
+import { createHash } from "node:crypto";
+import { INVOICE_CALL_ATTEMPTS_COLLECTION } from "@/lib/ai/calls/invoice-call-history";
+import { getBusinessProfile } from "@/lib/onboarding/server";
 import {
   completeBookingForInvoicedQuotation,
   type InvoicedBookingAudit,
@@ -10,6 +14,7 @@ import { actorRoleFromClaim, type AuditActor } from "@/lib/audit/types";
 import { parseBookingStatus } from "@/lib/bookings/types";
 import {
   getBusinessQuotationById,
+  QUOTATION_COLLECTION,
   parseLineItems,
   serializeLineItemsForFirestore,
 } from "@/lib/quotations/server";
@@ -22,11 +27,11 @@ import {
   parseInvoicePaymentEntries,
 } from "@/lib/payments/types";
 import { resolveInvoicePayUrl } from "@/lib/payments/document-pay-link";
-import { getBusinessProfile } from "@/lib/onboarding/server";
 import { allocateInvoiceCode } from "@/lib/reference-codes.server";
 import { REQUESTS_COLLECTION } from "@/lib/inspection/types";
 import { resolveInvoiceCustomer } from "@/lib/invoices/customer";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { resolveInvoicePaymentDue } from "@/lib/invoices/payment-due";
 import type {
   CreateDirectInvoiceInput,
   CreateInvoiceInput,
@@ -129,7 +134,7 @@ function parseDepositRequest(raw: unknown): QuotationDepositRequest | null {
   };
 }
 
-function mapInvoiceDoc(id: string, data: Record<string, unknown>): InvoiceDetail {
+export function mapInvoiceDoc(id: string, data: Record<string, unknown>): InvoiceDetail {
   const lineItemsRaw = Array.isArray(data.lineItems) ? data.lineItems : [];
   const lineItems = lineItemsRaw
     .map((entry) => {
@@ -302,6 +307,7 @@ function mapInvoiceDoc(id: string, data: Record<string, unknown>): InvoiceDetail
     cancelledAt: toMillis(data.cancelledAt),
     createdAt: toMillis(data.createdAt),
     updatedAt: toMillis(data.updatedAt),
+    overdueReminderCustomerSentAt: toMillis(data.overdueReminderCustomerSentAt),
   };
 }
 
@@ -336,18 +342,111 @@ export async function getBusinessInvoiceByQuotationId(
   return mapInvoiceDoc(snap.id, data);
 }
 
+export async function listOverdueInvoicePage(businessId: string, timeZone?: string | null, cursor?: string) {
+  const pageSize = 100;
+  const query = adminDb.collection(INVOICE_COLLECTION)
+    .where("businessId", "==", businessId)
+    .orderBy(FieldPath.documentId());
+  const page = await (cursor ? query.startAfter(cursor) : query).limit(pageSize + 1).get();
+  const docs = page.docs.slice(0, pageSize);
+  const now = new Date();
+  return {
+    invoices: docs.flatMap((doc) => {
+      const invoice = mapInvoiceDoc(doc.id, doc.data());
+      const due = resolveInvoicePaymentDue(invoice, timeZone, now);
+      return due.isOverdue ? [{
+        invoiceId: invoice.id,
+        invoiceCode: invoice.invoiceCode,
+        dueDate: invoice.dueDate,
+        outstandingAud: due.outstandingAud,
+        collectionHold:doc.get("sophieCollectionHold")?.active?doc.get("sophieCollectionHold"):null,
+      }] : [];
+    }),
+    nextCursor: page.size > pageSize ? docs.at(-1)?.id ?? null : null,
+  };
+}
+
+export async function claimOverdueInvoiceReminder(input: {
+  businessId: string;
+  invoiceId: string;
+  date: string;
+  now: Date;
+  timeZone?: string | null;
+  ownerEmail?: string;
+}) {
+  const ref = adminDb.collection(INVOICE_COLLECTION).doc(input.invoiceId);
+  return adminDb.runTransaction(async (transaction) => {
+    const snapshot = await transaction.get(ref);
+    const data = snapshot.data();
+    if (!data || data.businessId !== input.businessId) return null;
+    const invoice = mapInvoiceDoc(snapshot.id, data);
+    const due = resolveInvoicePaymentDue(invoice, input.timeZone, input.now);
+    if (!due.isOverdue) return null;
+    const contactBlock=await invoiceContactBlock(input.businessId,input.invoiceId,data,transaction);
+    const customerEmail = invoice.customer.email?.trim();
+    // Paused when the customer says they've paid or disputes it (Sophie's email action). The owner
+    // still gets their own overdue notice; only the customer stops being chased.
+    const paused = Boolean(data.remindersPause);
+    const recipients = {
+      customer: !contactBlock && customerEmail && !paused && data.overdueReminderCustomerDate !== input.date ? customerEmail : null,
+      owner: input.ownerEmail && data.overdueReminderOwnerDate !== input.date ? input.ownerEmail : null,
+    };
+    const claims = {
+      ...(recipients.customer ? { overdueReminderCustomerDate: input.date } : {}),
+      ...(recipients.owner ? { overdueReminderOwnerDate: input.date } : {}),
+    };
+    if (Object.keys(claims).length) transaction.update(ref, claims);
+    return {
+      invoice,
+      outstandingAud: due.outstandingAud,
+      recipients,
+      customerStatus: contactBlock ? "PAUSED_FOR_REVIEW" : customerEmail ? "ALREADY_ATTEMPTED_TODAY" : "NO_EMAIL",
+      ownerStatus: input.ownerEmail ? "ALREADY_ATTEMPTED_TODAY" : "NO_EMAIL",
+    };
+  });
+}
+
+export async function recordOverdueCustomerReminderSent(businessId: string, invoiceId: string, reminderDate: string): Promise<void> {
+  const ref = adminDb.collection(INVOICE_COLLECTION).doc(invoiceId);
+  const id = createHash("sha256").update(JSON.stringify(["overdue-email", businessId, invoiceId, reminderDate])).digest("hex");
+  const callRef = adminDb.collection(INVOICE_CALL_ATTEMPTS_COLLECTION).doc(id);
+  const profile = await getBusinessProfile(businessId);
+  const queueEnabled = process.env.AI_SOPHIE_INVOICE_CALLS_ENABLED === "true" && profile?.sophieInvoiceCallsEnabled === true;
+  await adminDb.runTransaction(async transaction => {
+    const invoice = await transaction.get(ref);
+    if (invoice.get("businessId") !== businessId) return;
+    const blocked=await invoiceContactBlock(businessId,invoiceId,invoice.data()!,transaction);
+    const attempt = queueEnabled && !blocked ? await transaction.get(callRef) : null;
+    transaction.update(ref, { overdueReminderCustomerSentAt: FieldValue.serverTimestamp(),
+      ...(queueEnabled && !blocked && { overdueReminderCallId: id }) });
+    if (attempt && !attempt.exists) {
+      transaction.create(callRef, { businessId, invoiceId, source: "overdue_email", status: "QUEUED",
+        queuedAt: Date.now(), attemptedAt: Date.now() });
+    }
+  });
+}
+
 async function generateInvoicePdfBytes(
   invoice: InvoiceDetail,
   businessId: string,
 ): Promise<Buffer | null> {
   const profile = await getBusinessProfile(businessId);
+  return (await prepareInvoiceEmailDocument(invoice, profile)).pdfBytes;
+}
+
+/** Use the same payment options in the email and the attached invoice. */
+export async function prepareInvoiceEmailDocument(
+  invoice: InvoiceDetail,
+  profile: Awaited<ReturnType<typeof getBusinessProfile>>,
+) {
   const connected = Boolean(
     profile?.stripeConnectAccountId && profile?.stripeConnectOnboarded,
   );
-  const payUrl = await resolveInvoicePayUrl(businessId, invoice, connected);
+  const payUrl = await resolveInvoicePayUrl(invoice.businessId, invoice, connected);
+  const fileName = `${invoice.invoiceCode.trim() || "invoice"}.pdf`.replace(/[^a-z0-9.\-]+/gi, "-");
   try {
     const { generateInvoicePdf } = await import("@/lib/invoices/pdf");
-    return await generateInvoicePdf(invoice, {
+    const pdfBytes = await generateInvoicePdf(invoice, {
       businessName: profile?.businessName ?? null,
       logoUrl: profile?.logoUrl ?? null,
       businessAddress: profile?.businessAddress ?? null,
@@ -359,9 +458,10 @@ async function generateInvoicePdfBytes(
       payUrl,
       bankTransferDetails: profile?.bankTransferDetails ?? null,
     });
+    return { pdfBytes, fileName, payUrl };
   } catch (error) {
     console.error("[invoice] PDF generation failed:", error);
-    return null;
+    return { pdfBytes: null, fileName, payUrl };
   }
 }
 
@@ -514,6 +614,8 @@ export async function markBusinessInvoicePaid(
     tx.update(docRef, {
       status: "paid",
       balanceDueAud: 0,
+      // When the money was recorded, for daily activity reports.
+      markedPaidAt: FieldValue.serverTimestamp(),
       pdfUrl: null,
       updatedAt: FieldValue.serverTimestamp(),
     });
@@ -767,6 +869,7 @@ export async function createInvoiceFromQuotation(
   businessId: string,
   author: InvoiceAuthor,
   input: CreateInvoiceInput,
+  options?: { acceptedQuotationUpdatedAt: number | null },
 ): Promise<
   | { ok: true; invoice: InvoiceDetail }
   | { ok: false; status: number; error: string; invoice?: InvoiceDetail }
@@ -775,13 +878,22 @@ export async function createInvoiceFromQuotation(
     businessId,
     input.quotationId.trim(),
   );
-  if (!quotation) return { ok: false, status: 404, error: "Quotation not found." };
+  if (!quotation) {
+    return { ok: false, status: 404, error: "Quotation not found." };
+  }
+  if (options && (quotation.status !== "sent" || quotation.customerDecision !== "accepted" ||
+      quotation.updatedAt !== options.acceptedQuotationUpdatedAt)) {
+    return { ok: false, status: 409, error: "A current, accepted quotation is required." };
+  }
 
   const values = buildInvoiceValues(input);
   if (!values.ok) return values;
   const { customer, address } = resolveInvoiceCustomer(input, quotation);
   const docRef = adminDb.collection(INVOICE_COLLECTION).doc(quotation.id);
   const existing = await docRef.get();
+  if (options && existing.exists) {
+    return { ok: false, status: 409, error: "An invoice already exists. Check it in Trade before issuing or resending." };
+  }
   if (existing.exists && existing.data()?.businessId !== businessId) {
     return { ok: false, status: 404, error: "Invoice not found." };
   }
@@ -808,6 +920,15 @@ export async function createInvoiceFromQuotation(
     const current = await tx.get(docRef);
     if (current.exists && current.data()?.businessId !== businessId) {
       return { ok: false, status: 404, error: "Invoice not found." };
+    }
+    if (options) {
+      // A voice-prepared draft is bound to the exact accepted quotation the owner heard.
+      const freshQuotation = await tx.get(adminDb.collection(QUOTATION_COLLECTION).doc(quotation.id));
+      const data = freshQuotation.data();
+      if (current.exists || data?.businessId !== businessId || data.status !== "sent" ||
+          data.customerDecision !== "accepted" || (data.updatedAt?.toMillis() ?? null) !== quotation.updatedAt) {
+        return { ok: false, status: 409, error: "The quotation changed or an invoice already exists. Check it in Trade." };
+      }
     }
     const invoice = current.exists
       ? mapInvoiceDoc(current.id, current.data() ?? {})
@@ -874,7 +995,7 @@ export async function createInvoiceFromQuotation(
       dueDate: input.dueDate.trim(),
       status: balanceCents === 0 && paidAud + depositAud > 0
         ? "paid"
-        : input.send || invoice?.status === "sent" ? "sent" : "draft",
+        : (input.send && !options) || invoice?.status === "sent" ? "sent" : "draft",
       pdfUrl: null,
       updatedAt: FieldValue.serverTimestamp(),
     };
@@ -903,7 +1024,8 @@ export async function createInvoiceFromQuotation(
   // Linked booking work and external effects happen only after the financial commit.
   const committed = await docRef.get();
   let invoice = mapInvoiceDoc(committed.id, committed.data() ?? {});
-  const booking = await completeBookingForInvoicedQuotation({
+  // A voice-prepared draft never completes the job or sends anything.
+  const booking = options ? null : await completeBookingForInvoicedQuotation({
     businessId,
     inspectionRequestId: invoice.inspectionRequestId,
     quotation: {
@@ -953,7 +1075,7 @@ export async function createDirectInvoice(
   const serviceTitle = (input.serviceTitle ?? "").trim();
   const description =
     input.description?.trim() ||
-    `Direct invoice issued for completed work: ${serviceTitle || "job"}.`;
+    `Direct invoice for ${serviceTitle || "job"}.`;
 
   const { createStandaloneQuotation } = await import(
     "@/lib/quotations/server"

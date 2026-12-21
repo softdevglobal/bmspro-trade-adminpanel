@@ -7,11 +7,24 @@ import { useEmailSending } from "@/lib/email-integration/client";
 import { countPendingInspectionRequests } from "@/lib/inspection/request-counts";
 import { useInspectionRequests } from "@/lib/inspection/use-inspection-requests";
 import { useLeaveRequests } from "@/lib/leave/leave-requests-context";
+import { useMissedCallsCount } from "@/lib/notifications/missed-calls-context";
+import { useDueSalesFollowUps } from "@/lib/sales/use-due-follow-ups";
 import { useSmsBalance } from "@/lib/sms/sms-balance-context";
 import { useTenantSubscription } from "@/lib/subscription/tenant-subscription-context";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+
+function MissedCallsBadge({ expanded }: { expanded: boolean }) {
+  const { unread } = useMissedCallsCount();
+  if (!unread) return null;
+  return (
+    <span title="Unread missed calls" className={expanded ? "ml-auto shrink-0" : "absolute -right-1 -top-1"}>
+      <span aria-hidden="true" className="block h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-on-background" />
+      <span className="sr-only">, unread missed calls</span>
+    </span>
+  );
+}
 
 /** Today is /dashboard only — not parent of other /dashboard/* routes. */
 function isNavItemActive(
@@ -109,6 +122,12 @@ const NAV_ITEMS: NavItem[] = [
     businessOwner: true,
   },
   {
+    href: "/dashboard/expenses",
+    label: "Expenses",
+    icon: "payments",
+    businessOwner: true,
+  },
+  {
     href: "/dashboard/emails",
     label: "Emails",
     icon: "forward_to_inbox",
@@ -149,6 +168,18 @@ const NAV_ITEMS: NavItem[] = [
     href: "/dashboard/items",
     label: "Item list",
     icon: "inventory_2",
+    businessOwner: true,
+  },
+  {
+    href: "/dashboard/ai/knowledge",
+    label: "AI knowledge",
+    icon: "menu_book",
+    businessOwner: true,
+  },
+  {
+    href: "/dashboard/call-recordings",
+    label: "Calls",
+    icon: "record_voice_over",
     businessOwner: true,
   },
   {
@@ -198,14 +229,31 @@ const NAV_ITEMS: NavItem[] = [
   },
   {
     href: "/dashboard/subscription",
-    label: "Subscription",
+    label: "Packages",
     icon: "workspace_premium",
     businessOwner: true,
+    children: [
+      { href: "/dashboard/subscription", label: "Subscription", icon: "workspace_premium", businessOwner: true, exact: true },
+      { href: "/dashboard/subscription/ai-packages", label: "AI packages", icon: "inventory_2", businessOwner: true },
+      { href: "/dashboard/subscription/ai-usage", label: "AI time usage", icon: "timer", businessOwner: true },
+    ],
   },
   {
     href: "/dashboard/tenants",
     label: "Tenants",
     icon: "domain",
+    superAdmin: true,
+  },
+  {
+    href: "/dashboard/sales",
+    label: "Sales",
+    icon: "handshake",
+    superAdmin: true,
+  },
+  {
+    href: "/dashboard/did-mappings",
+    label: "DID mappings",
+    icon: "phone_forwarded",
     superAdmin: true,
   },
   {
@@ -234,15 +282,27 @@ const NAV_ITEMS: NavItem[] = [
     children: [
       {
         href: "/dashboard/packages",
-        label: "Subscription packages",
+        label: "Software packages",
         icon: "workspace_premium",
         superAdmin: true,
         exact: true,
       },
       {
+        href: "/dashboard/packages/ai",
+        label: "AI packages",
+        icon: "smart_toy",
+        superAdmin: true,
+      },
+      {
         href: "/dashboard/packages/usage",
         label: "Usage & purchases",
         icon: "assignment",
+        superAdmin: true,
+      },
+      {
+        href: "/dashboard/packages/ai-usage",
+        label: "AI time usage",
+        icon: "timer",
         superAdmin: true,
       },
     ],
@@ -287,6 +347,7 @@ export function Sidebar({
     [requests],
   );
   const { pendingCount: pendingLeaveCount } = useLeaveRequests();
+  const dueSalesFollowUps = useDueSalesFollowUps(role === "super_admin");
   const { balance: smsBalance, remaining: smsRemaining, isLow: smsIsLow } =
     useSmsBalance();
   const { accessBlocked: subscriptionAccessBlocked } = useTenantSubscription();
@@ -351,7 +412,7 @@ export function Sidebar({
         current.SMS ? current : { ...current, SMS: true },
       );
     }
-    if (pathname.startsWith("/dashboard/packages")) {
+    if (pathname.startsWith("/dashboard/packages") || pathname.startsWith("/dashboard/subscription")) {
       setOpenNavGroups((current) =>
         current.Packages ? current : { ...current, Packages: true },
       );
@@ -492,7 +553,9 @@ export function Sidebar({
                 ? pendingRequestCount
                 : item.href === "/dashboard/team"
                   ? pendingLeaveCount
-                  : 0;
+                  : item.href === "/dashboard/sales"
+                    ? dueSalesFollowUps
+                    : 0;
             const showPendingBadge = badgeCount > 0;
             const isSmsNav =
               item.label === "SMS" && role === "business_owner";
@@ -508,11 +571,13 @@ export function Sidebar({
                 ? String(smsRemaining)
                 : null;
             const showSmsLowDot = showSmsLowWarning;
+            const showMissedCallsBadge = item.href === "/dashboard/call-recordings" && role === "business_owner" && user && businessId;
 
             const inner = (
               <>
                 <span className="relative shrink-0">
                   <span className={navIconClass(isActive)}>{item.icon}</span>
+                  {showMissedCallsBadge && !showLabels ? <MissedCallsBadge key={user.uid + ":" + businessId} expanded={false} /> : null}
                   {showSmsLowDot ? (
                     <span
                       className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-on-background"
@@ -537,6 +602,7 @@ export function Sidebar({
                       : item.label}
                   </span>
                 )}
+                {showMissedCallsBadge && showLabels ? <MissedCallsBadge key={user.uid + ":" + businessId} expanded /> : null}
                 {showPendingBadge && showLabels ? (
                   <span
                     className={`inline-flex h-5 min-w-[20px] shrink-0 items-center justify-center rounded-full bg-amber-500 px-1.5 font-body text-[10px] font-bold tabular-nums text-white ${
@@ -562,7 +628,9 @@ export function Sidebar({
                       ? "Overview"
                       : item.label}
                     {showPendingBadge
-                      ? `, ${badgeCount} pending${badgeCount === 1 ? "" : ""}`
+                      ? item.href === "/dashboard/sales"
+                        ? `, ${badgeCount} follow-up${badgeCount === 1 ? "" : "s"} due`
+                        : `, ${badgeCount} pending${badgeCount === 1 ? "" : ""}`
                       : ""}
                     {showSmsLowDot ? ", low SMS balance" : ""}
                     {showSmsCount && smsCountLabel

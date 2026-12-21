@@ -67,6 +67,8 @@ export const INSPECTION_CREATED_SOURCES = [
   "quotation_direct",
   "invoice_direct",
   "job_direct",
+  /** Added by Sophie from an email, with details the owner confirmed on her card. */
+  "sophie_email",
 ] as const;
 export type InspectionRequestCreatedSource =
   (typeof INSPECTION_CREATED_SOURCES)[number];
@@ -82,6 +84,7 @@ export const CREATED_SOURCE_LABELS: Record<
   quotation_direct: "Quotation",
   invoice_direct: "Invoice",
   job_direct: "Direct job",
+  sophie_email: "Email (Sophie)",
 };
 
 export function isCreatedSource(
@@ -159,10 +162,13 @@ export type InspectionRequestDetail = {
   customerId: string | null;
   /** Set on create; null on older documents. */
   createdSource: InspectionRequestCreatedSource | null;
+  sophieJobRequest?: boolean;
   /** Human-readable code, e.g. `INS-REQ 4K7H2M9P`. Null on older documents. */
   requestCode: string | null;
   address: InspectionAddress;
   preferredSlots: InspectionSlot[];
+  /** Sophie (email): the offered time the customer picked; it is also first in preferredSlots. Nothing is booked. */
+  customerChosenSlot?: InspectionSlot | null;
   ownerProposedSlots: InspectionSlot[];
   /** Up to 3 job days the customer picks when accepting a quotation. */
   jobPreferredSlots: InspectionSlot[];
@@ -596,7 +602,7 @@ export function parseOptionalInspectionAddress(
 export function parseInspectionRequestInput(
   raw: unknown,
   timeZone?: string | null,
-  options?: { requireAddress?: boolean },
+  options?: { requireAddress?: boolean; optionalPhone?: boolean },
 ):
   | { ok: true; value: InspectionRequestInput }
   | { ok: false; error: string } {
@@ -622,7 +628,7 @@ export function parseInspectionRequestInput(
   if (!EMAIL_REGEX.test(email)) {
     return { ok: false, error: "Enter a valid email address." };
   }
-  if (!phone) return { ok: false, error: "Mobile number is required." };
+  if (!phone && !options?.optionalPhone) return { ok: false, error: "Mobile number is required." };
 
   const addressParsed = parseOptionalInspectionAddress(input.address);
   if (!addressParsed.ok) {

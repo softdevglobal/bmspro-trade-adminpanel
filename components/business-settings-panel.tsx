@@ -8,6 +8,7 @@ import { BookingLinkCard } from "@/components/booking-link-card";
 import { BusinessGstSettings } from "@/components/business-gst-settings";
 import { BusinessPaymentsSettings } from "@/components/business-payments-settings";
 import { EmailConnectionSettings } from "@/components/email-connection-settings";
+import { EmailSophieSettings } from "@/components/email-sophie-settings";
 import { BusinessProfileSettings } from "@/components/business-profile-settings";
 import { BusinessServiceAreasSettings } from "@/components/business-service-areas-settings";
 import { BusinessSecuritySettings } from "@/components/business-security-settings";
@@ -18,12 +19,16 @@ import { BusinessTimezoneSettings } from "@/components/business-timezone-setting
 import { SettingsIdentityHero } from "@/components/settings-identity-hero";
 import { useAuth } from "@/lib/auth/auth-context";
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
+import { SophieVoicePermissions } from "@/components/sophie-voice-permissions";
+import { AiSettingsGate } from "@/components/ai-settings-gate";
+import { SettingsSection } from "@/components/settings-section";
 import type { BusinessProfilePlan } from "@/lib/onboarding/server";
 import type { BusinessWorkingHours } from "@/lib/calendar/working-hours";
 import { writeBusinessWorkingHoursCache } from "@/lib/calendar/use-business-working-hours";
 import type { BusinessModuleSettings as BusinessModuleSettingsType } from "@/lib/business/module-settings";
 import type { AuTimezone } from "@/lib/onboarding/types";
 import { useEffect, useMemo, useState } from "react";
+import { useAgentName } from "@/lib/business/use-agent-name";
 
 export type ProfileFormState = {
   businessName: string;
@@ -43,12 +48,15 @@ type ProfileMeta = {
   slotCapacityJobs: number | null;
   slotCapacityInspectionRequests: number | null;
   sophieBookingAuthority: boolean;
+  sophieJobAuthority: boolean;
   workingHours: BusinessWorkingHours | null;
+  openDays: number[] | null;
   serviceAreas: string[];
   enabledModules: BusinessModuleSettingsType | null;
 };
 
 export function BusinessSettingsPanel() {
+  const agentLabel = useAgentName();
   const { user, businessId } = useAuth();
   const liveProfile = useBusinessProfile();
   const [metaLoading, setMetaLoading] = useState(true);
@@ -61,7 +69,9 @@ export function BusinessSettingsPanel() {
     slotCapacityJobs: null,
     slotCapacityInspectionRequests: null,
     sophieBookingAuthority: false,
+    sophieJobAuthority: false,
     workingHours: null,
+    openDays: null,
     serviceAreas: [],
     enabledModules: null,
   });
@@ -107,7 +117,9 @@ export function BusinessSettingsPanel() {
             slotCapacityJobs?: number | null;
             slotCapacityInspectionRequests?: number | null;
             sophieBookingAuthority?: boolean;
+            sophieJobAuthority?: boolean;
             workingHours?: BusinessWorkingHours | null;
+            openDays?: number[] | null;
             serviceAreas?: string[];
             enabledModules?: BusinessModuleSettingsType | null;
           };
@@ -136,6 +148,7 @@ export function BusinessSettingsPanel() {
               ? p.slotCapacityInspectionRequests
               : null,
           sophieBookingAuthority: p.sophieBookingAuthority === true,
+          sophieJobAuthority: p.sophieJobAuthority === true,
           workingHours:
             p.workingHours?.startTime && p.workingHours?.endTime
               ? {
@@ -143,6 +156,7 @@ export function BusinessSettingsPanel() {
                   endTime: p.workingHours.endTime,
                 }
               : null,
+          openDays: Array.isArray(p.openDays) ? p.openDays : null,
           serviceAreas: Array.isArray(p.serviceAreas) ? p.serviceAreas : [],
           enabledModules: p.enabledModules ?? null,
         });
@@ -157,7 +171,7 @@ export function BusinessSettingsPanel() {
     return () => {
       active = false;
     };
-  }, [user?.uid]);
+  }, [user]);
 
   const heroData = useMemo(
     () => ({
@@ -189,8 +203,8 @@ export function BusinessSettingsPanel() {
     setMeta((current) => ({ ...current, ...capacity }));
   }
 
-  function handleWorkingHoursSaved(workingHours: BusinessWorkingHours) {
-    setMeta((current) => ({ ...current, workingHours }));
+  function handleWorkingHoursSaved(workingHours: BusinessWorkingHours, openDays?: number[] | null) {
+    setMeta((current) => ({ ...current, workingHours, ...(openDays !== undefined ? { openDays } : {}) }));
     if (businessId) {
       writeBusinessWorkingHoursCache(businessId, workingHours);
     }
@@ -204,12 +218,16 @@ export function BusinessSettingsPanel() {
     setMeta((current) => ({ ...current, enabledModules }));
   }
 
-  function handleSophieBookingAuthoritySaved(enabled: boolean) {
-    setMeta((current) => ({ ...current, sophieBookingAuthority: enabled }));
+  function handleSophieBookingAuthoritySaved(saved: { inspections: boolean; jobs: boolean }) {
+    setMeta((current) => ({
+      ...current,
+      sophieBookingAuthority: saved.inspections,
+      sophieJobAuthority: saved.jobs,
+    }));
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 sm:gap-6">
+    <div className="flex w-full min-w-0 flex-col gap-4 sm:gap-6">
       <SettingsIdentityHero {...heroData} loading={metaLoading} />
 
       <BookingLinkCard variant="permanent" />
@@ -244,6 +262,7 @@ export function BusinessSettingsPanel() {
 
       <BusinessWorkingHoursSettings
         workingHours={meta.workingHours}
+        openDays={meta.openDays}
         loading={metaLoading}
         onSaved={handleWorkingHoursSaved}
       />
@@ -255,11 +274,22 @@ export function BusinessSettingsPanel() {
         onSaved={handleSlotCapacitySaved}
       />
 
-      <BusinessAiBookingSettings
-        enabled={meta.sophieBookingAuthority}
-        loading={metaLoading}
-        onSaved={handleSophieBookingAuthoritySaved}
-      />
+      <SettingsSection title={`${agentLabel} settings`} icon="smart_toy">
+        <AiSettingsGate>
+          <div className="space-y-5">
+            <BusinessAiBookingSettings
+              enabled={meta.sophieBookingAuthority}
+              jobsEnabled={meta.sophieJobAuthority}
+              loading={metaLoading}
+              onSaved={handleSophieBookingAuthoritySaved}
+            />
+            <div className="border-t border-outline-variant/50 pt-5">
+              <SophieVoicePermissions />
+            </div>
+            <EmailSophieSettings />
+          </div>
+        </AiSettingsGate>
+      </SettingsSection>
 
       <BusinessNdisSettings />
 

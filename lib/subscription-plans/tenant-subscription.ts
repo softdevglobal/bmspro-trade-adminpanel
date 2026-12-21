@@ -1,4 +1,9 @@
 import "server-only";
+import { offerType } from "./offers";
+import { validAiMinutes } from "@/lib/ai/usage/packages";
+import { softwarePackageSummary } from "./software-bundle";
+import { activeSoftwareUpgrade, softwareUpgradeStaff } from "./software-upgrade";
+import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
 
 import { FieldValue } from "firebase-admin/firestore";
 
@@ -70,10 +75,10 @@ export async function getBusinessStaffLimit(
   if (planId) {
     const plan = await getSubscriptionPlanById(planId);
     if (plan && typeof plan.staff === "number" && Number.isFinite(plan.staff)) {
-      return plan.staff;
+      return softwareUpgradeStaff(plan.staff, activeSoftwareUpgrade(data));
     }
   }
-  return resolveStaffLimitFromBusinessData(data);
+  return softwareUpgradeStaff(resolveStaffLimitFromBusinessData(data), activeSoftwareUpgrade(data));
 }
 
 /**
@@ -89,10 +94,14 @@ export async function assertStaffSeatAvailable(businessId: string): Promise<
       staffLimit: number;
     }
 > {
-  const [staffCount, staffLimit] = await Promise.all([
+  const [staffCount, currentLimit, usageAccount] = await Promise.all([
     countBusinessStaff(businessId),
     getBusinessStaffLimit(businessId),
+    adminDb.collection(AI_USAGE_COLLECTION).doc(businessId).get(),
   ]);
+  const change = usageAccount.data()?.cancellation;
+  const staffLimit = change?.status === "scheduled" && change.staff >= 0
+    ? (currentLimit < 0 ? change.staff : Math.min(currentLimit, change.staff)) : currentLimit;
 
   if (staffLimit < 0 || staffCount < staffLimit) {
     return { ok: true, staffCount, staffLimit };
@@ -140,10 +149,13 @@ export async function getTenantSubscriptionSnapshot(
   const data = snap.data() ?? {};
   const planId = resolveStoredPlanId(data);
   const planRaw = data.plan as
-    | { name?: string; priceLabel?: string }
+    | { name?: string; priceLabel?: string; offerType?: unknown; aiMinutes?: unknown; includedSoftwarePlanId?: string; includedSoftwarePackage?: Record<string, unknown> }
     | null
     | undefined;
   let staffLimit = resolveStaffLimitFromBusinessData(data);
+  let currentOfferType = offerType(planRaw ?? {});
+  let currentAiMinutes = validAiMinutes(planRaw?.aiMinutes) ? planRaw.aiMinutes : null;
+  let currentIncludedSoftware = planRaw?.includedSoftwarePlanId && planRaw.includedSoftwarePackage ? softwarePackageSummary(planRaw.includedSoftwarePlanId, planRaw.includedSoftwarePackage) : null;
 
   const staffCountPromise = countBusinessStaff(businessId);
 
@@ -201,6 +213,9 @@ export async function getTenantSubscriptionSnapshot(
   const bundledSmsPromise = planId
     ? getSubscriptionPlanById(planId).then(async (plan) => {
         if (!plan) return;
+        currentOfferType = offerType(plan);
+        currentAiMinutes = validAiMinutes(plan.aiMinutes) ? plan.aiMinutes : null;
+        currentIncludedSoftware = plan.includedSoftwarePackage ?? null;
         if (typeof plan.staff === "number" && Number.isFinite(plan.staff)) {
           staffLimit = plan.staff;
         }
@@ -220,7 +235,25 @@ export async function getTenantSubscriptionSnapshot(
   const staffCount = await staffCountPromise;
   await bundledSmsPromise;
 
+  const aiAccount = (await adminDb.collection(AI_USAGE_COLLECTION).doc(businessId).get()).data();
+  const hasAiPackage = currentOfferType === "ai_agent" || Boolean(aiAccount?.packageEnrollment && aiAccount.packageEnrollment.period.end > Date.now());
+  if (hasAiPackage && !currentIncludedSoftware && typeof aiAccount?.packageEnrollment?.package?.id === "string") {
+    const aiPlan = await getSubscriptionPlanById(aiAccount.packageEnrollment.package.id);
+    currentIncludedSoftware = aiPlan?.includedSoftwarePackage ?? null;
+  }
+  if (hasAiPackage && currentIncludedSoftware) {
+    const includedPlan = await getSubscriptionPlanById(currentIncludedSoftware.id);
+    if (includedPlan) staffLimit = staffLimit < 0 || includedPlan.staff < 0 ? -1 : Math.max(staffLimit, includedPlan.staff);
+  }
+  const softwareUpgrade = activeSoftwareUpgrade(data);
+  staffLimit = softwareUpgradeStaff(staffLimit, softwareUpgrade);
+
   const snapshotBase = {
+    hasAiPackage,
+    softwareUpgrade,
+    offerType: currentOfferType,
+    aiMinutes: currentAiMinutes,
+    includedSoftwarePackage: currentIncludedSoftware,
     planId,
     planName:
       typeof planRaw?.name === "string" && planRaw.name.trim()
@@ -328,13 +361,21 @@ export async function assessPlanChange(
   const currentPlan = snapshot.planId
     ? await getSubscriptionPlanById(snapshot.planId)
     : null;
-  const direction = planChangeDirection(currentPlan, targetPlan);
+  const softwarePurchase = snapshot.hasAiPackage && offerType(targetPlan) !== "ai_agent";
+  const direction = softwarePurchase ? "upgrade" : planChangeDirection(currentPlan, targetPlan);
   const assessment = assessPlanChangeForStaff(
     snapshot.staffCount,
     targetPlan,
     direction,
   );
 
+  if (softwarePurchase) {
+    assessment.purchaseKind = "software_upgrade";
+    if (targetPlan.id === snapshot.includedSoftwarePackage?.id || snapshot.softwareUpgrade || (snapshot.offerType !== "ai_agent" && snapshot.stripeSubscriptionId) || (snapshot.staffLimit < 0 || (targetPlan.staff >= 0 && targetPlan.staff <= snapshot.staffLimit)) || (targetPlan.staff >= 0 && targetPlan.staff < snapshot.staffCount)) {
+      assessment.allowed = false;
+      assessment.blockReason = targetPlan.id === snapshot.includedSoftwarePackage?.id ? "Included free with your AI package." : snapshot.softwareUpgrade || (snapshot.offerType !== "ai_agent" && snapshot.stripeSubscriptionId) ? "A software subscription is already active. Manage it in Stripe before buying another." : "Choose a software tier with a higher staff limit that fits your team.";
+    }
+  }
   return { ok: true, assessment, targetPlan };
 }
 
@@ -348,6 +389,7 @@ export async function applyPlanChangeToTenant(
   if (!check.ok) {
     throw new Error(check.error);
   }
+  if (check.assessment.purchaseKind === "software_upgrade") throw new Error("A separate software upgrade requires verified Stripe payment; your AI plan will stay unchanged.");
   if (!check.assessment.allowed) {
     throw new Error(check.assessment.blockReason ?? "Plan change not allowed.");
   }
@@ -427,14 +469,20 @@ export async function listAvailablePlansForTenant(
     : null;
 
   const options: AvailablePlanOption[] = withSms.map((plan) => {
-    const direction = planChangeDirection(currentPlan, plan);
+    const softwarePurchase = snapshot.hasAiPackage && offerType(plan) !== "ai_agent";
+    const direction = softwarePurchase ? "upgrade" : planChangeDirection(currentPlan, plan);
     const assessment = assessPlanChangeForStaff(
       snapshot.staffCount,
       plan,
       direction,
     );
+    if (softwarePurchase && (plan.id === snapshot.includedSoftwarePackage?.id || snapshot.softwareUpgrade || (snapshot.offerType !== "ai_agent" && snapshot.stripeSubscriptionId) || snapshot.staffLimit < 0 || (plan.staff >= 0 && (plan.staff <= snapshot.staffLimit || plan.staff < snapshot.staffCount)))) {
+      assessment.allowed = false;
+      assessment.blockReason = plan.id === snapshot.includedSoftwarePackage?.id ? "Included free with your AI package." : snapshot.softwareUpgrade || (snapshot.offerType !== "ai_agent" && snapshot.stripeSubscriptionId) ? "A software subscription is already active. Manage it in Stripe before buying another." : "Choose a software tier with a higher staff limit that fits your team.";
+    }
     return {
       ...plan,
+      purchaseKind: softwarePurchase ? plan.id === snapshot.includedSoftwarePackage?.id ? "included_software" : "software_upgrade" : undefined,
       direction,
       changeAllowed: plan.id !== snapshot.planId && assessment.allowed,
       blockReason: assessment.blockReason,

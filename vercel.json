@@ -1,6 +1,14 @@
 {
   "crons": [
     {
+      "path": "/api/cron/sophie-callbacks",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/overdue-invoices",
+      "schedule": "0 0 * * *"
+    },
+    {
       "path": "/api/cron/schedule-reminders",
       "schedule": "*/5 * * * *"
     },
@@ -14,6 +22,30 @@
     },
     {
       "path": "/api/cron/email-sync",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/email-digest",
+      "schedule": "*/30 * * * *"
+    },
+    {
+      "path": "/api/cron/agent-run",
+      "schedule": "*/5 * * * *"
+    },
+    {
+      "path": "/api/cron/email-daily-summary",
+      "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/email-ai-cleanup",
+      "schedule": "30 16 * * *"
+    },
+    {
+      "path": "/api/cron/expenses",
+      "schedule": "0 21 * * *"
+    },
+    {
+      "path": "/api/cron/agent-link-outbox",
       "schedule": "*/5 * * * *"
     }
   ]

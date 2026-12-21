@@ -14,6 +14,10 @@ export function formatPriceLabel(price: number, cycle: BillingCycle): string {
   return `AU$${price}/${unit}`;
 }
 
+export function isAutomaticPriceLabel(label: string, price: number, cycle: BillingCycle): boolean {
+  return label.trim() === formatPriceLabel(price, cycle) || label.trim() === `AU$${price}/${validityDaysForCycle(cycle)}-day`;
+}
+
 export function formatPeriodLabel(validityDays: number): string {
   return `${validityDays}-day`;
 }

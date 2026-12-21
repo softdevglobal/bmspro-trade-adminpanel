@@ -1,0 +1,236 @@
+/*
+ * Motion for the practice workspace only. Every animation here is decoration: the page works the same with it off,
+ * and it is switched off for anyone who asks their device for less motion.
+ */
+
+.fadeUp {
+  animation: fade-up 480ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation-delay: var(--delay, 0ms);
+}
+
+.slideIn {
+  animation: slide-in 420ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.pop {
+  animation: pop 360ms cubic-bezier(0.3, 1.4, 0.5, 1) both;
+}
+
+.float {
+  animation: float 3.2s ease-in-out infinite;
+}
+
+.nudge {
+  animation: nudge 1.1s ease-in-out infinite;
+}
+
+.ringing {
+  animation: ringing 0.6s ease-in-out infinite;
+  transform-origin: 50% 60%;
+}
+
+/* The glowing ring around the next thing to click. */
+.spotlight {
+  position: relative;
+  border-radius: 0.85rem;
+}
+.spotlight::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+  border-radius: inherit;
+  border: 2px solid rgb(0 74 198 / 0.55);
+  pointer-events: none;
+  animation: spotlight 1.6s ease-out infinite;
+}
+
+/* The pulsing dot beside the recommended task in the side panel. */
+.beacon {
+  position: relative;
+  display: inline-flex;
+  height: 0.6rem;
+  width: 0.6rem;
+}
+.beacon::before,
+.beacon::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 9999px;
+  background: #f59e0b;
+}
+.beacon::before {
+  animation: beacon 1.5s ease-out infinite;
+}
+
+/* Placeholder lines while a draft is "being written". */
+.shimmer {
+  background: linear-gradient(90deg, rgb(0 0 0 / 0.05) 0%, rgb(0 74 198 / 0.12) 50%, rgb(0 0 0 / 0.05) 100%);
+  background-size: 200% 100%;
+  animation: shimmer 1.1s linear infinite;
+}
+
+.caret {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 1px;
+  vertical-align: -0.15em;
+  background: currentColor;
+  animation: caret 0.9s steps(1) infinite;
+}
+
+/* The workspace comes into focus once the link is opened. */
+.enter {
+  animation: enter 700ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Slow drifting glow behind the entry screen's dark panel. */
+.blob {
+  animation: blob 14s ease-in-out infinite alternate;
+}
+
+/* The practice-day timeline: one moment at a time lights up, in turn, forever. */
+.tick {
+  animation: fade-up 520ms cubic-bezier(0.2, 0.8, 0.2, 1) both, tick-glow 10.5s ease-in-out infinite;
+  animation-delay: var(--delay, 0ms), var(--glow, 0ms);
+}
+.tickDot {
+  animation: tick-dot 10.5s ease-in-out infinite;
+  animation-delay: var(--glow, 0ms);
+}
+
+.gateCard {
+  position: relative;
+  animation: gate-in 600ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+.gateCard::before {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  z-index: -1;
+  border-radius: 1.4rem;
+  background: conic-gradient(from var(--angle, 0deg), #004ac6, #b4c5ff, #004ac6);
+  animation: spin-border 6s linear infinite;
+  opacity: 0.35;
+  filter: blur(12px);
+}
+.gateOut {
+  animation: gate-out 450ms ease-in both;
+}
+
+.confetti {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+.confetti span {
+  position: absolute;
+  top: -12px;
+  width: 8px;
+  height: 12px;
+  border-radius: 2px;
+  opacity: 0;
+  animation: confetti 1.6s cubic-bezier(0.2, 0.6, 0.4, 1) forwards;
+  animation-delay: var(--delay, 0ms);
+  left: var(--x, 50%);
+  background: var(--c, #004ac6);
+}
+
+.progressBar {
+  transition: width 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@property --angle {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@keyframes fade-up {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes slide-in {
+  from { opacity: 0; transform: translateX(14px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes pop {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-5px); }
+}
+@keyframes nudge {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(4px); }
+}
+@keyframes ringing {
+  0%, 100% { transform: rotate(0deg); }
+  20%, 60% { transform: rotate(-16deg); }
+  40%, 80% { transform: rotate(16deg); }
+}
+@keyframes spotlight {
+  0% { opacity: 0.9; transform: scale(1); }
+  100% { opacity: 0; transform: scale(1.12); }
+}
+@keyframes beacon {
+  0% { opacity: 0.8; transform: scale(1); }
+  100% { opacity: 0; transform: scale(2.6); }
+}
+@keyframes shimmer {
+  from { background-position: 200% 0; }
+  to { background-position: -200% 0; }
+}
+@keyframes caret {
+  50% { opacity: 0; }
+}
+@keyframes enter {
+  from { opacity: 0; transform: scale(0.985); filter: blur(4px); }
+  to { opacity: 1; transform: none; filter: none; }
+}
+@keyframes blob {
+  0% { transform: translate(0, 0) scale(1); }
+  50% { transform: translate(40px, -30px) scale(1.12); }
+  100% { transform: translate(-30px, 25px) scale(0.95); }
+}
+@keyframes tick-glow {
+  0%, 16%, 100% { background-color: rgb(255 255 255 / 0.04); border-color: rgb(255 255 255 / 0.08); }
+  4%, 12% { background-color: rgb(108 156 255 / 0.16); border-color: rgb(108 156 255 / 0.45); }
+}
+@keyframes tick-dot {
+  0%, 16%, 100% { box-shadow: 0 0 0 0 rgb(108 156 255 / 0); background-color: rgb(180 197 255 / 0.5); }
+  4%, 12% { box-shadow: 0 0 0 6px rgb(108 156 255 / 0.25); background-color: #b4c5ff; }
+}
+@keyframes gate-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes gate-out {
+  to { opacity: 0; transform: translateY(-12px) scale(0.96); }
+}
+@keyframes spin-border {
+  to { --angle: 360deg; }
+}
+@keyframes confetti {
+  0% { opacity: 1; transform: translate(0, 0) rotate(0deg); }
+  100% { opacity: 0; transform: translate(var(--dx, 0px), 260px) rotate(var(--r, 540deg)); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fadeUp, .slideIn, .pop, .float, .nudge, .ringing, .gateCard, .gateOut, .shimmer, .caret, .enter, .blob, .tick, .tickDot {
+    animation: none;
+  }
+  .spotlight::after, .beacon::before, .gateCard::before {
+    animation: none;
+  }
+  .confetti {
+    display: none;
+  }
+  .progressBar {
+    transition: none;
+  }
+}

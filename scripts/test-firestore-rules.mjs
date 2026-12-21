@@ -57,6 +57,9 @@ const testEnv = await initializeTestEnvironment({
   },
 });
 
+// Reusing a local emulator must not turn create tests into updates.
+await testEnv.clearFirestore();
+
 /** Seed with rules disabled: this is fixture data, not a behaviour under test. */
 await testEnv.withSecurityRulesDisabled(async (context) => {
   const db = context.firestore();
@@ -436,11 +439,26 @@ await expect("staff cannot forge attendance timestamps or owner", assertFails(up
 await expect("staff cannot create unsupported attendance records", assertFails(setDoc(doc(asStaffA, "staff_check_ins", "forged"), { staffId: "staff-a", businessId: BUSINESS_A, unexpected: true })));
 const inactiveAgentDb = testEnv.authenticatedContext("inactive-agent", { role: "call_center" }).firestore();
 await expect("inactive agent cannot read conversations with stale role claim", assertFails(getDoc(doc(inactiveAgentDb, "conversations", "active-room"))));
-for (const collection of ["account_activations", "security_rate_limits", "payment_checkout_sessions", "payment_receipts"]) {
+for (const collection of ["account_activations", "security_rate_limits", "payment_checkout_sessions", "payment_receipts", "ai_voice_submissions", "ai_did_mappings"]) {
   await expect("client cannot alter " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));
 }
 
-console.log("\nbusiness-mailbox data is server-only (Admin SDK)");
+console.log("\nSales Agent and Super Agent link data is server-only (Admin SDK)");
+for (const [name, db] of [["owner", asOwnerA], ["other owner", asOwnerB], ["super admin", asSuperAdmin], ["anonymous", anonymous]]) {
+  for (const path of [`ai_usage_accounts/${BUSINESS_A}`, `ai_usage_accounts/${BUSINESS_A}/events/usage-1`, `ai_usage_accounts/${BUSINESS_A}/sessions/session-1`, `ai_usage_accounts/${BUSINESS_A}/allowance_history/change-1`, `ai_usage_accounts/${BUSINESS_A}/package_history/change-1`, `ai_usage_accounts/${BUSINESS_A}/periods/period-1`]) {
+    await expect(`${name} cannot read usage ledger ${path}`, assertFails(getDoc(doc(db, path))));
+    await expect(`${name} cannot alter usage ledger ${path}`, assertFails(setDoc(doc(db, path), { allowanceMinutes: 999999, serviceMs: 0 })));
+  }
+}
+for (const collection of ["internal_trade_sales_leads", "internal_sales_suppression", "internal_sales_outbound_leases", "ai_agent_link_actions", "ai_agent_link_outbox"]) {
+  await expect("super admin client cannot read " + collection, assertFails(getDoc(doc(asSuperAdmin, collection, "any"))));
+  await expect("super admin client cannot write " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));
+  await expect("owner cannot read " + collection, assertFails(getDoc(doc(asOwnerA, collection, "any"))));
+}
+await expect("owner cannot link their business to a Sales lead", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { salesLeadRef: "a".repeat(64) })));
+await expect("owner cannot mark Sales events as sent", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { "salesEvents.paid": { status: "sent" } })));
+
+console.log("\nbusiness-mailbox and Sophie engine data is server-only (Admin SDK)");
 const EMAIL_FIXTURES = [
   ["email_connections", "conn-a"],
   ["email_connection_credentials", "conn-a"],
@@ -449,6 +467,26 @@ const EMAIL_FIXTURES = [
   ["email_oauth_states", "state-a"],
   ["email_messages", "message-a"],
   ["email_sync_state", "sync-a"],
+  // Sophie's engine: event queue and audit log.
+  ["ai_agent_events", "email.received:message-a"],
+  ["ai_agent_actions", "action-a"],
+  ["ai_email_settings", BUSINESS_A],
+  ["ai_email_private_senders", "sender-key-a"],
+  ["ai_email_blocked_senders", "sender-key-b"],
+  ["ai_email_triage", "triage-a"],
+  ["ai_email_examples", "decision-a"],
+  ["ai_email_decisions", "decision-a"],
+  ["ai_email_summaries", "business-a_2026-11-26"],
+  ["ai_email_rules", "rule-a"],
+  ["ai_email_kinds", "business-a_council_letters"],
+  ["ai_email_reply_threads", "thread-a"],
+  ["ai_email_reply_optouts", "sender-a"],
+  ["ai_email_style_samples", "business-a"],
+  ["ai_complaint_cases", "case-a"],
+  ["ai_staff_questions", "question-a"],
+  ["ai_reply_templates", "template-a"],
+  ["ai_reply_samples", "business-a_promotion"],
+  ["email_bill_items", "bill-a"],
 ];
 await testEnv.withSecurityRulesDisabled(async (context) => {
   for (const [collection, id] of EMAIL_FIXTURES) {
@@ -466,6 +504,99 @@ for (const [name, db] of [
       assertFails(setDoc(doc(db, collection, id), { businessId: BUSINESS_A, status: "accepted" })));
   }
 }
+
+console.log("\naccount suspension — current profiles override stale tokens");
+const accountCases = [
+  ["owner", "users", ownerA, "invoices", "invoice-a"],
+  ["staff", "users", staffA, "requests", "suspension-staff-request"],
+  ["customer", "customers", {}, "requests", "suspension-customer-request"],
+  ["platform admin", "users", superAdmin, "platform_settings", "stripe"],
+  ["call centre", "users", { role: "call_center" }, "conversations", "active-room"],
+];
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  const db = context.firestore();
+  await setDoc(doc(db, "requests", "suspension-staff-request"), {
+    businessId: BUSINESS_A, assignedTo: { uid: "suspension-staff" },
+  });
+  await setDoc(doc(db, "requests", "suspension-customer-request"), {
+    businessId: BUSINESS_A, customerId: "suspension-customer",
+  });
+});
+for (const [role, collection, claims, targetCollection, targetId] of accountCases) {
+  const uid = `suspension-${role.replaceAll(" ", "-")}`;
+  const db = testEnv.authenticatedContext(uid, claims).firestore();
+  const activeProfile = {
+    role: claims.role ?? "customer", status: "active",
+    ...(claims.businessId ? { businessId: claims.businessId } : {}),
+    ...(collection === "customers" ? { registeredBusinessId: BUSINESS_A } : {}),
+  };
+  for (const state of [
+    { status: "suspended" }, { status: "disabled" }, { status: "inactive" },
+    { suspended: true }, { disabled: true }, { isActive: false },
+    { activationRequired: true }, { mustChangePassword: true },
+    { emailVerificationRequired: true },
+  ]) {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), collection, uid), { ...activeProfile, ...state });
+    });
+    await expect(`${role} denied with ${JSON.stringify(state)} and unchanged token`,
+      assertFails(getDoc(doc(db, targetCollection, targetId))));
+    if (collection === "users") {
+      await expect(`${role} cannot update FCM while blocked ${JSON.stringify(state)}`,
+        assertFails(updateDoc(doc(db, "users", uid), { fcmToken: "blocked" })));
+    }
+  }
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await setDoc(doc(context.firestore(), collection, uid), activeProfile);
+  });
+  await expect(`${role} access restored with same token after reactivation`,
+    assertSucceeds(getDoc(doc(db, targetCollection, targetId))));
+  if (collection === "users") {
+    await expect(`${role} can update FCM after reactivation`,
+      assertSucceeds(updateDoc(doc(db, "users", uid), { fcmToken: "active" })));
+  }
+}
+
+console.log("\ntenant suspension — claims, profile links and resource ownership");
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  const db = context.firestore();
+  await setDoc(doc(db, "users", "profile-only-owner"), { role: "owner", businessId: BUSINESS_A });
+  await setDoc(doc(db, "customers", "linked-customer"), { registeredBusinessId: BUSINESS_A });
+  await setDoc(doc(db, "requests", "linked-customer-request"), { businessId: BUSINESS_B, customerId: "linked-customer" });
+  await setDoc(doc(db, "requests", "customer-a-request"), { businessId: BUSINESS_A, customerId: "customer-a" });
+});
+const profileOnlyOwner = testEnv.authenticatedContext("profile-only-owner", {}).firestore();
+const linkedCustomer = testEnv.authenticatedContext("linked-customer", {}).firestore();
+for (const state of [{ status: "suspended", isActive: true }, { status: "active", isActive: false }]) {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await updateDoc(doc(context.firestore(), "businesses", BUSINESS_A), state);
+  });
+  for (const [name, db, collection, id] of [
+    ["owner with stale claims", asOwnerA, "invoices", "invoice-a"],
+    ["staff with stale claims", asStaffA, "invoices", "invoice-a"],
+    ["owner linked only by profile", profileOnlyOwner, "invoices", "invoice-a"],
+    ["customer linked by registeredBusinessId", linkedCustomer, "requests", "linked-customer-request"],
+    ["customer owning a suspended tenant record", asCustomerA, "requests", "customer-a-request"],
+  ]) {
+    await expect(`${name} denied for tenant ${JSON.stringify(state)}`, assertFails(getDoc(doc(db, collection, id))));
+  }
+  await expect("suspended tenant owner cannot mark notification read",
+    assertFails(updateDoc(doc(asOwnerA, "business_notifications", "bnotif-a"), { read: true })));
+  await expect("suspended tenant owner cannot file leave request",
+    assertFails(setDoc(doc(asOwnerA, "leaveRequests", "blocked-leave"), {
+      businessId: BUSINESS_A, requesterUid: "owner-a", status: "pending",
+    })));
+  await expect("owner can still read own profile for access-status UI",
+    assertSucceeds(getDoc(doc(profileOnlyOwner, "users", "profile-only-owner"))));
+  await expect("unaffected tenant stays accessible", assertSucceeds(getDoc(doc(asOwnerB, "invoices", "invoice-b"))));
+  await expect("active platform admin can inspect suspended business", assertSucceeds(getDoc(doc(asSuperAdmin, "businesses", BUSINESS_A))));
+}
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  await updateDoc(doc(context.firestore(), "businesses", BUSINESS_A), { status: "active", isActive: true });
+});
+await expect("tenant access restored without token refresh", assertSucceeds(getDoc(doc(asOwnerA, "invoices", "invoice-a"))));
+const pendingClaim = testEnv.authenticatedContext("pending-claim", { role: "pending_owner", businessId: BUSINESS_A }).firestore();
+await expect("pending-owner token denied even without a profile", assertFails(getDoc(doc(pendingClaim, "businesses", BUSINESS_A))));
 
 console.log("\nNDIS visit evidence revisions are server-only (Admin SDK)");
 await testEnv.withSecurityRulesDisabled(async (context) => {

@@ -1,9 +1,12 @@
+import { agentName } from "@/lib/ai/agent-identity";
+
 export type SophieOwnerEmailInput = {
   product: "black" | "trade";
   confirmed: boolean;
   reference: string;
   ownerName?: string | null;
   businessName?: string | null;
+  agentName?: string | null;
   customerName: string;
   serviceNames: string[];
   date?: string | null;
@@ -30,6 +33,7 @@ function calendarDate(value?: string | null): string {
 /** Table layout and inline styles keep the owner alert usable in email clients. */
 export function renderSophieOwnerEmail(input: SophieOwnerEmailInput): string {
   const trade = input.product === "trade";
+  const agent = agentName(input.agentName);
   const brand = trade ? "BMS PRO TRADE" : "BMS PRO BLACK";
   const accent = trade ? "#2563eb" : "#b7791f";
   const state = input.confirmed ? (trade ? "Visit scheduled" : "Booking confirmed") : "Your review is needed";
@@ -58,7 +62,7 @@ export function renderSophieOwnerEmail(input: SophieOwnerEmailInput): string {
 <tr><td style="border:1px solid #e4e7eb;border-radius:20px;overflow:hidden;background:#ffffff;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
 <tr><td class="header" bgcolor="#17212d" style="padding:30px 36px;background:#17212d;border-top:4px solid ${accent};">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td width="52" valign="middle"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td align="center" width="42" height="42" bgcolor="#f4dca7" style="width:42px;height:42px;border-radius:13px;background:#f4dca7;color:#28313b;font-size:24px;font-weight:700;">S</td></tr></table></td><td valign="middle"><p style="margin:0;color:#ffffff;font-size:21px;font-weight:700;letter-spacing:-0.4px;">Sophie</p><p style="margin:5px 0 0;color:#aeb8c4;font-size:12px;">Your AI receptionist</p></td><td align="right" valign="middle" style="color:#d7dee7;font-size:11px;line-height:1.8;">${escape(input.businessName || (trade ? "Your business" : "Your workshop"))}</td></tr></table>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td width="52" valign="middle"><table role="presentation" cellpadding="0" cellspacing="0"><tr><td align="center" width="42" height="42" bgcolor="#f4dca7" style="width:42px;height:42px;border-radius:13px;background:#f4dca7;color:#28313b;font-size:24px;font-weight:700;">S</td></tr></table></td><td valign="middle"><p style="margin:0;color:#ffffff;font-size:21px;font-weight:700;letter-spacing:-0.4px;">${agent}</p><p style="margin:5px 0 0;color:#aeb8c4;font-size:12px;">Your AI receptionist</p></td><td align="right" valign="middle" style="color:#d7dee7;font-size:11px;line-height:1.8;">${escape(input.businessName || (trade ? "Your business" : "Your workshop"))}</td></tr></table>
 </td></tr>
 <tr><td class="content" style="padding:34px 36px 32px;">
 <table role="presentation" cellpadding="0" cellspacing="0"><tr><td bgcolor="${badgeBg}" style="padding:7px 12px;border-radius:6px;background:${badgeBg};color:${badgeText};font-size:11px;line-height:1.5;font-weight:700;letter-spacing:0.3px;">${input.confirmed ? "&#10003; &nbsp;" : "&#8226; &nbsp;"}${escape(state)}</td></tr></table>
@@ -78,9 +82,9 @@ export function renderSophieOwnerEmail(input: SophieOwnerEmailInput): string {
 <p style="margin:0 0 6px;color:${badgeText};font-size:12px;font-weight:700;">${input.confirmed ? "Your team is assigned" : "Next step: review this request"}</p>
 <p style="margin:0;color:#586777;font-size:13px;line-height:1.7;">${escape(input.confirmed ? (staff || "Staff assignment is saved with the request.") : "Open your dashboard to review availability and confirm the request when you are ready.")}</p>
 </td></tr></table>
-<p style="margin:27px 0 0;color:#667281;font-size:13px;line-height:1.8;">I'll keep you updated.<br><strong style="color:#263445;">Sophie</strong></p>
+<p style="margin:27px 0 0;color:#667281;font-size:13px;line-height:1.8;">I'll keep you updated.<br><strong style="color:#263445;">${agent}</strong></p>
 </td></tr>
-<tr><td class="footer" style="padding:21px 36px;border-top:1px solid #edf0f2;background:#fafbfc;"><p style="margin:0;color:#8b94a0;font-size:11px;line-height:1.8;">Sent by Sophie for ${escape(input.businessName || (trade ? "your business" : "your workshop"))}.<br>You received this update as the business owner.</p></td></tr>
+<tr><td class="footer" style="padding:21px 36px;border-top:1px solid #edf0f2;background:#fafbfc;"><p style="margin:0;color:#8b94a0;font-size:11px;line-height:1.8;">Sent by ${agent} for ${escape(input.businessName || (trade ? "your business" : "your workshop"))}.<br>You received this update as the business owner.</p></td></tr>
 </table></td></tr>
 <tr><td align="center" style="padding:19px 10px 0;color:#939ca8;font-size:10px;letter-spacing:0.4px;">${brand} &nbsp; / &nbsp; A little less admin. A little more time.</td></tr>
 </table></td></tr></table></body></html>`;

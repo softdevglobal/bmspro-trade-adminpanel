@@ -37,7 +37,6 @@ import {
   saveSignupDraft,
   withoutSecrets,
 } from "@/lib/onboarding/signup-draft";
-import { formatBillingNote } from "@/lib/subscription-plans/helpers";
 import {
   formatLimitLabel,
   formatRenewalLabel,
@@ -45,6 +44,8 @@ import {
   planThemeSurface,
 } from "@/lib/subscription-plans/theme";
 import type { SubscriptionPlanDisplay } from "@/lib/subscription-plans/display";
+import { onboardingPlanGroups } from "@/lib/subscription-plans/offers";
+import { PlanBundleDetails } from "@/components/plan-bundle-details";
 import { formatMessageQuotaLabel } from "@/lib/sms-packages/helpers";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -92,6 +93,8 @@ type Props = {
   getRequestHeaders?: () => Promise<Record<string, string> | null>;
   /** Pre-select a plan from `/onboard?planId=...`. */
   initialPlanId?: string;
+  /** Sales lead id from `/onboard?salesRef=...`, sent with a self sign-up. */
+  salesRef?: string;
 };
 
 type FormState = {
@@ -288,6 +291,7 @@ export const BusinessOnboardingForm = forwardRef<
     onSubmittingChange,
     getRequestHeaders,
     initialPlanId,
+    salesRef,
   },
   ref,
 ) {
@@ -661,7 +665,7 @@ export const BusinessOnboardingForm = forwardRef<
         ndisSetup: ndisChosen ? rest.ndisSetup : null,
       };
       const body = requirePassword
-        ? { ...cleanedRest, password, confirmPassword }
+        ? { ...cleanedRest, password, confirmPassword, ...(salesRef ? { salesRef } : {}) }
         : cleanedRest;
 
       const response = await fetch(endpoint, {
@@ -1413,7 +1417,7 @@ export const BusinessOnboardingForm = forwardRef<
               compact={compact}
               externalFooter={externalFooter}
               title={compact && externalFooter ? "Plan details" : "Choose your plan"}
-              subtitle="Select a subscription plan for this trade business."
+              subtitle="Choose an AI Agent bundle with software included free, or the standalone software package."
             />
 
             {plansLoading ? (
@@ -1432,8 +1436,12 @@ export const BusinessOnboardingForm = forwardRef<
                 create packages first.
               </p>
             ) : (
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:items-stretch">
-                {plans.map((plan) => {
+              <div className="space-y-6">
+                {onboardingPlanGroups(plans).map(group => <section key={group.type}>
+                  <h3 className="font-display text-lg font-bold text-on-surface">{group.title}</h3>
+                  <p className="mb-4 mt-1 font-body text-[13px] text-on-surface-variant">{group.description}</p>
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 lg:items-stretch">
+                {group.plans.map((plan) => {
                   const isActive = form.selectedPlanId === plan.id;
                   const gradient = planThemeGradient(plan.color);
                   const featurePreview = plan.features.slice(0, 3);
@@ -1498,6 +1506,7 @@ export const BusinessOnboardingForm = forwardRef<
                         className={`flex min-h-0 flex-1 flex-col ${planThemeSurface(plan.color)} px-4 py-3`}
                       >
                         <div className="flex-1">
+                          <div className="mb-3"><PlanBundleDetails plan={plan} /></div>
                           <div className="min-h-[1.125rem]">
                             {plan.trialDays > 0 ? (
                               <p className="font-body text-[11px] font-semibold text-primary">
@@ -1559,6 +1568,9 @@ export const BusinessOnboardingForm = forwardRef<
                     </div>
                   );
                 })}
+                  </div>
+                </section>)}
+                {selectedPlan && <div aria-live="polite" className="rounded-xl border border-primary/20 bg-primary/5 p-4"><p className="mb-3 font-body text-[14px] font-bold text-on-surface">Selected: {selectedPlan.name} — {selectedPlan.priceLabel}</p><PlanBundleDetails plan={selectedPlan} /></div>}
               </div>
             )}
           </div>
@@ -1776,7 +1788,7 @@ function PreviewPanel({
             />
           )}
           {selectedPlan && stepKey === "plan" && (
-            <PreviewRow icon="workspace_premium" value={selectedPlan.name} placeholder="" />
+            <><PreviewRow icon="workspace_premium" value={`${selectedPlan.name} · ${selectedPlan.priceLabel}`} placeholder="" /><div className="mt-3"><PlanBundleDetails plan={selectedPlan} /></div></>
           )}
         </div>
 
