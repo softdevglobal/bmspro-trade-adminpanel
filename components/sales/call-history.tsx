@@ -81,7 +81,7 @@ export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revi
         await Promise.all(Array.from({length:Math.min(4, leads.length)}, async () => {
           while (active && index < leads.length) {
             const lead = leads[index++]; const result = await api.callPlans(lead.id);
-            for (const plan of result.callPlans as CallPlan[]) if (plan.dialled || plan.callResult) calls.push({lead, plan});
+            for (const plan of result.callPlans as CallPlan[]) if (plan.dialled || plan.resultCode === 'INBOUND_CALLBACK' || plan.callResult) calls.push({lead, plan});
           }
         }));
         calls.sort((a,b) => Date.parse(b.plan.callResult?.at ?? b.plan.dueAt) - Date.parse(a.plan.callResult?.at ?? a.plan.dueAt));
@@ -99,10 +99,10 @@ export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revi
     <input aria-label="Search Sales call history" placeholder="Search business, contact or response" value={search} onChange={event=>{setSearch(event.target.value);setPage(1);}} className="my-4 w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2 text-sm" />
     {loading ? <p role="status">Loading call history…</p> : error ? <p role="alert" className="text-sm text-error">{error}</p> : visible.length === 0 ? <p className="text-sm text-on-surface-variant">No Sales calls found.</p> : <><ul className="space-y-3">{pageSlice(visible, page, HISTORY_PAGE_SIZE).map(entry => <li key={`${entry.lead.id}:${entry.plan.id}`} className="rounded-xl border border-outline-variant/60 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{entry.lead.businessName}</h3><p className="text-xs text-on-surface-variant">{entry.lead.contactName} · {entry.lead.phone}</p></div><div className="flex items-center gap-2"><PlanStatePill state={entry.plan.state} /><button type="button" className={secondaryButtonClass} onClick={()=>onOpen(entry.lead)}>Open lead</button></div></div>
-      <p className="mt-2 text-xs text-on-surface-variant">Scheduled: {formatDateTime(entry.plan.dueAt, entry.plan.timezone)} ({entry.plan.timezone})</p>
+      <p className="mt-2 text-xs text-on-surface-variant">{entry.plan.resultCode === 'INBOUND_CALLBACK' ? 'Customer called back' : 'Scheduled'}: {formatDateTime(entry.plan.dueAt, entry.plan.timezone)} ({entry.plan.timezone})</p>
       <div className={`mt-3 rounded-lg border p-4 text-sm ${responseAppearance(entry.plan.callResult?.outcome).panel}`}><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-semibold">Customer response</h4><OutcomePill outcome={entry.plan.callResult?.outcome} /></div>{entry.plan.callResult ? <><p className="mt-3 text-xs text-on-surface-variant">{responseDescription(entry.plan.callResult.outcome)}</p><p className="mt-2 whitespace-pre-wrap">{entry.plan.callResult.summary || "No response summary recorded."}</p><p className="mt-2 text-xs text-on-surface-variant">Saved {formatDateTime(entry.plan.callResult.at)}</p></> : null}</div>
       {entry.plan.dialled && <CustomerTranscript entry={entry} />}
-      {entry.plan.state === "ANSWERED" ? <Recording entry={entry} /> : <p className="mt-3 text-xs text-on-surface-variant">{entry.plan.state === "DIAL_REQUESTED" ? "Call is still being placed." : "No verified answered-call recording available."}</p>}
+      {entry.plan.resultCode === 'INBOUND_CALLBACK' ? <p className="mt-3 text-xs text-on-surface-variant">Inbound recording is unavailable.</p> : entry.plan.state === "ANSWERED" ? <Recording entry={entry} /> : <p className="mt-3 text-xs text-on-surface-variant">{entry.plan.state === "DIAL_REQUESTED" ? "Call is still being placed." : "No verified answered-call recording available."}</p>}
     </li>)}</ul><Pager page={page} total={visible.length} size={HISTORY_PAGE_SIZE} onPage={setPage} /></>}
   </section>;
 }
