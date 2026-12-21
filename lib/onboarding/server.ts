@@ -28,6 +28,7 @@ import {
 import {
   buildTenantSubscriptionFields,
   getSubscriptionPlanById,
+  listSubscriptionPlans,
 } from "@/lib/subscription-plans/server";
 import {
   buildTenantSmsFields,
@@ -47,6 +48,20 @@ import {
   type BusinessModuleSettings,
 } from "@/lib/business/module-settings";
 import { parseFeePayerMode, type FeePayerMode } from "@/lib/stripe/fees";
+import {
+  buildCareplusLinkedNdisSetupDoc,
+  buildRequestedNdisSetupDoc,
+  isNdisSetupEnabled,
+  NDIS_SETUPS_COLLECTION,
+} from "@/lib/ndis/server";
+import {
+  careplusSubscriptionSummary,
+  type CareplusTradeSubscription,
+  postcodeFromAddress,
+  timezoneForState,
+  tradeBusinessStructure,
+  type CareplusAccountRequest,
+} from "@/lib/integrations/careplus/accounts";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 
 /**
@@ -229,11 +244,26 @@ async function createTenantWithOwnerAccount(
         })
       : {};
     const salesLeadRef = await unclaimedSalesLeadRef(options.salesLeadRef);
+    // The NDIS path is only recorded as a request here. A verified owner must
+    // confirm it after activation; nothing is linked, enabled or charged.
+    const ndisRequested = value.workspacePath === "ndis" && isNdisSetupEnabled();
     const batch = adminDb.batch();
+    if (ndisRequested) {
+      batch.set(
+        adminDb.collection(NDIS_SETUPS_COLLECTION).doc(tenantId),
+        buildRequestedNdisSetupDoc({
+          businessId: tenantId,
+          source: options.source === "self_signup" ? "self_signup" : "admin_provisioning",
+          requestedBy: options.createdByUid ?? null,
+          services: value.ndisSetup ?? null,
+        }),
+      );
+    }
     batch.set(
       businessRef,
       {
         ...businessDocument(businessRef, value, selectedPlan, {
+          ndisRequested,
           status: options.status,
           source: options.source,
           ownerUid: uid,
@@ -313,6 +343,7 @@ function businessDocument(
     createdByEmail?: string | null;
     tenantNumber: number;
     subscriptionFields: Record<string, unknown>;
+    ndisRequested?: boolean;
   }
 ) {
   const now = FieldValue.serverTimestamp();
@@ -321,6 +352,9 @@ function businessDocument(
     id: ref.id,
     businessName: value.businessName,
     businessType: value.businessType,
+    // Workspace path is independent of businessType ("Cleaning" stays Cleaning).
+    operatingPath: "standard",
+    ...(options.ndisRequested ? { ndisSetupRequested: true } : {}),
     abn: value.abn || null,
     businessStructure: value.businessStructure,
     registeredForGst: value.registeredForGst,
@@ -420,6 +454,8 @@ export type BusinessProfile = {
   /** True once the connected account can accept charges. */
   stripeConnectOnboarded: boolean;
   bankTransferDetails: BankTransferDetails | null;
+  /** NDIS setup is switched on and this business asked for it or confirmed it. */
+  ndisVisible: boolean;
 };
 
 function parseGstPercentage(raw: unknown): number | null {
@@ -530,6 +566,9 @@ export async function getBusinessProfile(
         ? data.stripeConnectAccountId.trim()
         : null,
     stripeConnectOnboarded: data.stripeConnectOnboarded === true,
+    ndisVisible:
+      isNdisSetupEnabled() &&
+      (data.operatingPath === "ndis" || data.ndisSetupRequested === true),
     bankTransferDetails: (() => {
       const details = data.bankTransferDetails;
       if (!details || typeof details !== "object") return null;
@@ -940,3 +979,237 @@ export async function registerSelfSignupTenant(
     salesLeadRef: extras.salesLeadRef ?? null,
   });
 }
+
+// ---------------------------------------------------------------------------
+// Accounts created from a CarePlus provider registration
+// ---------------------------------------------------------------------------
+
+export const CAREPLUS_ACCOUNT_LINKS_COLLECTION = "careplus_account_links";
+const CAREPLUS_CLAIM_STALE_MS = 2 * 60 * 1000;
+
+export type CareplusTenantResult =
+  | {
+      ok: true;
+      status: "created" | "existing";
+      tenantId: string;
+      uid: string;
+      subscription: CareplusTradeSubscription | null;
+    }
+  | { ok: false; status: number; code: string; error: string };
+
+/** The plan and trial a business is on now; null when it cannot be read. */
+async function readCareplusSubscription(tenantId: string): Promise<CareplusTradeSubscription | null> {
+  try {
+    const snap = await adminDb.collection("businesses").doc(tenantId).get();
+    return snap.exists ? careplusSubscriptionSummary(snap.data() ?? {}) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The plan for businesses created from CarePlus: CAREPLUS_TRADE_PLAN_ID when
+ * set, otherwise the active "Starter" plan, otherwise the lowest-priced one.
+ */
+async function resolveCareplusPlan(): Promise<SubscriptionPlan | null> {
+  const configured = process.env.CAREPLUS_TRADE_PLAN_ID?.trim();
+  if (configured) {
+    const plan = await getSubscriptionPlanById(configured);
+    return plan?.active ? plan : null;
+  }
+  const plans = await listSubscriptionPlans({ includeHidden: true });
+  return plans.find((plan) => plan.name.trim().toLowerCase() === "starter") ?? plans[0] ?? null;
+}
+
+/**
+ * Creates an active Trade business and owner login for a CarePlus provider.
+ * The owner signs in with the same email and the password they confirmed in
+ * CarePlus. CarePlus already verified the email, so no activation is needed.
+ *
+ * One CarePlus provider gets at most one Trade business: the provider id is
+ * claimed first, so a retry returns the business that already exists. An
+ * email that already has a Trade login is never taken over.
+ */
+export async function createCareplusTenant(
+  input: CareplusAccountRequest,
+): Promise<CareplusTenantResult> {
+  const linkRef = adminDb.collection(CAREPLUS_ACCOUNT_LINKS_COLLECTION).doc(input.providerId);
+  const claim = await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(linkRef);
+    const data = snap.data();
+    if (data && data.status === "complete") return { kind: "existing", data } as const;
+    if (data?.status === "pending" && Date.now() - Number(data.startedAtMs ?? 0) < CAREPLUS_CLAIM_STALE_MS) {
+      return { kind: "busy" } as const;
+    }
+    tx.set(linkRef, {
+      status: "pending",
+      providerId: input.providerId,
+      careplusUid: input.careplusUid,
+      email: input.email,
+      startedAtMs: Date.now(),
+      updatedAt: FieldValue.serverTimestamp(),
+    });
+    return { kind: "claimed" } as const;
+  });
+  if (claim.kind === "busy") {
+    return { ok: false, status: 409, code: "in_progress", error: "Your BMS Pro Trade login is already being created. Try again in a minute." };
+  }
+  if (claim.kind === "existing") {
+    const existing = claim.data;
+    if (existing.careplusUid !== input.careplusUid || existing.email !== input.email) {
+      return { ok: false, status: 409, code: "provider_linked", error: "This CarePlus workspace already has a BMS Pro Trade business for another login." };
+    }
+    const tenantId = String(existing.businessId);
+    return {
+      ok: true,
+      status: "existing",
+      tenantId,
+      uid: String(existing.tradeUid),
+      subscription: await readCareplusSubscription(tenantId),
+    };
+  }
+
+  const release = () => linkRef.delete().catch(() => undefined);
+  try {
+    await adminAuth.getUserByEmail(input.email);
+    await release();
+    return {
+      ok: false,
+      status: 409,
+      code: "account_exists",
+      error: "This email already has a BMS Pro Trade login. Sign in to BMS Pro Trade with that password, then connect this workspace from NDIS setup.",
+    };
+  } catch (error: unknown) {
+    if ((error as { code?: string }).code !== "auth/user-not-found") {
+      await release();
+      throw error;
+    }
+  }
+
+  const plan = await resolveCareplusPlan();
+  if (!plan) {
+    await release();
+    return { ok: false, status: 503, code: "no_plan", error: "BMS Pro Trade has no subscription plan for new businesses. Contact support." };
+  }
+
+  const postcode = postcodeFromAddress(input.address);
+  const phoneTaken = input.phone ? await findStaffOwnerPhoneConflict(input.phone) : null;
+  const value: OnboardingPayload = {
+    businessType: "Other",
+    businessName: input.businessName,
+    abn: input.abn,
+    businessStructure: tradeBusinessStructure(input.businessStructure),
+    registeredForGst: false,
+    businessAddress: input.address,
+    state: input.state,
+    postcode,
+    timezone: timezoneForState(input.state),
+    // Phone numbers are unique across Trade owners and staff; a clash is left blank.
+    businessPhone: phoneTaken ? "" : input.phone,
+    ownerFullName: input.ownerName,
+    accountEmail: input.email,
+    selectedPlanId: plan.id,
+    serviceAreas: [input.state],
+    logoUrl: null,
+    workspacePath: "ndis",
+    ndisSetup: null,
+  };
+
+  let uid: string | null = null;
+  try {
+    const authUser = await adminAuth.createUser({
+      email: input.email,
+      password: input.password,
+      displayName: input.ownerName || input.businessName,
+      emailVerified: true,
+    });
+    uid = authUser.uid;
+
+    const businessRef = adminDb.collection("businesses").doc();
+    const tenantId = businessRef.id;
+    const now = FieldValue.serverTimestamp();
+    const bookingSlug = await reserveBookingSlug(value.businessName);
+    const tenantNumber = await allocateTenantNumber();
+    const subscriptionFields = buildTenantSubscriptionFields(plan);
+    const smsPackage = await resolveSmsPackageForPlan(plan);
+    const smsFields = smsPackage
+      ? buildTenantSmsFields(smsPackage, { subscriptionValidityDays: plan.validityDays })
+      : {};
+    // Claims first: if the batch below fails, deleting the user undoes this too.
+    await adminAuth.setCustomUserClaims(uid, { role: "owner", businessId: tenantId });
+
+    const batch = adminDb.batch();
+    batch.set(businessRef, {
+      ...businessDocument(businessRef, value, plan, {
+        status: "active",
+        source: "careplus",
+        ownerUid: uid,
+        bookingSlug,
+        tenantNumber,
+        subscriptionFields: { ...subscriptionFields.business, ...smsFields },
+      }),
+      operatingPath: "ndis",
+      postcode: postcode || null,
+      mainSuburb: postcode ? `${value.state}, ${postcode}` : value.state,
+      careplus: { providerId: input.providerId, linkedAt: now },
+    });
+    batch.set(adminDb.collection("users").doc(uid), {
+      uid,
+      email: value.accountEmail,
+      fullName: value.ownerFullName || null,
+      businessId: tenantId,
+      role: "owner",
+      activationRequired: false,
+      mustChangePassword: false,
+      emailVerificationRequired: false,
+      ...subscriptionFields.ownerUser,
+      createdAt: now,
+      updatedAt: now,
+    });
+    batch.set(
+      adminDb.collection(NDIS_SETUPS_COLLECTION).doc(tenantId),
+      buildCareplusLinkedNdisSetupDoc({
+        businessId: tenantId,
+        ownerUid: uid,
+        ownerEmail: value.accountEmail,
+        providerId: input.providerId,
+        providerName: input.businessName,
+        services: input.ndisServices,
+      }),
+    );
+    batch.set(linkRef, {
+      status: "complete",
+      providerId: input.providerId,
+      careplusUid: input.careplusUid,
+      email: input.email,
+      tradeUid: uid,
+      businessId: tenantId,
+      completedAt: now,
+      updatedAt: now,
+    });
+    await batch.commit();
+
+    return {
+      ok: true,
+      status: "created",
+      tenantId,
+      uid,
+      subscription: careplusSubscriptionSummary(subscriptionFields.business),
+    };
+  } catch (error: unknown) {
+    if (uid) {
+      await adminAuth.deleteUser(uid).catch(() => undefined);
+    }
+    await release();
+    const code = (error as { code?: string }).code;
+    if (code === "auth/email-already-exists") {
+      return { ok: false, status: 409, code: "account_exists", error: "This email already has a BMS Pro Trade login." };
+    }
+    if (code === "auth/invalid-password" || code === "auth/weak-password") {
+      return { ok: false, status: 400, code: "weak_password", error: "BMS Pro Trade could not use this password. Choose a longer one." };
+    }
+    console.error("createCareplusTenant failed:", (error as Error)?.name ?? "Error");
+    return { ok: false, status: 500, code: "failed", error: "BMS Pro Trade could not create the login. Please try again." };
+  }
+}
+

@@ -14,6 +14,7 @@ import {
   validateAccountStep,
   validateBusinessStep,
   validatePlanStep,
+  validateWorkspaceStep,
   type AuState,
   type AuTimezone,
   type BusinessStructure,
@@ -21,6 +22,21 @@ import {
   type PlanId,
 } from "@/lib/onboarding/types";
 import { ServiceAreasField } from "@/components/service-areas-field";
+import { NdisGroupPicker } from "@/components/ndis/group-picker";
+import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
+import {
+  EMPTY_SERVICES_INPUT,
+  parseNdisServicesInput,
+  type NdisOperatingPath,
+  type NdisServicesInput,
+} from "@/lib/ndis/types";
+import {
+  clearSignupDraft,
+  mergeSignupDraft,
+  readSignupDraft,
+  saveSignupDraft,
+  withoutSecrets,
+} from "@/lib/onboarding/signup-draft";
 import {
   formatLimitLabel,
   formatRenewalLabel,
@@ -43,8 +59,21 @@ import {
 } from "react";
 
 type Mode = "self_signup" | "super_admin_create";
-export type OnboardingWizardStep = 1 | 2 | 3;
+/** 1-based position in the current step list (3 steps, or up to 5 with NDIS). */
+export type OnboardingWizardStep = number;
 type Step = OnboardingWizardStep;
+export type OnboardingStepKey = "business" | "workspace" | "ndis" | "account" | "plan";
+export type OnboardingStepInfo = {
+  id: number;
+  key: OnboardingStepKey;
+  label: string;
+  icon: string;
+};
+export type OnboardingStepMeta = {
+  key: OnboardingStepKey;
+  total: number;
+  steps: OnboardingStepInfo[];
+};
 
 export type BusinessOnboardingFormHandle = {
   goContinue: () => void;
@@ -59,7 +88,7 @@ type Props = {
   /** When true with compact, footer is rendered by the parent modal (service-template style). */
   externalFooter?: boolean;
   onSuccess?: (tenantId: string) => void;
-  onStepChange?: (step: OnboardingWizardStep) => void;
+  onStepChange?: (step: OnboardingWizardStep, meta: OnboardingStepMeta) => void;
   onSubmittingChange?: (isSubmitting: boolean) => void;
   getRequestHeaders?: () => Promise<Record<string, string> | null>;
   /** Pre-select a plan from `/onboard?planId=...`. */
@@ -86,6 +115,8 @@ type FormState = {
   selectedPlanId: PlanId | undefined;
   serviceAreas: string[];
   logoUrl: string | null;
+  workspacePath: NdisOperatingPath;
+  ndisSetup: NdisServicesInput;
 };
 
 const INITIAL_STATE: FormState = {
@@ -106,25 +137,67 @@ const INITIAL_STATE: FormState = {
   selectedPlanId: undefined,
   serviceAreas: [""],
   logoUrl: null,
+  workspacePath: "standard",
+  ndisSetup: EMPTY_SERVICES_INPUT,
 };
 
-export const ONBOARDING_WIZARD_STEPS = [
-  { id: 1 as Step, label: "Business", icon: "storefront" },
-  { id: 2 as Step, label: "Account", icon: "person" },
-  { id: 3 as Step, label: "Plan", icon: "workspace_premium" },
-] as const;
+/** Rebuilds the form from a browser draft; anything malformed keeps its default. */
+function formFromDraft(saved: Record<string, unknown>): FormState {
+  return mergeSignupDraft(INITIAL_STATE, saved, {
+    workspacePath: (value) => (value === "ndis" || value === "standard" ? value : undefined),
+    ndisSetup: (value) => {
+      const parsed = parseNdisServicesInput(value);
+      return parsed.ok ? parsed.value : undefined;
+    },
+  });
+}
 
-const ONBOARDING_MAX_STEP = ONBOARDING_WIZARD_STEPS.length;
+/** True when the owner has typed or chosen something worth keeping. */
+function hasDraftContent(form: FormState): boolean {
+  const comparable = (value: FormState) =>
+    JSON.stringify({ ...withoutSecrets(value), selectedPlanId: null });
+  return comparable(form) !== comparable(INITIAL_STATE);
+}
+
+const STEP_DEFINITIONS: Record<OnboardingStepKey, { label: string; icon: string }> = {
+  business: { label: "Business", icon: "storefront" },
+  workspace: { label: "Workspace", icon: "hub" },
+  ndis: { label: "NDIS services", icon: "health_and_safety" },
+  account: { label: "Account", icon: "person" },
+  plan: { label: "Plan", icon: "workspace_premium" },
+};
+
+/**
+ * Standard signup keeps its three steps. When NDIS setup is available, a
+ * separate "How will you use BMS Pro Trade?" step follows Business, and the
+ * NDIS services step appears only if the owner chooses NDIS.
+ */
+export function onboardingWizardSteps(
+  ndisAvailable: boolean,
+  path: NdisOperatingPath,
+): OnboardingStepInfo[] {
+  const keys: OnboardingStepKey[] = ["business"];
+  if (ndisAvailable) keys.push("workspace");
+  if (ndisAvailable && path === "ndis") keys.push("ndis");
+  keys.push("account", "plan");
+  return keys.map((key, index) => ({ id: index + 1, key, ...STEP_DEFINITIONS[key] }));
+}
+
+export const ONBOARDING_WIZARD_STEPS = onboardingWizardSteps(false, "standard");
 
 /** Step intro — plain text in tenant modal; gradient banner in other compact layouts. */
 function OnboardingStepIntro({
   step,
+  total,
+  stepLabel,
   title,
   subtitle,
   compact,
   externalFooter,
 }: {
   step: Step;
+  total: number;
+  stepLabel: string;
   title: string;
   subtitle: string;
   compact: boolean;
@@ -134,7 +207,7 @@ function OnboardingStepIntro({
     return (
       <>
         <p className="font-body text-[12px] font-semibold uppercase tracking-wider text-primary">
-          Step {step} of {ONBOARDING_MAX_STEP}
+          Step {step} of {total}
         </p>
         <header>
           <h3 className="font-display text-headline-sm font-semibold text-on-surface">
@@ -152,7 +225,7 @@ function OnboardingStepIntro({
     return (
       <div className="relative overflow-hidden rounded-xl bg-gradient-to-br from-[#00174b] via-primary-container to-primary px-3.5 py-3 text-on-primary">
         <p className="font-body text-[10px] font-bold uppercase tracking-[0.14em] text-white/80">
-          Step {step} · {ONBOARDING_WIZARD_STEPS[step - 1].label}
+          Step {step} · {stepLabel}
         </p>
         <h3 className="mt-0.5 font-display text-[1.05rem] font-semibold leading-tight text-white">
           {title}
@@ -232,6 +305,66 @@ export const BusinessOnboardingForm = forwardRef<
   const [plans, setPlans] = useState<SubscriptionPlanDisplay[]>([]);
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansError, setPlansError] = useState<string | null>(null);
+  const [ndisAvailable, setNdisAvailable] = useState(false);
+  /** Browser drafts are for owners signing themselves up only. */
+  const draftEnabled = mode === "self_signup";
+  const [draftReady, setDraftReady] = useState(!draftEnabled);
+  const [draftRestoredAt, setDraftRestoredAt] = useState<number | null>(null);
+  const [draftNotice, setDraftNotice] = useState<string | null>(null);
+
+  const steps = useMemo(
+    () => onboardingWizardSteps(ndisAvailable, form.workspacePath),
+    [ndisAvailable, form.workspacePath],
+  );
+  const maxStep = steps.length;
+  const stepKey: OnboardingStepKey = steps[step - 1]?.key ?? "business";
+  const stepLabel = steps[step - 1]?.label ?? "Business";
+
+  useEffect(() => {
+    let active = true;
+    let available = false;
+    fetch("/api/ndis/catalogue", { cache: "no-store" })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { enabled?: boolean } | null) => {
+        available = data?.enabled === true;
+        if (active) setNdisAvailable(available);
+      })
+      .catch(() => {
+        if (active) setNdisAvailable(false);
+      })
+      .finally(() => {
+        // Restore a saved signup draft once we know which steps exist.
+        if (!active || !draftEnabled) return;
+        const saved = readSignupDraft(window.localStorage);
+        if (saved) {
+          const restored = formFromDraft(saved.form);
+          // Keep a plan picked from the link (?planId=) over the saved one.
+          setForm((current) => ({
+            ...restored,
+            selectedPlanId: current.selectedPlanId ?? restored.selectedPlanId,
+          }));
+          const index = onboardingWizardSteps(available, restored.workspacePath).findIndex(
+            (s) => s.key === saved.stepKey,
+          );
+          if (index >= 0) setStep(index + 1);
+          setDraftRestoredAt(saved.savedAt);
+        }
+        setDraftReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, [draftEnabled]);
+
+  // Keep the draft up to date while the owner works. Passwords are never saved.
+  useEffect(() => {
+    if (!draftEnabled || !draftReady) return;
+    const timer = window.setTimeout(() => {
+      if (hasDraftContent(form)) saveSignupDraft(window.localStorage, form, stepKey);
+      else clearSignupDraft(window.localStorage);
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [draftEnabled, draftReady, form, stepKey]);
 
   const requirePassword = mode === "self_signup";
   const strength = passwordStrength(form.password);
@@ -310,18 +443,27 @@ export const BusinessOnboardingForm = forwardRef<
   }, [mode, getRequestHeaders, initialPlanId]);
 
   useEffect(() => {
-    onStepChange?.(step);
-  }, [step, onStepChange]);
+    onStepChange?.(step, { key: stepKey, total: maxStep, steps });
+  }, [step, stepKey, maxStep, steps, onStepChange]);
 
   useEffect(() => {
     onSubmittingChange?.(isSubmitting);
   }, [isSubmitting, onSubmittingChange]);
 
   const completion = useMemo(() => {
-    const stepBase = step === 1 ? 0 : step === 2 ? 33 : 66;
-    const stepSpan = 33;
+    const stepSpan = Math.floor(100 / maxStep);
+    const stepBase = (step - 1) * stepSpan;
 
-    if (step === 1) {
+    if (stepKey === "workspace") {
+      return stepBase + stepSpan;
+    }
+
+    if (stepKey === "ndis") {
+      const picked = form.ndisSetup.selections.length > 0 || form.ndisSetup.helpRequested;
+      return stepBase + (picked ? stepSpan : Math.round(stepSpan / 3));
+    }
+
+    if (stepKey === "business") {
       const fields = [
         form.businessName.trim().length >= 2,
         form.abn.replace(/\D/g, "").length >= 2,
@@ -334,7 +476,7 @@ export const BusinessOnboardingForm = forwardRef<
       return stepBase + Math.round((filled / fields.length) * stepSpan);
     }
 
-    if (step === 2) {
+    if (stepKey === "account") {
       const fields = [
         form.ownerFullName.trim().length >= 2,
         /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.accountEmail.trim()),
@@ -346,7 +488,7 @@ export const BusinessOnboardingForm = forwardRef<
     }
 
     return form.selectedPlanId ? 100 : stepBase + 10;
-  }, [form, step, requirePassword]);
+  }, [form, step, stepKey, maxStep, requirePassword]);
 
   function update<K extends keyof FormState>(key: K, value: FormState[K]) {
     setForm((current) => ({ ...current, [key]: value }));
@@ -424,16 +566,24 @@ export const BusinessOnboardingForm = forwardRef<
   }
 
   function validateCurrentStep(): string | null {
-    if (step === 1) {
+    if (stepKey === "business") {
       const result = validateBusinessStep(form);
       return result.ok ? null : result.error;
     }
-    if (step === 2) {
+    if (stepKey === "workspace" || stepKey === "ndis") {
+      // NDIS services may be left incomplete: the owner finishes after activation.
+      const result = validateWorkspaceStep(form);
+      return result.ok ? null : result.error;
+    }
+    if (stepKey === "account") {
       const result = validateAccountStep(form, { requirePassword });
       return result.ok ? null : result.error;
     }
     const result = validatePlanStep(form, planIds);
-    return result.ok ? null : result.error;
+    if (!result.ok) return result.error;
+    // Re-check every earlier step, e.g. after going back and changing the path.
+    const workspace = validateWorkspaceStep(form);
+    return workspace.ok ? null : workspace.error;
   }
 
   function handleContinue() {
@@ -443,12 +593,35 @@ export const BusinessOnboardingForm = forwardRef<
       setErrorMessage(error);
       return;
     }
-    if (step < 3) setStep((s) => (s + 1) as Step);
+    if (step < maxStep) setStep((s) => s + 1);
   }
 
   function handleBack() {
     setErrorMessage(null);
-    if (step > 1) setStep((s) => (s - 1) as Step);
+    if (step > 1) setStep((s) => s - 1);
+  }
+
+  function saveAndFinishLater() {
+    const saved = saveSignupDraft(window.localStorage, form, stepKey);
+    setDraftNotice(
+      saved
+        ? "Saved on this device. Open this page again in this browser within 7 days to carry on from here. Your password is not saved."
+        : "This browser would not save your progress (private browsing may block it). Keep this page open to finish.",
+    );
+  }
+
+  function startOver() {
+    clearSignupDraft(window.localStorage);
+    setForm(INITIAL_STATE);
+    setStep(1);
+    setDraftRestoredAt(null);
+    setDraftNotice(null);
+    setErrorMessage(null);
+  }
+
+  function choosePath(path: NdisOperatingPath) {
+    setErrorMessage(null);
+    setForm((current) => ({ ...current, workspacePath: path }));
   }
 
   useImperativeHandle(ref, () => ({
@@ -484,9 +657,12 @@ export const BusinessOnboardingForm = forwardRef<
       }
 
       const { password, confirmPassword, ...rest } = form;
+      const ndisChosen = ndisAvailable && rest.workspacePath === "ndis";
       const cleanedRest = {
         ...rest,
         serviceAreas: normaliseServiceAreas(rest.serviceAreas),
+        workspacePath: ndisChosen ? "ndis" : "standard",
+        ndisSetup: ndisChosen ? rest.ndisSetup : null,
       };
       const body = requirePassword
         ? { ...cleanedRest, password, confirmPassword, ...(salesRef ? { salesRef } : {}) }
@@ -508,14 +684,26 @@ export const BusinessOnboardingForm = forwardRef<
         return;
       }
 
+      if (draftEnabled) clearSignupDraft(window.localStorage);
+      setDraftRestoredAt(null);
+      setDraftNotice(null);
+
       if (mode === "self_signup") {
-        setSuccessMessage("Check your email to verify and activate your account. After activation, sign in to choose your subscription.");
+        setSuccessMessage(
+          ndisChosen
+            ? "Check your email to verify and activate your account. After activation, sign in and open NDIS setup to confirm your services and connect CarePlus. Nothing NDIS-related turns on until you do."
+            : "Check your email to verify and activate your account. After activation, sign in to choose your subscription.",
+        );
         setForm(INITIAL_STATE);
         setStep(1);
         return;
       }
 
-      setSuccessMessage("Tenant created successfully.");
+      setSuccessMessage(
+        ndisChosen
+          ? "Tenant created. The owner's NDIS request is saved; they confirm it after activating their account."
+          : "Tenant created successfully.",
+      );
       setForm(INITIAL_STATE);
       setStep(1);
 
@@ -566,7 +754,7 @@ export const BusinessOnboardingForm = forwardRef<
           aria-label="Onboarding progress"
           className="flex items-center justify-center gap-2 sm:gap-4"
         >
-          {ONBOARDING_WIZARD_STEPS.map((s, index) => {
+          {steps.map((s, index) => {
             const isComplete = step > s.id;
             const isActive = step === s.id;
             return (
@@ -599,7 +787,7 @@ export const BusinessOnboardingForm = forwardRef<
                     {s.label}
                   </span>
                 </div>
-                {index < ONBOARDING_WIZARD_STEPS.length - 1 && (
+                {index < steps.length - 1 && (
                   <div
                     className={`mb-5 h-0.5 w-8 sm:w-16 ${
                       step > s.id ? "bg-primary" : "bg-outline-variant"
@@ -614,7 +802,7 @@ export const BusinessOnboardingForm = forwardRef<
 
         {errorMessage &&
         !(
-          step === 3 &&
+          stepKey === "plan" &&
           form.selectedPlanId &&
           (errorMessage === "Please select a subscription plan." ||
             errorMessage === "Please select a valid subscription plan.")
@@ -624,6 +812,23 @@ export const BusinessOnboardingForm = forwardRef<
               error
             </span>
             <span>{errorMessage}</span>
+          </div>
+        ) : null}
+        {draftRestoredAt && !successMessage ? (
+          <div className="flex flex-wrap items-start justify-between gap-2 rounded-lg border border-primary/30 bg-primary-fixed/40 px-3 py-2.5 font-body text-[13px] text-on-primary-fixed-variant">
+            <span className="flex items-start gap-2">
+              <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-primary">
+                history
+              </span>
+              <span>
+                Welcome back. We restored what you saved on{" "}
+                {new Date(draftRestoredAt).toLocaleString("en-AU", { dateStyle: "medium", timeStyle: "short" })}.
+                {form.password ? "" : " Enter your password again when you reach it."}
+              </span>
+            </span>
+            <button type="button" onClick={startOver} className="font-semibold text-primary underline">
+              Start over
+            </button>
           </div>
         ) : null}
         {successMessage && (
@@ -636,10 +841,12 @@ export const BusinessOnboardingForm = forwardRef<
         )}
 
         {/* Step 1 — Business */}
-        {step === 1 && (
+        {stepKey === "business" && (
           <div className="flex flex-col gap-5">
             <OnboardingStepIntro
-              step={1}
+              step={step}
+              total={maxStep}
+              stepLabel={stepLabel}
               compact={compact}
               externalFooter={externalFooter}
               title={
@@ -967,11 +1174,139 @@ export const BusinessOnboardingForm = forwardRef<
           </div>
         )}
 
-        {/* Step 2 — Account */}
-        {step === 2 && (
+        {/* Workspace path — separate from business type */}
+        {stepKey === "workspace" && (
           <div className="flex flex-col gap-5">
             <OnboardingStepIntro
-              step={2}
+              step={step}
+              total={maxStep}
+              stepLabel={stepLabel}
+              compact={compact}
+              externalFooter={externalFooter}
+              title="How will you use BMS Pro Trade?"
+              subtitle={`Your business type stays ${form.businessType}. This is a separate workspace choice you can change later in Settings.`}
+            />
+            <div role="radiogroup" aria-label="Workspace use" className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              {(
+                [
+                  {
+                    path: "standard" as const,
+                    icon: "handyman",
+                    title: "Standard Trade",
+                    body: "Work as BMS Pro Trade does today: requests, quotes, jobs, invoices and bookings.",
+                  },
+                  {
+                    path: "ndis" as const,
+                    icon: "health_and_safety",
+                    title: "Set up NDIS with CarePlus",
+                    body: "Keep your normal Trade work in this workspace. Connect CarePlus to turn on NDIS visit evidence for the services you choose.",
+                  },
+                ]
+              ).map((option) => {
+                const active = form.workspacePath === option.path;
+                return (
+                  <button
+                    key={option.path}
+                    type="button"
+                    role="radio"
+                    aria-checked={active}
+                    onClick={() => choosePath(option.path)}
+                    className={`flex flex-col items-start gap-2 rounded-2xl border-2 p-4 text-left transition-all ${
+                      active
+                        ? "border-primary bg-primary-fixed/40 shadow-sm"
+                        : "border-outline-variant bg-surface-container-lowest hover:border-primary/40"
+                    }`}
+                  >
+                    <span className="flex w-full items-center justify-between">
+                      <span className={`material-symbols-outlined text-[26px] ${active ? "material-symbols-filled text-primary" : "text-on-surface-variant"}`}>
+                        {option.icon}
+                      </span>
+                      {active ? (
+                        <span className="material-symbols-outlined material-symbols-filled text-[20px] text-primary">
+                          check_circle
+                        </span>
+                      ) : null}
+                    </span>
+                    <span className="font-display text-[16px] font-semibold text-on-surface">
+                      {option.title}
+                    </span>
+                    <span className="font-body text-[13px] leading-relaxed text-on-surface-variant">
+                      {option.body}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+            {form.workspacePath === "ndis" ? (
+              <div className="flex items-start gap-2 rounded-lg border border-primary/25 bg-primary-fixed/35 px-3 py-2.5 font-body text-[13px] text-on-primary-fixed-variant">
+                <span className="material-symbols-outlined material-symbols-filled mt-0.5 shrink-0 text-[18px] text-primary">
+                  info
+                </span>
+                <p>
+                  Choosing NDIS opens setup only. It does not change quotes, invoices, normal jobs or
+                  pricing, does not turn on any NDIS tool and does not charge you.{" "}
+                  {mode === "self_signup"
+                    ? "After you activate your account you confirm your services and connect CarePlus."
+                    : "This is recorded as an owner-requested setup. The owner confirms it after verifying their email; it is never activated on their behalf."}
+                </p>
+              </div>
+            ) : null}
+          </div>
+        )}
+
+        {/* NDIS services — only when the NDIS path is chosen */}
+        {stepKey === "ndis" && (
+          <div className="flex flex-col gap-5">
+            <OnboardingStepIntro
+              step={step}
+              total={maxStep}
+              stepLabel={stepLabel}
+              compact={compact}
+              externalFooter={externalFooter}
+              title="Which NDIS services do you provide or plan to provide?"
+              subtitle={`Choose from all ${NDIS_GROUPS.length} registration groups. Not sure? Continue and finish this after you activate your account, or ask for help.`}
+            />
+            <NdisGroupPicker
+              mode="signup"
+              value={form.ndisSetup}
+              onChange={(next) => {
+                update("ndisSetup", next);
+                setDraftNotice(null);
+              }}
+            />
+            {draftEnabled ? (
+              <div className="flex flex-col gap-2 rounded-xl border border-outline-variant bg-surface-container-low px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+                <p className="font-body text-[12px] text-on-surface-variant">
+                  Not finished? Save your choices on this device and come back to this step.
+                </p>
+                <button
+                  type="button"
+                  onClick={saveAndFinishLater}
+                  className="inline-flex shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-variant bg-surface-container-lowest px-4 py-2 font-body text-[13px] font-semibold text-on-surface transition-colors hover:bg-surface-container"
+                >
+                  <span className="material-symbols-outlined text-[18px]">bookmark</span>
+                  Save and finish later
+                </button>
+              </div>
+            ) : null}
+            {draftNotice ? (
+              <p role="status" className="flex items-start gap-2 rounded-lg border border-primary/30 bg-primary-fixed/40 px-3 py-2.5 font-body text-[13px] text-on-primary-fixed-variant">
+                <span className="material-symbols-outlined material-symbols-filled mt-0.5 text-[18px] text-primary">
+                  check_circle
+                </span>
+                {draftNotice}
+              </p>
+            ) : null}
+          </div>
+        )}
+
+        {/* Step 2 — Account */}
+        {stepKey === "account" && (
+          <div className="flex flex-col gap-5">
+            <OnboardingStepIntro
+              step={step}
+              total={maxStep}
+              stepLabel={stepLabel}
               compact={compact}
               externalFooter={externalFooter}
               title={
@@ -1073,10 +1408,12 @@ export const BusinessOnboardingForm = forwardRef<
         )}
 
         {/* Step 3 — Plan */}
-        {step === 3 && (
+        {stepKey === "plan" && (
           <div className="flex flex-col gap-5">
             <OnboardingStepIntro
-              step={3}
+              step={step}
+              total={maxStep}
+              stepLabel={stepLabel}
               compact={compact}
               externalFooter={externalFooter}
               title={compact && externalFooter ? "Plan details" : "Choose your plan"}
@@ -1290,7 +1627,7 @@ export const BusinessOnboardingForm = forwardRef<
             </button>
           )}
 
-          {step < 3 ? (
+          {step < maxStep ? (
             <button
               type="button"
               onClick={handleContinue}
@@ -1336,7 +1673,7 @@ export const BusinessOnboardingForm = forwardRef<
         </div>
         ) : null}
 
-        {mode === "self_signup" && step === 3 && !useExternalFooter && (
+        {mode === "self_signup" && stepKey === "plan" && !useExternalFooter && (
           <p
             className={
               compact
@@ -1352,7 +1689,7 @@ export const BusinessOnboardingForm = forwardRef<
 
       {!compact && (
         <aside className="lg:sticky lg:top-24 lg:self-start">
-          <PreviewPanel form={form} step={step} completion={completion} mode={mode} selectedPlan={selectedPlan} />
+          <PreviewPanel form={form} step={step} stepKey={stepKey} total={maxStep} ndisAvailable={ndisAvailable} completion={completion} mode={mode} selectedPlan={selectedPlan} />
         </aside>
       )}
     </div>
@@ -1362,12 +1699,18 @@ export const BusinessOnboardingForm = forwardRef<
 function PreviewPanel({
   form,
   step,
+  stepKey,
+  total,
+  ndisAvailable,
   completion,
   mode,
   selectedPlan,
 }: {
   form: FormState;
   step: Step;
+  stepKey: OnboardingStepKey;
+  total: number;
+  ndisAvailable: boolean;
   completion: number;
   mode: Mode;
   selectedPlan: SubscriptionPlanDisplay | undefined;
@@ -1433,7 +1776,18 @@ function PreviewPanel({
             value={form.ownerFullName}
             placeholder="No name added"
           />
-          {selectedPlan && step === 3 && (
+          {ndisAvailable && (
+            <PreviewRow
+              icon="hub"
+              value={
+                form.workspacePath === "ndis"
+                  ? `NDIS with CarePlus · ${form.ndisSetup.selections.length} group${form.ndisSetup.selections.length === 1 ? "" : "s"} selected`
+                  : "Standard Trade"
+              }
+              placeholder=""
+            />
+          )}
+          {selectedPlan && stepKey === "plan" && (
             <><PreviewRow icon="workspace_premium" value={`${selectedPlan.name} · ${selectedPlan.priceLabel}`} placeholder="" /><div className="mt-3"><PlanBundleDetails plan={selectedPlan} /></div></>
           )}
         </div>
@@ -1472,7 +1826,7 @@ function PreviewPanel({
 
         <div className="mt-6">
           <div className="mb-2 flex items-center justify-between font-body text-[12px] font-semibold text-on-surface-variant">
-            <span>Step {step} of 3</span>
+            <span>Step {step} of {total}</span>
             <span className="text-primary">{completion}%</span>
           </div>
           <div className="h-2 w-full overflow-hidden rounded-full bg-surface-variant">
@@ -1484,7 +1838,7 @@ function PreviewPanel({
         </div>
       </div>
 
-      <ContextualProTip form={form} step={step} mode={mode} />
+      <ContextualProTip form={form} step={step} stepKey={stepKey} mode={mode} />
     </>
   );
 }
@@ -1492,18 +1846,45 @@ function PreviewPanel({
 function ContextualProTip({
   form,
   step,
+  stepKey,
   mode,
 }: {
   form: FormState;
   step: Step;
+  stepKey: OnboardingStepKey;
   mode: Mode;
 }) {
   const tip = useMemo(() => {
-    if (step === 1) {
+    if (stepKey === "workspace") {
+      return form.workspacePath === "ndis"
+        ? {
+            icon: "health_and_safety",
+            label: `Step ${step} · Workspace`,
+            title: "NDIS stays separate",
+            message:
+              "Ordinary jobs, quotes and pricing stay as they are. Only visits you explicitly scope to an NDIS group ever use the NDIS checklist.",
+          }
+        : {
+            icon: "handyman",
+            label: `Step ${step} · Workspace`,
+            title: "Standard Trade",
+            message: "Onboarding continues exactly as today. You can add NDIS later from Settings.",
+          };
+    }
+    if (stepKey === "ndis") {
+      return {
+        icon: "checklist",
+        label: `Step ${step} · NDIS services`,
+        title: "Pick what you actually provide",
+        message:
+          "Search by service or code. Selections are saved as a draft; you confirm them and connect CarePlus after activation.",
+      };
+    }
+    if (stepKey === "business") {
       if (form.businessName.trim().length < 2) {
         return {
           icon: "storefront",
-          label: "Step 1 · Business",
+          label: `Step ${step} · Business`,
           title: "Start with your business name",
           message:
             "Pick the trade you specialise in and add your registered business name first.",
@@ -1512,7 +1893,7 @@ function ContextualProTip({
       if (form.postcode.length !== 4 || !form.businessAddress.trim()) {
         return {
           icon: "location_on",
-          label: "Step 1 · Location",
+          label: `Step ${step} · Location`,
           title: "Add your base location",
           message:
             "We use your address and postcode to set the centre of your service area.",
@@ -1524,7 +1905,7 @@ function ContextualProTip({
       if (filledAreas === 0) {
         return {
           icon: "radar",
-          label: "Step 1 · Service areas",
+          label: `Step ${step} · Service areas`,
           title: "List the suburbs you cover",
           message:
             "Reception will use these to confirm whether a customer is inside your service area.",
@@ -1532,17 +1913,17 @@ function ContextualProTip({
       }
       return {
         icon: "check_circle",
-        label: "Step 1 · Looking good",
+        label: `Step ${step} · Looking good`,
         title: "Business details complete",
         message: "Tap Continue to set up your owner account.",
       };
     }
 
-    if (step === 2) {
+    if (stepKey === "account") {
       if (form.ownerFullName.trim().length < 2) {
         return {
           icon: "person",
-          label: "Step 2 · Account",
+          label: `Step ${step} · Account`,
           title: "Tell us who's in charge",
           message:
             "Add the business owner's full name — it appears on every invoice and booking.",
@@ -1552,7 +1933,7 @@ function ContextualProTip({
         if (form.password.length < 8) {
           return {
             icon: "lock",
-            label: "Step 2 · Security",
+            label: `Step ${step} · Security`,
             title: "Pick a strong password",
             message:
               "At least 8 characters. Mix letters, numbers, and a symbol for the best protection.",
@@ -1561,7 +1942,7 @@ function ContextualProTip({
         if (form.password !== form.confirmPassword) {
           return {
             icon: "rule",
-            label: "Step 2 · Confirm",
+            label: `Step ${step} · Confirm`,
             title: "Re-enter your password",
             message:
               "Both passwords must match before you can continue to your plan.",
@@ -1570,7 +1951,7 @@ function ContextualProTip({
       }
       return {
         icon: "mark_email_read",
-        label: "Step 2 · Almost there",
+        label: `Step ${step} · Almost there`,
         title: "Account ready",
         message:
           mode === "self_signup"
@@ -1583,7 +1964,7 @@ function ContextualProTip({
     if (!form.selectedPlanId) {
       return {
         icon: "workspace_premium",
-        label: "Step 3 · Plan",
+        label: `Step ${step} · Plan`,
         title: "Choose what suits your team",
         message:
           "Trade Pro is the most popular — full job tracking, quotes, and invoices.",
@@ -1591,7 +1972,7 @@ function ContextualProTip({
     }
     return {
       icon: "rocket_launch",
-      label: "Step 3 · Ready to launch",
+      label: `Step ${step} · Ready to launch`,
       title:
         mode === "self_signup"
           ? "You're one tap away"
@@ -1601,7 +1982,7 @@ function ContextualProTip({
           ? "Submit to activate your dashboard and sign in straight away."
           : "Submit to provision the business — the owner can sign in immediately.",
     };
-  }, [form, step, mode]);
+  }, [form, step, stepKey, mode]);
 
   return (
     <div

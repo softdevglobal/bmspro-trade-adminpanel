@@ -2,6 +2,7 @@
 
 import { useAuth } from "@/lib/auth/auth-context";
 import { ForgotPasswordModal } from "@/components/forgot-password-modal";
+import { loginReturnPath } from "@/lib/auth/return-path";
 import { FormEvent, useRef, useState } from "react";
 
 type FirebaseAuthError = { code?: string; message?: string };
@@ -53,7 +54,8 @@ export function LoginForm() {
     setErrorMessage(null);
     setIsSubmitting(true);
     try {
-      await login(email, password, { remember });
+      const redirectTo = loginReturnPath(window.location.search) ?? undefined;
+      await login(email, password, { remember, redirectTo });
     } catch (error) {
       setErrorMessage(describeAuthError(error));
     } finally {

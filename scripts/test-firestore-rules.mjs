@@ -598,6 +598,19 @@ await expect("tenant access restored without token refresh", assertSucceeds(getD
 const pendingClaim = testEnv.authenticatedContext("pending-claim", { role: "pending_owner", businessId: BUSINESS_A }).firestore();
 await expect("pending-owner token denied even without a profile", assertFails(getDoc(doc(pendingClaim, "businesses", BUSINESS_A))));
 
+console.log("\nNDIS visit evidence revisions are server-only (Admin SDK)");
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  await setDoc(doc(context.firestore(), "ndis_visit_evidence", "job-a__r1"), { businessId: BUSINESS_A, jobId: "job-a", revision: 1, status: "approved" });
+});
+for (const [name, db] of [
+  ["owner", asOwnerA], ["staff", asStaffA], ["super admin", asSuperAdmin], ["anonymous", anonymous],
+]) {
+  await expect(`${name} cannot read ndis_visit_evidence`,
+    assertFails(getDoc(doc(db, "ndis_visit_evidence", "job-a__r1"))));
+  await expect(`${name} cannot change or delete an evidence revision`,
+    assertFails(setDoc(doc(db, "ndis_visit_evidence", "job-a__r1"), { businessId: BUSINESS_A, status: "draft" })));
+}
+
 console.log("\ncached sessions respect current account and business status");
 await testEnv.withSecurityRulesDisabled(async (context) => {
   const db = context.firestore();

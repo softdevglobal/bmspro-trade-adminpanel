@@ -23,3 +23,18 @@ test("Repeated saves retain participant identity and use revision-specific event
   assert.equal(second.source.revision, 2);
   assert.equal(first.source.recordId, record.id);
 });
+
+test('explicit transfer sends answered fields without signature fields or private reference',()=>{
+ const fields=[...record.sections[0].fields,{id:'signature',label:'Signature',value:'private-mark',type:'signature' as const}];
+ const payload=buildOnboardingCareplusPayload('tenant-a',{...record,sections:[{...record.sections[0],fields}]},true);
+ assert.deepEqual(payload.record.sharedAnswers,[{section:'Private health',label:'Sensitive',value:'Private answer'}]);
+ assert.ok(!JSON.stringify(payload).includes('private-mark'));
+ assert.ok(!JSON.stringify(payload).includes('private-reference'));
+});
+
+import {receiptSummary} from '../lib/integrations/careplus/receipt-summary';
+test('delivery list and retry responses exclude raw intake data',()=>{
+ const source={eventId:'id',rawBody:'private'} as Parameters<typeof receiptSummary>[0];
+ assert.deepEqual(receiptSummary(source),{eventId:'id'});
+ assert.equal(source.rawBody,'private');
+});

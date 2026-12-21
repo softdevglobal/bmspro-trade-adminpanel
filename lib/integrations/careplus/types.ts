@@ -1,3 +1,4 @@
+import type { MissedFollowUpPlan } from "@/lib/bookings/missed-follow-up";
 export const CAREPLUS_INTEGRATION_STATUSES = [
   "active",
   "revoked",
@@ -26,6 +27,7 @@ export type CareplusEnqueueResult = (typeof CAREPLUS_ENQUEUE_RESULTS)[number];
 
 export const CAREPLUS_EVENT_TYPES = [
   "job.completed",
+  "integration.test", "compliance.completed",
   "directory.participant",
   "directory.staff",
   "activity.scheduled",
@@ -42,6 +44,7 @@ export const CAREPLUS_EVENT_TYPES = [
   "risk.amended",
   "action.captured",
   "evidence.attached",
+  "visit.evidence.approved",
 ] as const;
 export type CareplusEventType = (typeof CAREPLUS_EVENT_TYPES)[number];
 
@@ -222,4 +225,8 @@ export type CareplusEnqueueInput = {
   careplusScheduled?: boolean;
   amendmentReason?: string | null;
   missedReason?: string | null;
+  /** The job's status; a missed visit stays missed on CarePlus amendments. */
+  status?: string | null;
+  missedFollowUp?: string | null;
+  missedFollowUpPlan?: MissedFollowUpPlan | null;
 };

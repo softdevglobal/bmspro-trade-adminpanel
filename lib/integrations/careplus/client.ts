@@ -390,7 +390,7 @@ async function signedCareplusPost(input: {
     );
   }
 
-  JSON.parse(input.rawBody);
+  const attachment = JSON.parse(input.rawBody).eventType === "evidence.attached";
 
   // Same millisecond clock as CarePlus learning. Unix seconds fail their window
   // even when the HMAC key is correct.
@@ -410,7 +410,7 @@ async function signedCareplusPost(input: {
         "x-bms-signature": signature,
       },
       body: input.rawBody,
-      signal: AbortSignal.timeout(CAREPLUS_REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(attachment ? 150000 : CAREPLUS_REQUEST_TIMEOUT_MS),
     });
   } catch (error) {
     if (isAbortError(error)) {
@@ -464,7 +464,16 @@ export async function sendCareplusJobCompleted(_input: {
   businessId: string;
   rawBody: string;
 }): Promise<CareplusSendResult> {
-  throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, "Trade action sync is paused. Only CarePlus records and participant onboardings can be sent.");
+  const v=JSON.parse(_input.rawBody);
+  const {permittedVisit}=await import('./visit-permission');
+  if(!isCareplusOutboundBodyAllowed(_input.rawBody,'job.completed')||v.businessId!==_input.businessId||!await permittedVisit(v.businessId,v.customerId,Date.parse(v.occurredAt)))throw new CareplusClientError(409,CAREPLUS_TRADE_SYNC_PAUSED,'Check the participant link.');
+  if (v.staffId) {
+    const {verifiedWorker}=await import('./outbound-policy');
+    const {listCareplusStaffMappings}=await import('./mapping');
+    if(verifiedWorker(await listCareplusStaffMappings(v.businessId),Date.parse(v.occurredAt),undefined,v.staffId)!==v.staffId)
+      throw new CareplusClientError(409,CAREPLUS_TRADE_SYNC_PAUSED,'Check the staff link before retrying.');
+  }
+  return signedCareplusPost({..._input,endpoint:getCareplusEndpoints().eventsEndpoint});
 }
 
 export async function sendCareplusRecord(input: {
@@ -473,6 +482,16 @@ export async function sendCareplusRecord(input: {
 }): Promise<CareplusSendResult> {
   if (!isCareplusOutboundBodyAllowed(input.rawBody)) {
     throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, "Trade action sync is paused. Only CarePlus records and participant onboardings can be sent.");
+  }
+  const event = JSON.parse(input.rawBody);
+  if (typeof event.eventType === 'string' && event.eventType.startsWith('activity.')) {
+    const { permittedVisit } = await import('./visit-permission');
+    const { verifiedWorker } = await import('./outbound-policy');
+    const { listCareplusStaffMappings } = await import('./mapping');
+    const at = Date.parse(event.occurredAt);
+    if (event.businessId !== input.businessId || !await permittedVisit(input.businessId, event.source?.customerId, at) ||
+      verifiedWorker(await listCareplusStaffMappings(input.businessId), at, undefined, event.source?.staffId) !== event.source?.staffId)
+      throw new CareplusClientError(409, CAREPLUS_TRADE_SYNC_PAUSED, 'Check the participant and staff links.');
   }
   const { recordsEndpoint } = getCareplusEndpoints();
   return signedCareplusPost({ ...input, endpoint: recordsEndpoint });

@@ -15,6 +15,15 @@ test("Trade actions and ordinary directory updates are paused", () => {
   }
 });
 
+test("NDIS visit status references allow cancellation and missed visits without personal details", () => {
+  const base = { eventType: 'ndis.visit.status', businessId: 'business-a', jobId: 'job-a', groupCode: '0111', visitDate: '2026-12-16', visitTime: '09:00', jobTitle: 'Home modifications', bookingCode: 'BK 1', occurredAt: '2026-12-16T00:00:00.000Z' };
+  for (const status of ['scheduled', 'cancelled', 'missed', 'deleted']) {
+    assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status, eventId: `ndis-visit-job-a-${status}-v2` }), true);
+  }
+  assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status: 'cancelled', eventId: 'ndis-visit-job-a-scheduled-v2' }), false);
+  assert.equal(isCareplusOutboundPayloadAllowed({ ...base, status: 'missed', eventId: 'ndis-visit-job-a-missed-v2', customerId: 'person-a' }), false);
+});
+
 const onboarding = buildOnboardingCareplusPayload("business-a", {
   id: "participant-a", revision: 2, participantName: "Participant",
   participantReference: "", status: "draft", sections: [],
@@ -37,4 +46,18 @@ test("queued bodies fail closed for malformed JSON or mismatched event types", (
   assert.equal(isCareplusOutboundBodyAllowed("null"), false);
   assert.equal(isCareplusOutboundBodyAllowed(JSON.stringify(onboarding), "job.completed"), false);
   assert.equal(isCareplusOutboundBodyAllowed(JSON.stringify({ eventType: "activity.completed" })), false);
+});
+
+import {verifiedWorker} from '../lib/integrations/careplus/outbound-policy';
+test('only a unique active verified worker can be matched at visit time',()=>{
+ const row={businessId:'b',id:'1',bmsStaffUid:'u',bmsStaffName:null,careplusStaffId:'c',mappingRevision:1,status:'active' as const,verifiedAt:10,verifiedBy:'owner'};
+ assert.equal(verifiedWorker([row],11,'u'),'c');
+ assert.equal(verifiedWorker([row],11,undefined,'c'),'c');
+ assert.equal(verifiedWorker([row],9,'u'),undefined);
+ assert.equal(verifiedWorker([{...row,status:'revoked'}],11,'u'),undefined);
+ assert.equal(verifiedWorker([row,{...row,bmsStaffUid:'v'}],11,'u'),undefined);
+ const event={eventType:'job.completed',eventId:'visit-v1-j',jobId:'j',customerId:'p',staffId:'c',title:'Completed visit reference'};
+ assert.ok(isCareplusOutboundPayloadAllowed(event));
+ assert.ok(!isCareplusOutboundPayloadAllowed({...event,notes:'private'}));
+ assert.ok(!isCareplusOutboundPayloadAllowed({...event,jobId:'training-j',eventId:'visit-v1-training-j'}));
 });

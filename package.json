@@ -45,6 +45,11 @@
     "test:ai-call-logs": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-call-logs.ts",
     "ai-knowledge": "tsx --env-file=.env.local --import ./scripts/stub-server-only.mjs scripts/seed-ai-knowledge.ts",
     "test:booking-auth": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-call-center-bookings.ts",
+    "test:ndis-setup": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ndis-setup.ts",
+    "test:careplus-accounts": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-careplus-accounts.ts",
+    "test:ndis-evidence": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ndis-visit-evidence.ts",
+    "test:missed-follow-up": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-missed-follow-up.ts",
+    "test:ndis-evidence-delivery": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ndis-evidence-delivery.ts",
     "prebuild": "node scripts/copy-pdf-worker.mjs",
     "predev": "node scripts/copy-pdf-worker.mjs",
     "test:security": "firebase emulators:exec --only auth,firestore,storage --project demo-bms-security-test \"node scripts/test-security.mjs\""

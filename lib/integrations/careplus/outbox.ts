@@ -21,6 +21,7 @@ import {
   getCareplusIntegration,
   touchCareplusIntegration,
 } from "@/lib/integrations/careplus/mapping";
+import { VISIT_EVIDENCE_EVENT_TYPE } from "@/lib/ndis/visit-checklist";
 import type {
   CareplusOutboxRecord,
   CareplusOutboxStatus,
@@ -214,6 +215,22 @@ export async function deliverCareplusOutboxEvent(
   if (!claimed) return "skipped";
 
   const started = Date.now();
+  if (claimed.status !== "awaiting_receipt" && claimed.eventType === VISIT_EVIDENCE_EVENT_TYPE) {
+    // Only approved, in-scope evidence leaves the outbox: checked again right
+    // before every send, whatever queued it (approval, retry, cron or support).
+    try {
+      const { checkQueuedVisitEvidence, holdQueuedVisitEvidence } = await import("@/lib/ndis/visit-evidence-gate");
+      const problem = await checkQueuedVisitEvidence(claimed.businessId, claimed.rawBody);
+      if (problem) {
+        await holdQueuedVisitEvidence(claimed.eventId, claimed.businessId, claimed.rawBody, problem);
+        return "failed";
+      }
+    } catch (error) {
+      // Not sent. The claim already pushed the next attempt back, so the cron checks again.
+      console.error("[careplus] evidence check deferred", error instanceof Error ? error.name : "error");
+      return "skipped";
+    }
+  }
   try {
     if (claimed.status === "awaiting_receipt") {
       const receipt = await fetchCareplusReceipt({
@@ -276,6 +293,7 @@ export async function deliverCareplusOutboxEvent(
       error instanceof CareplusClientError
         ? error.message || error.code
         : "network_error";
+    const kind = error instanceof CareplusClientError ? error.code : "network_error";
     const retryAfter = retryAfterSecondsFromError(error);
     const willRetry =
       shouldRetryStatus(status || 503) &&
@@ -286,6 +304,7 @@ export async function deliverCareplusOutboxEvent(
       attempts: claimed.attempts,
       status,
       code,
+      kind,
       retry: willRetry,
       retryAfterSeconds: retryAfter,
     });
@@ -395,6 +414,7 @@ async function claimOutboxEvent(
     tx.update(ref, {
       attempts: current.attempts + 1,
       lastErrorCode: null,
+      lastErrorKind: null,
       nextAttemptAt: Timestamp.fromMillis(Date.now() + CAREPLUS_REQUEST_TIMEOUT_MS + 15_000),
     });
     return { ...current, attempts: current.attempts + 1 };
@@ -452,10 +472,13 @@ async function markOutboxSent(
   await adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId).update({
     status: "sent",
     lastStatus: httpStatus,
+    lastErrorKind: null,
     lastErrorCode: receipt?.corrections[0]?.message ?? receipt?.actionMessage ?? null,
     processingStatus: receipt?.status ?? "processed",
     careplusRecordId: receipt?.careplusRecordId ?? null,
     careplusResource: receipt?.careplusResource ?? null,
+    receiptSourceRecordId: receipt?.sourceRecordId || null,
+    receiptSourceRevision: receipt?.sourceRevision || null,
     corrections: receipt?.corrections ?? [],
     sentAt: FieldValue.serverTimestamp(),
     nextAttemptAt: null,
@@ -470,10 +493,13 @@ async function markOutboxAwaitingReceipt(
   await adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId).update({
     status: "awaiting_receipt",
     lastStatus: httpStatus,
+    lastErrorKind: null,
     lastErrorCode: receipt?.corrections[0]?.message ?? receipt?.actionMessage ?? null,
     processingStatus: receipt?.status ?? "accepted",
     careplusRecordId: receipt?.careplusRecordId ?? null,
     careplusResource: receipt?.careplusResource ?? null,
+    receiptSourceRecordId: receipt?.sourceRecordId || null,
+    receiptSourceRevision: receipt?.sourceRevision || null,
     corrections: receipt?.corrections ?? [],
     nextAttemptAt: Timestamp.fromMillis(Date.now() + nextBackoffMs(1)),
   });
@@ -484,6 +510,8 @@ async function markOutboxAttempt(input: {
   attempts: number;
   status: number;
   code: string;
+  /** The failure as a code (timeout, unreachable, http_422…) so screens can explain it. */
+  kind: string;
   retry: boolean;
   retryAfterSeconds: number | null;
 }): Promise<void> {
@@ -495,6 +523,7 @@ async function markOutboxAttempt(input: {
     status: input.retry ? "retry" : "failed",
     lastStatus: input.status || null,
     lastErrorCode: input.code,
+    lastErrorKind: input.kind,
     nextAttemptAt: input.retry
       ? Timestamp.fromMillis(Date.now() + delayMs)
       : null,
@@ -552,6 +581,7 @@ export async function retryCareplusOutboxEvent(eventId: string): Promise<Careplu
     status: "pending",
     nextAttemptAt: Timestamp.fromMillis(Date.now()),
     lastErrorCode: null,
+    lastErrorKind: null,
   });
   const saved = await ref.get();
   return mapOutboxDoc(saved.id, saved.data() ?? {});

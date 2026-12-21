@@ -14,6 +14,7 @@ import { BusinessServiceAreasSettings } from "@/components/business-service-area
 import { BusinessSecuritySettings } from "@/components/business-security-settings";
 import { BusinessTermsSettings } from "@/components/business-terms-settings";
 import { BusinessAiBookingSettings } from "@/components/business-ai-booking-settings";
+import { BusinessNdisSettings } from "@/components/business-ndis-settings";
 import { BusinessTimezoneSettings } from "@/components/business-timezone-settings";
 import { SettingsIdentityHero } from "@/components/settings-identity-hero";
 import { useAuth } from "@/lib/auth/auth-context";
@@ -289,6 +290,9 @@ export function BusinessSettingsPanel() {
           </div>
         </AiSettingsGate>
       </SettingsSection>
+
+      <BusinessNdisSettings />
+
       <BusinessGstSettings />
       <BusinessPaymentsSettings />
       <EmailConnectionSettings />

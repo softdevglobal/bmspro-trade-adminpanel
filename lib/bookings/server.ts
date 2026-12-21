@@ -36,6 +36,12 @@ import {
 import { getRequestDocumentRef } from "@/lib/inspection/request-document";
 import { COLLECTIONS } from "@/lib/onboarding/services/collections";
 import { enqueueCareplusActivitySafe, enqueueCareplusJobCompletedSafe } from "@/lib/integrations/careplus/enqueue";
+import { missedReasonProblem } from "@/lib/bookings/missed-follow-up";
+import {
+  checkFollowUpChoice,
+  followUpActor,
+  openPlanFields,
+} from "@/lib/bookings/missed-follow-up-server";
 import {
   QUOTATION_COLLECTION,
   serializeLineItemsForFirestore,
@@ -64,6 +70,7 @@ import {
   type JobRecurrenceRule,
 } from "@/lib/bookings/recurrence";
 import { isIsoDateBeforeToday, PLATFORM_TIME_ZONE } from "@/lib/platform/timezone";
+import { recheckVisitNdisScopeSafe } from "@/lib/ndis/visit-scope-server";
 
 export const BOOKING_LIST_LIMIT = 80;
 
@@ -356,7 +363,10 @@ export async function createBookingFromInspection(
   } catch (error) {
     console.error("[booking] staff assignment push failed:", error);
   }
-  await enqueueCareplusActivitySafe(booking, "activity.scheduled");
+  if (booking.ndisScope?.serviceScope === 'ndis') {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(booking, 'scheduled');
+  } else await enqueueCareplusActivitySafe(booking, "activity.scheduled");
 
   return {
     ok: true,
@@ -453,14 +463,18 @@ export async function assignBusinessBooking(
     assignedTo: assignment,
     updatedAt: FieldValue.serverTimestamp(),
   }, expectedVersion)) return { ok: false, status: 409, error: "This job changed. Prepare it again before confirming." };
+  // A visit scoped as NDIS work is checked again for its new worker.
+  if (current.ndisScope?.serviceScope === "ndis") {
+    await recheckVisitNdisScopeSafe(businessId, bookingId, "assignment");
+  }
 
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});
-  await enqueueCareplusActivitySafe(
-    {
-      ...booking,
-      amendmentReason: `Assigned to ${assignment.name || assignment.uid}.`,
-    },
+  if (booking.ndisScope?.serviceScope === 'ndis') {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(booking, 'scheduled');
+  } else await enqueueCareplusActivitySafe(
+    { ...booking, amendmentReason: `Assigned to ${assignment.name || assignment.uid}.` },
     "activity.amended",
   );
   return {
@@ -686,6 +700,9 @@ export async function updateBusinessBookingSchedule(
     throw error;
   }
 
+  // A visit scoped as NDIS work is checked again at its new time.
+  await recheckVisitNdisScopeSafe(businessId, bookingId, "reschedule");
+
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});
 
@@ -693,11 +710,11 @@ export async function updateBusinessBookingSchedule(
     await notifyBusinessBookingRescheduled(booking);
   }
   if (!input.skipCareplus) {
-    await enqueueCareplusActivitySafe(
-      {
-        ...booking,
-        amendmentReason: `Rescheduled to ${input.slot.date} ${input.startTime}–${input.endTime}.`,
-      },
+    if (booking.ndisScope?.serviceScope === 'ndis') {
+      const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+      await enqueueNdisVisitStatus(booking, 'scheduled');
+    } else await enqueueCareplusActivitySafe(
+      { ...booking, amendmentReason: `Rescheduled to ${input.slot.date} ${input.startTime}–${input.endTime}.` },
       "activity.scheduled",
     );
   }
@@ -1035,6 +1052,10 @@ export async function completeBookingForInvoicedQuotation(input: {
         });
       }
       if (completedNow) {
+        if (current.ndisScope?.serviceScope === 'ndis') {
+          const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+          await enqueueNdisVisitStatus(current, 'completed');
+        } else await enqueueCareplusActivitySafe({ ...current, status: "completed" }, "activity.completed");
         await enqueueCareplusJobCompletedSafe(current);
       }
       return {
@@ -1941,7 +1962,10 @@ export async function createDirectJob(
       }
     }
   }
-  await enqueueCareplusActivitySafe(booking, "activity.scheduled");
+  if (booking.ndisScope?.serviceScope === 'ndis') {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(booking, 'scheduled');
+  } else await enqueueCareplusActivitySafe(booking, "activity.scheduled");
 
   if (audit) {
     await logAuditEvent({
@@ -2396,10 +2420,18 @@ export async function deleteBusinessBooking(
     return {
       ok: true as const,
       booking,
-      deleted: visits.map((visit) => ({ id: visit.id, requestId: visit.get("inspectionRequestId") as unknown })),
+      deleted: visits.map((visit) => ({ id: visit.id, requestId: visit.get("inspectionRequestId") as unknown, visit: mapBookingDoc(visit.id, visit.data() ?? {}) })),
     };
   });
   if (!result.ok) return result;
+
+  // Each deleted visit scoped as NDIS work tells CarePlus it was deleted.
+  for (const { visit } of result.deleted) {
+    if (visit.ndisScope?.serviceScope === 'ndis') {
+      const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+      await enqueueNdisVisitStatus(visit, 'deleted');
+    }
+  }
 
   await Promise.all(result.deleted.map(async ({ id, requestId }) => {
     if (typeof requestId !== "string" || !requestId.trim()) return;
@@ -2443,6 +2475,8 @@ export async function cancelBusinessBooking(
   }
 
   if (current.status === "cancelled") {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(current, 'cancelled');
     return { ok: true, booking: current };
   }
   if (current.status === "completed" || current.status === "missed") {
@@ -2480,7 +2514,9 @@ export async function cancelBusinessBooking(
 
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});
-  await enqueueCareplusActivitySafe(booking, "activity.cancelled");
+  if (booking.ndisScope?.serviceScope !== 'ndis') await enqueueCareplusActivitySafe(booking, "activity.cancelled");
+  const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+  await enqueueNdisVisitStatus(booking, 'cancelled');
   return {
     ok: true,
     booking,
@@ -2490,7 +2526,13 @@ export async function cancelBusinessBooking(
 export async function markBusinessBookingMissed(
   businessId: string,
   bookingId: string,
-  input: { reason: string; followUp?: string },
+  input: {
+    reason: string;
+    followUp?: string;
+    followUpOwnerUid: string;
+    followUpDue: string;
+    actorUid: string;
+  },
 ): Promise<
   | { ok: true; booking: BookingDetail }
   | { ok: false; status: number; error: string }
@@ -2500,8 +2542,9 @@ export async function markBusinessBookingMissed(
   if (!id) {
     return { ok: false, status: 400, error: "Job is required." };
   }
-  if (reason.length < 3) {
-    return { ok: false, status: 400, error: "Enter a missed-visit reason." };
+  const reasonProblem = missedReasonProblem(reason);
+  if (reasonProblem) {
+    return { ok: false, status: 400, error: reasonProblem };
   }
 
   const ref = adminDb.collection(JOBS_COLLECTION).doc(id);
@@ -2515,6 +2558,8 @@ export async function markBusinessBookingMissed(
     return { ok: false, status: 404, error: "Job not found." };
   }
   if (current.status === "missed") {
+    const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+    await enqueueNdisVisitStatus(current, 'missed');
     return { ok: true, booking: current };
   }
   if (
@@ -2528,11 +2573,23 @@ export async function markBusinessBookingMissed(
     };
   }
 
+  // Every missed visit gets someone to follow it up, and a date to do it by.
   const followUp = input.followUp?.trim() || "";
+  const choice = await checkFollowUpChoice(businessId, {
+    ownerUid: input.followUpOwnerUid,
+    due: input.followUpDue,
+    note: followUp,
+  });
+  if (!choice.ok) {
+    return { ok: false, status: choice.status, error: choice.error };
+  }
+  const setBy = await followUpActor(input.actorUid);
+
   await ref.update({
     status: "missed",
     missedReason: reason,
     missedFollowUp: followUp || null,
+    missedFollowUpPlan: openPlanFields(choice.owner, choice.due, setBy),
     missedAt: FieldValue.serverTimestamp(),
     missedFromStatus: current.status,
     updatedAt: FieldValue.serverTimestamp(),
@@ -2554,13 +2611,12 @@ export async function markBusinessBookingMissed(
 
   const updated = await ref.get();
   const booking = mapBookingDoc(updated.id, updated.data() ?? {});
-  await enqueueCareplusActivitySafe(
-    {
-      ...booking,
-      missedReason: reason,
-    },
+  if (booking.ndisScope?.serviceScope !== 'ndis') await enqueueCareplusActivitySafe(
+    { ...booking, missedReason: reason },
     "activity.missed",
   );
+  const { enqueueNdisVisitStatus } = await import('@/lib/ndis/careplus-visit-status');
+  await enqueueNdisVisitStatus(booking, 'missed');
   return { ok: true, booking };
 }
 

@@ -2,7 +2,10 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 
+import { careplusFollowUpFields } from "@/lib/bookings/missed-follow-up";
 import { adminDb } from "@/lib/firebase/admin";
+import { platformTodayIso } from "@/lib/platform/timezone";
+import { careplusVisitStatus } from "@/lib/integrations/careplus/visit-status";
 import {
   buildCaptureEnvelope,
   type CareplusCaptureEventType,
@@ -19,10 +22,12 @@ import {
 import {
   activeCustomerCareplusId,
   activeStaffCareplusId,
+  listCareplusStaffMappings,
   getCareplusIntegration,
 } from "@/lib/integrations/careplus/mapping";
 import { deliverCareplusOutboxEvent, parkCareplusOutboxFailure } from "@/lib/integrations/careplus/outbox";
-import { isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
+import {permittedVisit} from './visit-permission';
+import { verifiedWorker, isCareplusOutboundPayloadAllowed } from "@/lib/integrations/careplus/outbound-policy";
 import type {
   CareplusEnqueueInput,
   CareplusEnqueueResult,
@@ -176,21 +181,18 @@ export async function buildCareplusActivityPayload(
   const staffId =
     (await activeStaffCareplusId(input.businessId, input.assignedTo?.uid)) ||
     input.assignedTo?.uid?.trim() ||
-    "";
-  const planned = plannedClock(input);
+    "";  const planned = plannedClock(input);
   const actual = eventType === "activity.completed" ? actualClock(input) : null;
   const display = actual || planned;
   const revision = nextRevision(input);
-  const status =
-    eventType === "activity.cancelled"
-      ? "cancelled"
-      : eventType === "activity.missed"
-        ? "missed"
-        : eventType === "activity.scheduled"
-          ? "scheduled"
-          : eventType === "activity.amended"
-            ? "scheduled"
-            : "completed";
+  const status = careplusVisitStatus(eventType, input.status);
+  // Follow-up details travel only with a missed visit, as names and dates.
+  const followUp =
+    status === "missed"
+      ? careplusFollowUpFields(input.missedFollowUpPlan ?? null, input.missedFollowUp ?? null, (ms) =>
+          platformTodayIso(new Date(ms), input.timezone),
+        )
+      : null;
   return {
     eventId: activityEventId(input, eventType),
     eventType,
@@ -223,6 +225,7 @@ export async function buildCareplusActivityPayload(
       occurrenceId: input.id,
       notes: visitNotes(input, eventType),
       missedReason: input.missedReason?.trim() || "",
+      ...(followUp ?? {}),
       amendmentReason:
         input.amendmentReason?.trim() ||
         (eventType === "activity.amended" ? "Visit details updated from BMS." : ""),
@@ -246,44 +249,55 @@ function wroteNewEvent(result: CareplusEnqueueResult): boolean {
   );
 }
 
+/**
+ * Fields of a new pending outbox document. Exported so a caller can write it
+ * in the same transaction as the record it reports (approved NDIS evidence).
+ */
+export function careplusOutboxDocFields(
+  payload: CareplusRecordPayload | CareplusJobCompletedPayload,
+  jobId: string,
+  origin: "tenant" | "system",
+): Record<string, unknown> {
+  const rawBody = JSON.stringify(payload);
+  const payloadHash = createHash("sha256").update(rawBody).digest("hex");
+  const sourceJobId =
+    jobId ||
+    ("jobId" in payload ? payload.jobId : payload.source.jobId) ||
+    payload.eventId;
+  return {
+    eventId: payload.eventId,
+    businessId: payload.businessId,
+    eventType: payload.eventType,
+    jobId: sourceJobId,
+    payloadHash,
+    rawBody,
+    status: "pending",
+    attempts: 0,
+    nextAttemptAt: Timestamp.fromMillis(Date.now()),
+    lastStatus: null,
+    lastErrorCode: null,
+    processingStatus: null,
+    careplusRecordId: null,
+    careplusResource: null,
+    corrections: [],
+    origin,
+    createdAt: FieldValue.serverTimestamp(),
+    sentAt: null,
+  };
+}
+
 async function writeCareplusOutboxDoc(
   payload: CareplusRecordPayload | CareplusJobCompletedPayload,
   jobId: string,
   origin: "tenant" | "system",
 ): Promise<"queued" | "exists"> {
-  const rawBody = JSON.stringify(payload);
-  const payloadHash = createHash("sha256").update(rawBody).digest("hex");
   const ref = adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(payload.eventId);
-  const sourceJobId =
-    jobId ||
-    ("jobId" in payload ? payload.jobId : payload.source.jobId) ||
-    payload.eventId;
-
   return adminDb.runTransaction(async (tx) => {
     const snap = await tx.get(ref);
     if (snap.exists) {
       return "exists" as const;
     }
-    tx.set(ref, {
-      eventId: payload.eventId,
-      businessId: payload.businessId,
-      eventType: payload.eventType,
-      jobId: sourceJobId,
-      payloadHash,
-      rawBody,
-      status: "pending",
-      attempts: 0,
-      nextAttemptAt: Timestamp.fromMillis(Date.now()),
-      lastStatus: null,
-      lastErrorCode: null,
-      processingStatus: null,
-      careplusRecordId: null,
-      careplusResource: null,
-      corrections: [],
-      origin,
-      createdAt: FieldValue.serverTimestamp(),
-      sentAt: null,
-    });
+    tx.set(ref, careplusOutboxDocFields(payload, jobId, origin));
     return "queued" as const;
   });
 }
@@ -329,12 +343,20 @@ export async function enqueueCareplusRecord(
 export async function enqueueCareplusJobCompleted(
   input: CareplusEnqueueInput,
 ): Promise<CareplusEnqueueResult> {
-  if (!isCareplusOutboundPayloadAllowed({ eventType: "activity.completed" })) return "skipped";
-  if (!input.id || !input.businessId) return "skipped";
-  const payload = await buildCareplusActivityCompletedPayload(input);
-  const queued = await enqueueCareplusRecord(payload, input.id);
-  if (wroteNewEvent(queued)) {
-    await persistJobCareplusRevision(input.id, payload.source.revision, true);
+  if(!input.id||!input.businessId||!input.customerId||!input.visitEndedAt||!input.visitStartedAt||input.visitStartedAt>=input.visitEndedAt)return "skipped";
+  const businessId=input.businessId,customerId=await activeCustomerCareplusId(businessId,input.customerId);
+  if(!customerId||!await permittedVisit(businessId,customerId,input.visitEndedAt,input.customerId))return "skipped";
+  const mapping=await getCareplusIntegration(businessId);
+  if(mapping?.status!=='active'||!isCareplusSecretConfigured(businessId))return "skipped";
+  const staffId = input.assignedTo?.uid && !input.id.startsWith('training-')
+    ? verifiedWorker(await listCareplusStaffMappings(businessId),input.visitStartedAt,input.assignedTo.uid)
+    : undefined;
+  const event={staffId,eventId:'visit-v1-'+input.id,businessId,jobId:input.id,eventType:'job.completed' as const,title:'Completed visit reference',customerId,occurredAt:new Date(input.visitEndedAt).toISOString()};
+  const written=await writeCareplusOutboxDoc(event,input.id,'system');
+  if(written!=='queued')return written;
+  const queued=await settleCareplusDelivery(event.eventId,mapping);
+  if (wroteNewEvent(queued) && !input.id.startsWith("training-")) {
+    await persistJobCareplusRevision(input.id, nextRevision(input), true);
   }
   return queued;
 }
@@ -366,7 +388,7 @@ export async function enqueueCareplusActivitySafe(
   input: CareplusEnqueueInput,
   eventType: CareplusActivityEvent,
 ): Promise<void> {
-  if (!isCareplusOutboundPayloadAllowed({ eventType })) return;
+  // Validate the complete payload after it is built. A type-only object lacks the required source and record.
   if (!input.id || !input.businessId) return;
   try {
     const resolved = resolveCareplusVisitEvent(input, eventType);

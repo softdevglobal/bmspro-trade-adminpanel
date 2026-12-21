@@ -1,33 +1,41 @@
 "use client";
 
-import { BusinessOnboardingForm } from "@/components/business-onboarding-form";
+import {
+  BusinessOnboardingForm,
+  ONBOARDING_WIZARD_STEPS,
+  type OnboardingStepInfo,
+  type OnboardingStepKey,
+  type OnboardingStepMeta,
+} from "@/components/business-onboarding-form";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
-import { useState } from "react";
-
-type OnboardStep = 1 | 2 | 3;
-
-const STEPS = [
-  { id: 1 as OnboardStep, label: "Business", icon: "storefront" },
-  { id: 2 as OnboardStep, label: "Account", icon: "person" },
-  { id: 3 as OnboardStep, label: "Plan", icon: "workspace_premium" },
-];
+import { useCallback, useState } from "react";
 
 const STEP_COPY: Record<
-  OnboardStep,
+  OnboardingStepKey,
   { title: string; description: string }
 > = {
-  1: {
+  business: {
     title: "Tell us about your trade business",
     description:
       "Add your business details — trade type, location and contact info.",
   },
-  2: {
+  workspace: {
+    title: "How will you use BMS Pro Trade?",
+    description:
+      "Keep working as today, or set up NDIS workflows with CarePlus. Your business type stays the same.",
+  },
+  ndis: {
+    title: "Choose your NDIS services",
+    description:
+      "Pick the registration groups you provide or plan to provide. You can finish this after activation.",
+  },
+  account: {
     title: "Create your account",
     description:
       "Set up login credentials. You'll be signed in when onboarding is complete.",
   },
-  3: {
+  plan: {
     title: "Choose your plan",
     description: "Choose an AI Agent package with software included free, or software only.",
   },
@@ -40,9 +48,17 @@ export function OnboardShell() {
   const salesRef = /^[a-f0-9]{64}$/.test(searchParams.get("salesRef")?.trim() ?? "")
     ? searchParams.get("salesRef")!.trim()
     : undefined;
-  const [step, setStep] = useState<OnboardStep>(1);
-  const copy = STEP_COPY[step];
-  const progressPercent = Math.round((step / 3) * 100);
+  const [step, setStep] = useState(1);
+  const [stepKey, setStepKey] = useState<OnboardingStepKey>("business");
+  const [steps, setSteps] = useState<OnboardingStepInfo[]>(ONBOARDING_WIZARD_STEPS);
+  const total = steps.length;
+  const copy = STEP_COPY[stepKey];
+  const progressPercent = Math.round((step / total) * 100);
+  const handleStepChange = useCallback((next: number, meta: OnboardingStepMeta) => {
+    setStep(next);
+    setStepKey(meta.key);
+    setSteps(meta.steps);
+  }, []);
 
   return (
     <div className="min-h-dvh bg-background text-on-background">
@@ -67,7 +83,7 @@ export function OnboardShell() {
                 />
               </div>
               <span className="font-body text-[12px] font-semibold text-primary">
-                Step {step} of 3
+                Step {step} of {total}
               </span>
             </div>
             <Link
@@ -87,7 +103,7 @@ export function OnboardShell() {
               Onboarding Steps
             </h3>
             <nav className="flex flex-col gap-1">
-              {STEPS.map((item) => {
+              {steps.map((item) => {
                 const isComplete = step > item.id;
                 const isActive = step === item.id;
 
@@ -144,7 +160,7 @@ export function OnboardShell() {
         <section className="min-w-0 flex-1">
           <header className="mb-6">
             <p className="font-body text-[12px] font-semibold uppercase tracking-wider text-primary sm:hidden">
-              Step {step} of 3
+              Step {step} of {total}
             </p>
             <h1 className="font-display text-[28px] font-bold leading-[1.15] tracking-tight text-on-surface sm:text-display-lg">
               {copy.title}
@@ -158,7 +174,7 @@ export function OnboardShell() {
             mode="self_signup"
             endpoint="/api/onboarding/submit"
             submitLabel="Finish & sign in"
-            onStepChange={setStep}
+            onStepChange={handleStepChange}
             initialPlanId={initialPlanId}
             salesRef={salesRef}
           />

@@ -1,3 +1,4 @@
+import {receiptSummary} from '@/lib/integrations/careplus/receipt-summary';
 import { randomUUID } from "node:crypto";
 
 import {
@@ -235,7 +236,7 @@ export async function GET(request: Request) {
     mappingStatus: mapping?.status ?? null,
     customers,
     staff,
-    outbox,
+    outbox: outbox.map(receiptSummary),
   });
 }
 
@@ -253,6 +254,17 @@ export async function POST(request: Request) {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
     return NextResponse.json({ ok: false, error: "Invalid request body." }, { status: 400 });
+  }
+
+  if (body.syncNdisVisits === true) {
+    if (auth.role !== 'business_owner') return NextResponse.json({ ok: false, error: 'Business owner access required.' }, { status: 403 });
+    const { listBusinessBookings } = await import('@/lib/bookings/server');
+    const { enqueueNdisVisitStatus, reconcileDeletedNdisVisits } = await import('@/lib/ndis/careplus-visit-status');
+    const allJobs = await listBusinessBookings(auth.businessId);
+    const jobs = allJobs.filter(job => job.ndisScope?.serviceScope === 'ndis' && ['scheduled', 'completed', 'cancelled', 'missed'].includes(job.status));
+    const results = await Promise.allSettled(jobs.map(job => enqueueNdisVisitStatus(job, job.status as 'scheduled' | 'completed' | 'cancelled' | 'missed')));
+    await reconcileDeletedNdisVisits(auth.businessId, new Set(allJobs.map(job => job.id)));
+    return NextResponse.json({ ok: true, synced: results.filter(result => result.status === 'fulfilled').length, failed: results.filter(result => result.status === 'rejected').length });
   }
 
   const eventType = CAPTURE_TYPES.find((value) => value === body.eventType);
@@ -466,7 +478,7 @@ export async function PATCH(request: Request) {
       businessId: auth.businessId,
       ignoreBackoff: true,
     });
-    return NextResponse.json({ ok: true, outbox, ...result });
+    return NextResponse.json({ ok: true, ...result, outbox: receiptSummary(outbox) });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Could not send the record again.";
