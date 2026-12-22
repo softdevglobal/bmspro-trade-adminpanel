@@ -5,7 +5,7 @@ import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
 import { AI_SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
 import { aiPackageFromPlan } from "@/lib/ai/usage/packages";
-import { activateAiPackage, AiPackageError, cancelPendingAiPackage } from "@/lib/ai/usage/package-server";
+import { AiPackageError, cancelPendingAiPackage } from "@/lib/ai/usage/package-server";
 import { getBusinessUsage } from "@/lib/ai/usage/server";
 import { consumeRateLimits } from "@/lib/security/rate-limit";
 import { aiSandboxEnabled } from "@/lib/stripe/ai-sandbox-config";
@@ -35,7 +35,7 @@ export async function GET(request: Request) {
         ? businessData.planId : null;
     const softwareOptions = sandbox && account?.sandboxBilling?.status === "active"
       ? (await listSubscriptionPlans({ includeInactive: false, includeHidden: false })).filter(plan => offerType(plan) !== "ai_agent" && (!existing || existing === plan.id)).map(plan => ({ id: plan.id, label: plan.name + " · " + plan.priceLabel, existing: Boolean(existing) })) : [];
-    return json({ ok: true, packages, softwareOptions, scheduledSwitch: account?.cancellation?.status === "scheduled" ? { name: account.cancellation.name, effectiveAt: account.cancellation.effectiveAt } : null, prices, sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+    return json({ ok: true, packages, softwareOptions, scheduledSwitch: account?.cancellation?.status === "scheduled" ? { name: account.cancellation.name, effectiveAt: account.cancellation.effectiveAt } : null, prices, sandbox, paymentRequired: !sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
   } catch {
     return json({ ok: false, error: "Could not load AI packages. Please retry." }, 503);
   }
@@ -57,11 +57,10 @@ export async function POST(request: Request) {
     try { body = JSON.parse(raw); } catch { return json({ ok: false, error: "Invalid package request." }, 400); }
     const parsed = bodySchema.safeParse(body);
     if (!parsed.success) return json({ ok: false, error: "Choose an available package." }, 400);
+    if (parsed.data.action === "select") return json({ ok: false, error: "AI package activation requires checkout. Contact support while payment setup is unavailable." }, 409);
     if (!await consumeRateLimits([{ key: `ai-package-select:${auth.uid}`, limit: 12, windowMs: 60_000 }])) return json({ ok: false, error: "Too many package changes. Wait a minute and retry." }, 429);
     const now = Date.now();
-    let outcome = "cancelled";
-    if (parsed.data.action === "select") outcome = (await activateAiPackage(adminDb, auth.businessId, auth.uid, parsed.data.packageId, now, { minutes: parsed.data.expectedMinutes, validityDays: parsed.data.expectedValidityDays })).outcome;
-    else outcome = await cancelPendingAiPackage(adminDb, auth.businessId, auth.uid, now);
+    const outcome = await cancelPendingAiPackage(adminDb, auth.businessId, auth.uid, now);
     const business = await adminDb.collection("businesses").doc(auth.businessId).get();
     return json({ ok: true, outcome, usage: await getBusinessUsage(adminDb, auth.businessId, business.data() ?? {}, now) });
   } catch (error) {

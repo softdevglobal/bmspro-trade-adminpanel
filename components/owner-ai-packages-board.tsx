@@ -9,7 +9,7 @@ import { planThemeGradient } from "@/lib/subscription-plans/theme";
 import { selectAiPackage, type AiPackage } from "@/lib/ai/usage/packages";
 import type { UsageSummary } from "@/lib/ai/usage/calculation";
 
-type PackageResponse = { softwareOptions?: { id: string; label: string; existing: boolean }[]; scheduledSwitch?: { name: string; effectiveAt: number } | null; ok?: boolean; packages?: AiPackage[]; usage?: UsageSummary; outcome?: string; error?: string; sandbox?: boolean; sandboxStatus?: string | null; prices?: Record<string, { price: number; billingCycle: string }> };
+type PackageResponse = { softwareOptions?: { id: string; label: string; existing: boolean }[]; scheduledSwitch?: { name: string; effectiveAt: number } | null; ok?: boolean; packages?: AiPackage[]; usage?: UsageSummary; outcome?: string; error?: string; sandbox?: boolean; paymentRequired?: boolean; sandboxStatus?: string | null; prices?: Record<string, { price: number; billingCycle: string }> };
 const actionClass = "rounded-xl border border-outline-variant px-4 py-2.5 font-body text-xs font-semibold transition-colors disabled:opacity-50";
 
 export function OwnerAiPackagesBoard() {
@@ -22,6 +22,7 @@ export function OwnerAiPackagesBoard() {
   const [notice, setNotice] = useState<string | null>(null);
   const [selected, setSelected] = useState<AiPackage | null>(null);
   const [sandbox, setSandbox] = useState(false);
+  const [paymentRequired, setPaymentRequired] = useState(false);
   const [sandboxStatus, setSandboxStatus] = useState<string | null>(null);
   const [prices, setPrices] = useState<NonNullable<PackageResponse["prices"]>>({});
   const [softwareOptions, setOptions] = useState<NonNullable<PackageResponse["softwareOptions"]>>([]);
@@ -41,7 +42,7 @@ export function OwnerAiPackagesBoard() {
       if (!response.ok || !data.ok || !data.usage) throw new Error(data.error ?? "Could not load AI packages.");
       setPackages(data.packages ?? []); setUsage(data.usage);
       setOptions(data.softwareOptions ?? []); setScheduledSwitch(data.scheduledSwitch);
-      setSandbox(data.sandbox === true); setSandboxStatus(data.sandboxStatus ?? null); setPrices(data.prices ?? {});
+      setSandbox(data.sandbox === true); setPaymentRequired(data.paymentRequired === true); setSandboxStatus(data.sandboxStatus ?? null); setPrices(data.prices ?? {});
     } catch (err) { if (id === requestId.current.sequence) { setUsage(null); setError(err instanceof Error ? err.message : "Could not load AI packages."); } }
     finally { if (id === requestId.current.sequence) setLoading(false); }
   }, [user]);
@@ -77,6 +78,7 @@ export function OwnerAiPackagesBoard() {
 
   async function change(pkg: AiPackage | null) {
     if (!user || saving) return;
+    if (pkg && paymentRequired) { setSelected(null); setError("AI package checkout is unavailable. Contact support to activate a package."); return; }
     setSaving(true); setError(null); setNotice(null);
     try {
       if (sandbox && pkg) {
@@ -120,12 +122,12 @@ export function OwnerAiPackagesBoard() {
   const scheduled = !sandbox && selected && outcome(selected) === "scheduled";
   const confirmation = selected ? sandbox ? `Continue to Stripe sandbox for ${selected.name}? This is a test subscription. Its allowance starts only after payment verification and renews on Stripe's weekly or calendar-month billing dates. No real money is charged.` : scheduled
     ? `Switch to ${selected.name} (${selected.minutes.toLocaleString()} minutes every ${selected.validityDays} days) at your next AI renewal on ${usage ? new Date(usage.period.end).toLocaleString() : "the renewal date"}? Your current allowance stays in place until then.`
-    : `Activate ${selected.name} with ${selected.minutes.toLocaleString()} AI minutes? Existing usage stays counted and the current period end stays the same. Later renewals occur every ${selected.validityDays} days, without rollover. No payment is required. Any administrator override remains in effect.`
+    : `Activate ${selected.name} with ${selected.minutes.toLocaleString()} AI minutes? Checkout is required before this package can be activated.`
     : "";
 
   return <div className="space-y-6 font-body text-on-surface">
     <div className="flex items-start justify-between gap-4"><div><h2 className="font-display text-xl font-bold">AI packages</h2><p className="mt-1 text-sm text-on-surface-variant">One shared allowance for calls, Talk to Sophie and AI email workflows.</p></div><button type="button" onClick={() => void load()} disabled={loading || saving} className={`${actionClass} enabled:hover:bg-surface-container-low`}>Refresh</button></div>
-    <p className="rounded-xl border border-primary/20 bg-primary/5 p-4 text-sm text-on-surface-variant">{sandbox ? `Stripe sandbox testing: no real money is charged. Your live subscription, staff and SMS allowances stay the same.${sandboxStatus ? ` Test subscription: ${sandboxStatus}.` : ""}` : "Activate an AI-minute package without payment during this phase. Your existing subscription, staff and SMS allowances stay the same."}</p>
+    <p className="rounded-xl border border-primary/20 bg-primary/5 p-4 text-sm text-on-surface-variant">{sandbox ? `Stripe sandbox testing: no real money is charged. Your live subscription, staff and SMS allowances stay the same.${sandboxStatus ? ` Test subscription: ${sandboxStatus}.` : ""}` : paymentRequired ? "AI package checkout is currently unavailable. Contact support to activate a package." : "Your existing subscription, staff and SMS allowances stay the same."}</p>
     {error && <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-sm text-rose-700">{error}</p>}
     {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800">{notice}</p>}
     {sandbox && usage?.package && !sandboxStatus && <p role="status" className="rounded-xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">Your current AI package is part of your main Trade subscription. The AI renewal cancellation control is not available for this subscription yet.</p>}
@@ -146,7 +148,7 @@ export function OwnerAiPackagesBoard() {
             <div className={`bg-gradient-to-br ${planThemeGradient(pkg.color)} p-5 text-white`}><div className="flex items-center justify-between gap-2"><h4 className="font-display text-lg font-bold">{pkg.name}</h4>{current && <span className="rounded-full bg-white/20 px-2 py-1 text-xs">Current</span>}{pending && <span className="rounded-full bg-white/20 px-2 py-1 text-xs">Scheduled</span>}</div><p className="mt-4 text-3xl font-bold tabular-nums">{pkg.minutes.toLocaleString()} <span className="text-sm font-normal">AI minutes</span></p><p className="mt-1 text-xs text-white/85">{sandbox ? `Every ${pkg.validityDays === 28 ? "calendar month" : "week"}` : `Every ${pkg.validityDays} days`} · no rollover</p></div>
             <div className="space-y-4 p-5">{sandbox && prices[pkg.id] && <p className="text-xl font-bold">{new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(prices[pkg.id].price)} / {prices[pkg.id].billingCycle === "monthly" ? "month" : "week"}</p>}{sandbox && <p className="text-xs text-on-surface-variant">Allowance follows the paid Stripe {pkg.validityDays === 28 ? "calendar month" : "week"}.</p>}{pkg.description && <p className="text-sm text-on-surface-variant">{pkg.description}</p>}<p className="text-xs text-on-surface-variant">Voice: connected duration · chat: 30 seconds per reply · email: 1 minute per workflow.</p>
               {!sandbox && current && usage.package && (pkg.minutes !== usage.package.minutes || pkg.validityDays !== usage.package.validityDays) && <p className="text-xs text-amber-700">The catalogue has changed. Your current {usage.package.minutes.toLocaleString()} minutes and {usage.package.validityDays}-day cycle stay in place until renewal.</p>}
-              <button type="button" disabled={saving || current || pending || Boolean(sandbox && sandboxStatus && sandboxStatus !== "canceled")} onClick={() => setSelected(pkg)} className={`${actionClass} w-full ${current ? "bg-primary/5 text-primary" : "bg-primary text-on-primary enabled:hover:bg-primary/90 enabled:hover:text-on-primary"}`}>{current ? "Current AI package" : sandbox ? sandboxStatus && sandboxStatus !== "canceled" ? "Manage in Stripe sandbox" : "Continue to test checkout" : pending ? "Scheduled for renewal" : willSchedule ? "Change at next renewal" : "Activate AI package"}</button>
+              <button type="button" disabled={saving || current || pending || paymentRequired || Boolean(sandbox && sandboxStatus && sandboxStatus !== "canceled")} onClick={() => setSelected(pkg)} className={`${actionClass} w-full ${current ? "bg-primary/5 text-primary" : "bg-primary text-on-primary enabled:hover:bg-primary/90 enabled:hover:text-on-primary"}`}>{current ? "Current AI package" : paymentRequired ? "Checkout unavailable" : sandbox ? sandboxStatus && sandboxStatus !== "canceled" ? "Manage in Stripe sandbox" : "Continue to test checkout" : pending ? "Scheduled for renewal" : willSchedule ? "Change at next renewal" : "Activate AI package"}</button>
             </div>
           </article>;
         })}</div>}
@@ -154,6 +156,6 @@ export function OwnerAiPackagesBoard() {
       <div className="rounded-xl border border-outline-variant bg-surface-container-lowest p-4 text-xs leading-relaxed text-on-surface-variant">{sandbox ? `Test allowances renew only after a paid Stripe invoice. Failed payments do not grant another allowance. ${sandboxStatus === "active" ? "Choose a software plan above to stop AI renewal. " : ""}` : "Your first activation retains the current usage window and all usage already recorded in it. Larger allowances in the same renewal cycle apply immediately; smaller allowances and different cycles start at the next renewal. Renewals start a fresh allowance without carrying unused minutes forward. Usage continues to be recorded when the allowance is exceeded. "}<Link href="/dashboard/subscription/ai-usage" className="font-semibold text-primary underline">View full usage</Link></div>
     </>}
     <CheckoutConfirmModal open={confirmSwitch} title="Cancel AI renewal?" description={`Keep AI access until ${usage ? new Date(usage.period.end).toLocaleString() : "the paid period ends"}. No refund is issued. ${softwareOptions.find(option => option.id === target)?.existing ? "Your existing software subscription continues on its current billing cycle." : "Recurring software billing starts when your AI period ends."}`} confirmLabel="Confirm switch" icon="event" isLoading={saving} onCancel={() => setConfirmSwitch(false)} onConfirm={() => void scheduleSwitch()} />
-    <CheckoutConfirmModal open={selected !== null} title={sandbox ? "Stripe sandbox checkout" : scheduled ? "Schedule AI package change" : "Activate AI package"} description={confirmation} icon="timer" confirmLabel={sandbox ? "Continue to test checkout" : scheduled ? "Schedule change" : "Activate without payment"} isLoading={saving} loadingLabel="Saving package…" onCancel={() => { if (!saving) setSelected(null); }} onConfirm={() => { if (selected) void change(selected); }} />
+    <CheckoutConfirmModal open={selected !== null} title={sandbox ? "Stripe sandbox checkout" : scheduled ? "Schedule AI package change" : "Activate AI package"} description={confirmation} icon="timer" confirmLabel={sandbox ? "Continue to test checkout" : scheduled ? "Schedule change" : "Continue to checkout"} isLoading={saving} loadingLabel="Saving package…" onCancel={() => { if (!saving) setSelected(null); }} onConfirm={() => { if (selected) void change(selected); }} />
   </div>;
 }
