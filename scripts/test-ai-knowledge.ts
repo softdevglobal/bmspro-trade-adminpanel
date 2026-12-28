@@ -8,6 +8,7 @@ import { knowledgeSourceCreate } from "../lib/ai/data/knowledge-sources";
 import { scanKnowledgeText, redactPersonalData } from "../lib/ai/learning/redact";
 import { isGuidePassage, keywordMatches, passageTerms, questionTerms, retrievePassages, searchPassages } from "../lib/ai/rag/retriever";
 import { knowledgeSettings } from "../lib/ai/rag/settings";
+import { settleSourceStatus } from "../lib/ai/rag/vector-store";
 import { clearQueryEmbeddingCache, createEmbedder, createQueryEmbedder } from "../lib/ai/rag/embeddings";
 import { knowledgeActions, type VoiceKnowledgeDependencies } from "../lib/ai/mcp/tools/knowledge.tools";
 import { handleTradeVoiceMcp, type TradeVoiceReads } from "../lib/ai/mcp/mcp-server";
@@ -472,4 +473,23 @@ test("a long guide with a title and introduction still repeats its warning on ev
   const chunks = chunkGuideText("Electrical help", `# Simple electrical help\n\nBasic checks only.\n\n## Stop first: when not to try anything\nIf there is smoke, do not touch anything.\n\n${steps}`);
   assert.ok(chunks.length > 1);
   for (const chunk of chunks) assert.ok(chunk.text.includes("If there is smoke"));
+});
+
+test("passages follow an entry that was published or deleted while it was being prepared", async () => {
+  const run = async (statuses: unknown[], written: "draft" | "published") => {
+    const calls: string[] = [];
+    let read = 0;
+    await settleSourceStatus(async () => statuses[Math.min(read++, statuses.length - 1)], {
+      setSourceStatus: async (_id, status) => { calls.push(status); },
+      deleteSource: async () => { calls.push("deleted"); },
+    }, "source-1", written);
+    return calls;
+  };
+  assert.deepEqual(await run(["published"], "draft"), ["published"]);
+  assert.deepEqual(await run(["draft"], "published"), ["draft"]);
+  assert.deepEqual(await run(["draft"], "draft"), []);
+  assert.deepEqual(await run(["needs_review"], "draft"), []);
+  assert.deepEqual(await run(["archived"], "draft"), ["deleted"]);
+  // Unpublished again while the first correction was being written.
+  assert.deepEqual(await run(["published", "draft"], "draft"), ["published", "draft"]);
 });

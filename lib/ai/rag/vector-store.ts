@@ -60,6 +60,30 @@ export function clearKeywordCache(businessId?: string) {
   if (businessId) keywordCache.delete(businessId); else keywordCache.clear();
 }
 
+/**
+ * Indexing takes a few seconds, so the owner can publish, unpublish or delete an entry
+ * before its passages are written. Publishing then finds nothing to update, and the
+ * passages land with the old status. Call this after writing them: it re-reads the
+ * entry and corrects the passages until the two agree.
+ */
+export async function settleSourceStatus(
+  readStatus: () => Promise<unknown>,
+  store: { setSourceStatus(sourceId: string, status: ChunkStatus): Promise<void>; deleteSource(sourceId: string): Promise<void> },
+  sourceId: string,
+  written: ChunkStatus,
+) {
+  let applied = written;
+  // A few rounds are plenty; the limit only stops an endless publish/unpublish race.
+  for (let round = 0; round < 3; round += 1) {
+    const status = await readStatus();
+    if (status === undefined || status === "archived") return store.deleteSource(sourceId);
+    const wanted: ChunkStatus = status === "published" ? "published" : "draft";
+    if (wanted === applied) return;
+    await store.setSourceStatus(sourceId, wanted);
+    applied = wanted;
+  }
+}
+
 // Factory: builds the store around a Firestore instance (easy to swap in tests)
 export function createVectorStore(db: Firestore) {
   // The collection that holds all chunk documents
