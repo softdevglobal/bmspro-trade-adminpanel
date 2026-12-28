@@ -6,7 +6,7 @@ import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
 /** Process the first software period and subsequent invoices using provider periods. */
 export async function reconcileSoftwareContinuation(sub: Stripe.Subscription, invoice: Stripe.Invoice | null, eventType: string) {
   const businessId = sub.metadata.businessId;
-  if (!businessId || sub.livemode) return;
+  if (!businessId) return;
   const ref = adminDb.collection(AI_USAGE_COLLECTION).doc(businessId);
   const businessRef = adminDb.collection("businesses").doc(businessId);
   await adminDb.runTransaction(async tx => {
@@ -47,6 +47,6 @@ export async function reconcileSoftwareContinuation(sub: Stripe.Subscription, in
     const common = { planId: change.planId, staffLimit: change.staff, billing_status: active ? "active" : "pending", accountStatus: status, hasFreeTrial: false, trialDays: 0, trial_end: null };
     tx.update(businessRef, { ...common, plan: change.plan, stripeSubscriptionId: change.existingId ?? sub.id, subscriptionPeriodStart: start, subscriptionPeriodEnd: end });
     tx.update(adminDb.collection("users").doc(business.ownerUid), { ...common, plan: change.name, price: change.plan.priceLabel });
-    tx.update(ref, { packageEnrollment: null, "sandboxBilling.status": "canceled", "cancellation.status": "completed" });
+    tx.update(ref, { packageEnrollment: null, [`${sub.livemode ? "liveBilling" : "sandboxBilling"}.status`]: "canceled", "cancellation.status": "completed" });
   });
 }

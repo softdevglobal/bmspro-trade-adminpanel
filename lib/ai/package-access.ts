@@ -14,7 +14,8 @@ export async function hasActiveAiPackage(db: Firestore, businessId: string, now 
   const business = businessDoc.data();
   if (!business || business.isActive === false) return false;
   const account = accountDoc.data();
-  if (account?.cancellation?.subscriptionId === account?.sandboxBilling?.subscriptionId && account?.cancellation?.effectiveAt <= now) return false;
+  if (process.env.NODE_ENV === "production" && account?.sandboxBilling && !account?.liveBilling) return false;
+  if (account?.cancellation?.subscriptionId && [account?.sandboxBilling?.subscriptionId, account?.liveBilling?.subscriptionId].includes(account.cancellation.subscriptionId) && account?.cancellation?.effectiveAt <= now) return false;
   const enrollment = account?.packageEnrollment;
   let period: { start: number; end: number };
   let minutes: number;
@@ -51,6 +52,6 @@ export async function aiCancellationEffective(db: Firestore, businessId: string,
   if (!await hasActiveAiPackage(db, businessId, now)) return true;
   const account = (await db.collection(AI_USAGE_COLLECTION).doc(businessId).get()).data();
   const change = account?.cancellation;
-  return Boolean(change && change.subscriptionId === account?.sandboxBilling?.subscriptionId &&
+  return Boolean(change && [account?.sandboxBilling?.subscriptionId, account?.liveBilling?.subscriptionId].includes(change.subscriptionId) &&
     ["scheduled", "completed"].includes(change.status) && change.effectiveAt <= now);
 }

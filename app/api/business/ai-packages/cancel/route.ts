@@ -2,6 +2,7 @@ import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
 import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
 import { getAiSandboxStripe } from "@/lib/stripe/ai-sandbox-config";
+import { getAiLiveStripe } from "@/lib/stripe/ai-live-config";
 import { getStripe } from "@/lib/stripe/client";
 import { getSubscriptionPlanById, buildTenantSubscriptionFields } from "@/lib/subscription-plans/server";
 import { offerType } from "@/lib/subscription-plans/offers";
@@ -28,14 +29,15 @@ export async function POST(request: Request) {
     if (!business || business.ownerUid !== auth.uid) return fail("Business owner access required.", 403);
     if (!plan || !plan.active || plan.hidden || offerType(plan) === "ai_agent") return fail("Choose an available software plan.");
     if (plan.staff >= 0 && staff > plan.staff) return fail(`This plan allows ${plan.staff} staff. Your team currently has ${staff}.`);
-    const stripe = getAiSandboxStripe();
-    const id = account?.sandboxBilling?.subscriptionId;
-    if (!id) return fail("No paid AI sandbox subscription was found.");
+    const live = Boolean(account?.liveBilling?.subscriptionId && account.liveBilling.status === "active");
+    const stripe = live ? getAiLiveStripe() : getAiSandboxStripe();
+    const id = live ? account?.liveBilling?.subscriptionId : account?.sandboxBilling?.subscriptionId;
+    if (!id) return fail("No paid AI subscription was found.");
     const sub = await stripe.subscriptions.retrieve(id);
-    if (sub.livemode || sub.metadata.businessId !== auth.businessId || sub.metadata.ownerUid !== auth.uid || sub.metadata.type !== "ai_sandbox") return fail("AI subscription ownership mismatch.", 403);
+    if (sub.livemode !== live || sub.metadata.businessId !== auth.businessId || sub.metadata.ownerUid !== auth.uid || sub.metadata.type !== (live ? "ai_live" : "ai_sandbox")) return fail("AI subscription ownership mismatch.", 403);
     const item = sub.items.data[0];
     const end = item?.current_period_end;
-    if (!end || sub.items.data.length !== 1 || sub.status !== "active" || account.packageEnrollment?.period.end !== end * 1000) return fail("Refresh after your paid period has been verified.");
+    if (!end || sub.items.data.length !== 1 || sub.status !== "active" || account?.packageEnrollment?.period.end !== end * 1000) return fail("Refresh after your paid period has been verified.");
     const existing = business.softwareUpgrade?.subscriptionId ? { id: business.softwareUpgrade.subscriptionId, planId: business.softwareUpgrade.planId } :
       business.stripeSubscriptionId && business.stripeSubscriptionId !== id ? { id: business.stripeSubscriptionId, planId: business.planId } : null;
     if (existing) {

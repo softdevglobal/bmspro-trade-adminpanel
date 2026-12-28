@@ -8,6 +8,7 @@ import { aiPackageFromPlan } from "@/lib/ai/usage/packages";
 import { AiPackageError, cancelPendingAiPackage } from "@/lib/ai/usage/package-server";
 import { getBusinessUsage } from "@/lib/ai/usage/server";
 import { consumeRateLimits } from "@/lib/security/rate-limit";
+import { aiLiveEnabled } from "@/lib/stripe/ai-live-config";
 import { aiSandboxEnabled } from "@/lib/stripe/ai-sandbox-config";
 import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
 
@@ -26,16 +27,18 @@ export async function GET(request: Request) {
     if (!business.exists) return json({ ok: false, error: "Business not found." }, 404);
     const packages = catalog.docs.flatMap(doc => { const pkg = aiPackageFromPlan(doc.id, doc.data()); return pkg ? [pkg] : []; })
       .sort((a, b) => a.minutes - b.minutes || a.validityDays - b.validityDays || a.name.localeCompare(b.name));
-    const sandbox = aiSandboxEnabled();
+    const live = aiLiveEnabled();
+    const sandbox = !live && aiSandboxEnabled();
+    const checkoutAvailable = live || sandbox;
     const account = (await adminDb.collection(AI_USAGE_COLLECTION).doc(auth.businessId).get()).data();
-    const prices = sandbox ? Object.fromEntries(catalog.docs.map(doc => [doc.id, { price: doc.data().price, billingCycle: doc.data().billingCycle }])) : undefined;
+    const prices = checkoutAvailable ? Object.fromEntries(catalog.docs.map(doc => [doc.id, { price: doc.data().price, billingCycle: doc.data().billingCycle }])) : undefined;
     const businessData = business.data() ?? {};
     const existing = businessData.softwareUpgrade?.status === "active" ? businessData.softwareUpgrade.planId
       : businessData.stripeSubscriptionId && businessData.stripeSubscriptionId !== account?.sandboxBilling?.subscriptionId && offerType(businessData.plan ?? {}) !== "ai_agent"
         ? businessData.planId : null;
-    const softwareOptions = sandbox && account?.sandboxBilling?.status === "active"
+    const softwareOptions = checkoutAvailable && (account?.liveBilling?.status === "active" || (sandbox && account?.sandboxBilling?.status === "active"))
       ? (await listSubscriptionPlans({ includeInactive: false, includeHidden: false })).filter(plan => offerType(plan) !== "ai_agent" && (!existing || existing === plan.id)).map(plan => ({ id: plan.id, label: plan.name + " · " + plan.priceLabel, existing: Boolean(existing) })) : [];
-    return json({ ok: true, packages, softwareOptions, scheduledSwitch: account?.cancellation?.status === "scheduled" ? { name: account.cancellation.name, effectiveAt: account.cancellation.effectiveAt } : null, prices, sandbox, paymentRequired: !sandbox, sandboxStatus: account?.sandboxBilling?.status ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+    return json({ ok: true, packages, softwareOptions, scheduledSwitch: account?.cancellation?.status === "scheduled" ? { name: account.cancellation.name, effectiveAt: account.cancellation.effectiveAt } : null, prices, paymentRequired: !checkoutAvailable, sandbox, billingStatus: (sandbox ? account?.sandboxBilling?.status : account?.liveBilling?.status) ?? null, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
   } catch {
     return json({ ok: false, error: "Could not load AI packages. Please retry." }, 503);
   }
@@ -49,7 +52,6 @@ const bodySchema = z.discriminatedUnion("action", [
 export async function POST(request: Request) {
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
-  if (aiSandboxEnabled()) return json({ ok: false, error: "Use Stripe sandbox checkout to activate this package." }, 409);
   try {
     const raw = await request.text();
     if (raw.length > 2048) return json({ ok: false, error: "Invalid package request." }, 400);
