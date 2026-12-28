@@ -14,7 +14,7 @@ import { createEmbedder } from "./embeddings";
 
 import { knowledgeSettings } from "./settings";
 
-import { createVectorStore } from "./vector-store";
+import { createVectorStore, settleSourceStatus } from "./vector-store";
 
 const sources = () => adminDb.collection(KNOWLEDGE_SOURCES_COLLECTION);
 
@@ -42,6 +42,7 @@ export async function indexKnowledgeSource(sourceId: string): Promise<boolean> {
     const split = data.purpose === TECH_SUPPORT_PURPOSE ? chunkGuideText : tabular ? chunkTableText : chunkText;
     const chunks = split(heading, String(data.body));
     const vectors = chunks.length ? await createEmbedder(settings)(chunks.map(chunk => chunk.text)) : [];
+    const written = data.status === "published" ? "published" : "draft";
     await store.replaceSourceChunks({
       businessId: String(data.businessId),
       sourceId,
@@ -49,10 +50,12 @@ export async function indexKnowledgeSource(sourceId: string): Promise<boolean> {
       kind: data.kind as KnowledgeKind,
       purpose: typeof data.purpose === "string" ? data.purpose : null,
       sourceVersion: version,
-      status: data.status === "published" ? "published" : "draft",
+      status: written,
       model: settings.model,
       chunks: chunks.map((chunk, index) => ({ ...chunk, embedding: vectors[index] })),
     });
+    // The owner may have published, unpublished or deleted the entry while it was being prepared.
+    await settleSourceStatus(async () => (await ref.get()).data()?.status, store, sourceId, written);
     // Only move indexedVersion forward; an older overlapping run must not overwrite a newer one.
     await adminDb.runTransaction(async tx => {
       const current = (await tx.get(ref)).data();
