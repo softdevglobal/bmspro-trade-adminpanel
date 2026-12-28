@@ -83,6 +83,55 @@ function splitLongBlock(block: string): string[] {
   return pieces;
 }
 
+/** Search trims longer passages (MAX_PASSAGE_CHARS in retriever.ts), which would cut a guide off mid-step. */
+export const GUIDE_MAX_CHARS = 1900;
+/** A guide's opening warning, repeated on every part so no step is ever read without it. */
+const WARNING_START = /^(?:#{1,6}\s*)?(stop first|stop|danger|warning|safety|before you start)\b/i;
+/** A first block that is only a document title, such as "# Electrical help", with perhaps a line of introduction. */
+const TITLE_BLOCK = /^#\s[^\n]*$/;
+const REPEATED_WARNING_MAX = 500;
+
+/**
+ * A help guide stays in one passage with its steps and warnings together. Only a guide
+ * too long for one passage is split, between paragraphs where possible; every part
+ * repeats the heading and the opening warning and says which part it is.
+ */
+export function chunkGuideText(heading: string, body: string): TextChunk[] {
+  const title = heading.trim();
+  const text = body.replace(/\r\n?/g, "\n").replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  if (!text) return [];
+  if (title.length + text.length + 1 <= GUIDE_MAX_CHARS) return [{ ordinal: 0, text: `${title}\n${text}` }];
+
+  const blocks = text.split(/\n{2,}/).map(block => block.trim()).filter(Boolean);
+  // The warning may follow a title and a short introduction, so look at the first few blocks.
+  const at = blocks.findIndex((block, index) => index < 3 && WARNING_START.test(block) && block.length <= REPEATED_WARNING_MAX
+    && blocks.slice(0, index).every(before => TITLE_BLOCK.test(before) || before.length <= 200));
+  const warning = at >= 0 && blocks.length > 1 ? blocks.splice(at, 1)[0] : "";
+  // Room left after the heading, the warning and the "Part 10 of 10" line.
+  const room = Math.max(400, GUIDE_MAX_CHARS - title.length - warning.length - 24);
+  const parts: string[] = [];
+  let current = "";
+  const add = (piece: string, joiner: string) => {
+    if (current && current.length + joiner.length + piece.length > room) { parts.push(current); current = ""; }
+    current = current ? `${current}${joiner}${piece}` : piece;
+  };
+  for (const block of blocks) {
+    if (block.length <= room) { add(block, "\n\n"); continue; }
+    for (const line of block.split("\n")) {
+      let rest = line;
+      while (rest) {
+        const [piece, remainder] = cutAtWord(rest, room);
+        add(piece, "\n");
+        rest = remainder;
+      }
+    }
+  }
+  if (current) parts.push(current);
+  return parts.map((part, ordinal) => ({
+    ordinal, text: [title, `Part ${ordinal + 1} of ${parts.length}`, warning, part].filter(Boolean).join("\n"),
+  }));
+}
+
 /**
  * Splits a source into topic-sized chunks. Each chunk starts with the source
  * title, so a passage like "Yes, $90" still embeds and reads with its topic.

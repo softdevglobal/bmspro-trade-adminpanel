@@ -14,6 +14,7 @@ export type ReplaceChunksInput = {
   sourceId: string;        // which source the chunks came from
   sourceTitle: string;     // title copied onto every chunk
   kind: KnowledgeKind;     // type of source
+  purpose?: string | null; // "What is this?"; tells guides apart from other knowledge
   sourceVersion: number;   // version of the source these chunks were built from
   status: ChunkStatus;     // draft or published
   model: string;           // embedding model that made the vectors
@@ -38,8 +39,12 @@ export const KEYWORD_MAX_PASSAGES = 8000;
 const KEYWORD_QUERY_LIMIT = 1000;
 type KeywordIndex = { complete: true; passages: KnowledgePassage[]; total: number } | { complete: false; total: number };
 const keywordCache = new Map<string, KeywordIndex & { expiresAt: number }>();
-const PASSAGE_FIELDS = ["businessId", "status", "sourceId", "sourceTitle", "kind", "text"] as const;
+const PASSAGE_FIELDS = ["businessId", "status", "sourceId", "sourceTitle", "kind", "purpose", "text"] as const;
 type ChunkSnapshot = FirebaseFirestore.QuerySnapshot;
+const purposeOf = (doc: { get(field: string): unknown }) => {
+  const purpose = doc.get("purpose");
+  return typeof purpose === "string" ? { purpose } : {};
+};
 const toPassages = (snapshot: ChunkSnapshot, businessId: string): KnowledgePassage[] => snapshot.docs
   // Defence in depth: never trust the query alone for tenant isolation.
   .filter(doc => doc.get("businessId") === businessId && doc.get("status") === "published")
@@ -49,6 +54,7 @@ const toPassages = (snapshot: ChunkSnapshot, businessId: string): KnowledgePassa
     kind: doc.get("kind") as KnowledgeKind,
     text: String(doc.get("text")),
     distance: 0,
+    ...purposeOf(doc),
   }));
 export function clearKeywordCache(businessId?: string) {
   if (businessId) keywordCache.delete(businessId); else keywordCache.clear();
@@ -73,6 +79,7 @@ export function createVectorStore(db: Firestore) {
           sourceId: input.sourceId,
           sourceTitle: input.sourceTitle,
           kind: input.kind,
+          ...(input.purpose ? { purpose: input.purpose } : {}),
           sourceVersion: input.sourceVersion,
           ordinal: chunk.ordinal,                          // position of chunk within the source
           text: chunk.text,                                // chunk text (title + content)
@@ -156,7 +163,7 @@ export function createVectorStore(db: Firestore) {
       const snapshot = await collection
         // Return only what we use. Without this each match also carries its full
         // embedding (about 30 KB per match). "distance" must be listed to be kept.
-        .select("businessId", "status", "sourceId", "sourceTitle", "kind", "text", "distance")
+        .select("businessId", "status", "sourceId", "sourceTitle", "kind", "purpose", "text", "distance")
         .where("businessId", "==", businessId)          // only this business's chunks
         .where("status", "==", "published")             // only approved chunks
         .findNearest({
@@ -177,6 +184,7 @@ export function createVectorStore(db: Firestore) {
           kind: doc.get("kind") as KnowledgeKind,
           text: String(doc.get("text")),
           distance: Number(doc.get("distance")),        // lower = more similar
+          ...purposeOf(doc),
         }));
     },
   };

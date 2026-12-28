@@ -4,7 +4,7 @@ import type { Firestore } from "firebase-admin/firestore";
 
 import { runWriterJob } from "@/lib/ai/agent/writer";
 import { createQueryEmbedder } from "@/lib/ai/rag/embeddings";
-import { nearMissDistance, searchPassages } from "@/lib/ai/rag/retriever";
+import { FILTERED_SEARCH_FACTOR, isGuidePassage, nearMissDistance, searchPassages } from "@/lib/ai/rag/retriever";
 import { knowledgeSettings } from "@/lib/ai/rag/settings";
 import { createVectorStore } from "@/lib/ai/rag/vector-store";
 
@@ -21,7 +21,10 @@ export function composeRuntime(db: Firestore): ComposeDeps | null {
     async search(businessId, question) {
       const { hits } = await searchPassages({
         embed,
-        nearest: (id, vector) => store.nearest(id, vector, settings.topK, nearMissDistance(settings.maxDistance)),
+        nearest: (id, vector) => store.nearest(id, vector, settings.topK * FILTERED_SEARCH_FACTOR, nearMissDistance(settings.maxDistance)),
+        // Help guides are for live calls, where the danger checks happen. Not for email.
+        include: (passage) => !isGuidePassage(passage),
+        meaningLimit: settings.topK,
         maxDistance: settings.maxDistance,
         keywordCandidates: (id, terms) => store.keywordCandidates(id, terms),
       }, businessId, question);
@@ -47,7 +50,10 @@ export async function groundedEmailDraft(db: Firestore, input: GroundedInput): P
     async search(businessId, question) {
       const { hits } = await searchPassages({
         embed,
-        nearest: (id, vector) => store.nearest(id, vector, settings.topK, nearMissDistance(settings.maxDistance)),
+        nearest: (id, vector) => store.nearest(id, vector, settings.topK * FILTERED_SEARCH_FACTOR, nearMissDistance(settings.maxDistance)),
+        // Help guides are for live calls, where the danger checks happen. Not for email.
+        include: (passage) => !isGuidePassage(passage),
+        meaningLimit: settings.topK,
         maxDistance: settings.maxDistance,
         keywordCandidates: (id, terms) => store.keywordCandidates(id, terms),
       }, businessId, question);

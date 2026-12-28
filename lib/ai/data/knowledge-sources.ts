@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { KNOWLEDGE_PURPOSES, PURPOSE_NOTE_MAX, isKnowledgePurpose, type KnowledgePurpose } from "./knowledge-purpose";
+import { KNOWLEDGE_PURPOSES, PURPOSE_NOTE_MAX, TECH_SUPPORT_PURPOSE, isKnowledgePurpose, type KnowledgePurpose } from "./knowledge-purpose";
 
 export const KNOWLEDGE_SOURCES_COLLECTION = "ai_knowledge_sources";
 export const KNOWLEDGE_CHUNKS_COLLECTION = "ai_knowledge_chunks";
@@ -77,6 +77,8 @@ export const knowledgeSourceCreate = z.object({
   body: z.string().trim().min(10).max(OWNER_BODY_MAX),
   /** Set by Talk to Sophie (lib/ai/owner-call/voice-draft-store.ts). Still saved as a draft. */
   createdVia: z.literal("owner_voice").optional(),
+  /** Set by the Tech support page for a typed guide. The only description a typed entry can have. */
+  purpose: z.literal(TECH_SUPPORT_PURPOSE).optional(),
 }).strict();
 
 /** Owner edits or changes status. `version` guards against overwriting a newer edit. */
