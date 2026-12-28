@@ -36,7 +36,7 @@ export async function POST(request: Request) {
   );
   server.tool(
     "notify_overdue_invoice",
-    "Email the customer and business owner for one invoice found by list_overdue_invoices. Trade rechecks the balance and due date and attempts at most one email per recipient per business day. Report each recipient's status separately. If UNCONFIRMED, ask staff to verify delivery.",
+    "Email the customer for one invoice found by list_overdue_invoices. Trade rechecks the balance and due date and attempts at most one customer reminder per business day. If UNCONFIRMED, ask staff to verify delivery.",
     { invoiceId: z.string().regex(/^[\w-]{1,128}$/) },
     async ({ invoiceId }) => ({
       content: [{ type: "text", text: JSON.stringify(await notifyOverdueInvoice(auth, invoiceId)) }],

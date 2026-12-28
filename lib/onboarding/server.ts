@@ -3,6 +3,7 @@ import { resolveAppBaseUrl } from "@/lib/config/base-url";
 import { getStorageBucketName } from "@/lib/firebase/admin";
 import { trustedStorageObject } from "@/lib/security/file-types";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
+import { currentBusinessMember } from "@/lib/auth/access-state";
 import "server-only";
 import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { inaccessibleInitialPassword, issueActivationLink } from "@/lib/auth/activation";
@@ -116,17 +117,9 @@ export async function requireSuperAdmin(req: Request): Promise<
 
   try {
     const decoded = await verifyAccountIdToken(match[1]);
-    const isSuperAdmin =
-      decoded.superAdmin === true || decoded.role === "super_admin";
-
-    if (!isSuperAdmin) {
-      const snap = await adminDb
-        .collection("super_admins")
-        .doc(decoded.uid)
-        .get();
-      if (!snap.exists || snap.data()?.isActive === false) {
-        return { ok: false, status: 403, error: "Super admin access required." };
-      }
+    const snap = await adminDb.collection("super_admins").doc(decoded.uid).get();
+    if (!snap.exists || snap.data()?.isActive === false) {
+      return { ok: false, status: 403, error: "Super admin access required." };
     }
 
     return { ok: true, uid: decoded.uid, email: decoded.email };
@@ -773,39 +766,24 @@ export async function requireBusinessMember(req: Request): Promise<
 
   try {
     const decoded = await verifyAccountIdToken(match[1]);
-    let businessId =
-      typeof decoded.businessId === "string" ? decoded.businessId : null;
-    let role = typeof decoded.role === "string" ? decoded.role : null;
-
-    if (!businessId || !role) {
-      const userSnap = await adminDb.collection("users").doc(decoded.uid).get();
-      if (userSnap.exists) {
-        const data = userSnap.data() ?? {};
-        if (!businessId && typeof data.businessId === "string") {
-          businessId = data.businessId;
-        }
-        if (!role && typeof data.role === "string") {
-          role = data.role;
-        }
-      }
-    }
-
-    if (role === "business_owner") role = "owner";
-
-    if (
-      !businessId ||
-      (role !== "owner" && role !== "admin" && role !== "staff")
-    ) {
+    const userSnap = await adminDb.collection("users").doc(decoded.uid).get();
+    const member = currentBusinessMember({role:decoded.role,businessId:decoded.businessId},userSnap.data());
+    if (!member) {
       return {
         ok: false,
         status: 403,
         error: "Business member access required.",
       };
     }
-
+    const {businessId,role}=member;
     const accessDenied = await assertBusinessActive(businessId);
     if (accessDenied) {
       return accessDenied;
+    }
+    if (role === "owner") {
+      const business = await adminDb.collection("businesses").doc(businessId).get();
+      if (business.get("ownerUid") !== decoded.uid)
+        return {ok:false,status:403,error:"Current business owner access required."};
     }
 
     return {
@@ -868,13 +846,6 @@ export async function resolveAuditLogAccess(
   try {
     const decoded = await verifyAccountIdToken(match[1]);
     const claimRole = decoded.role;
-    const isSuperAdminClaim =
-      decoded.superAdmin === true || claimRole === "super_admin";
-
-    if (isSuperAdminClaim) {
-      return { ok: true, scope: "platform", uid: decoded.uid, email: decoded.email };
-    }
-
     const superSnap = await adminDb
       .collection("super_admins")
       .doc(decoded.uid)

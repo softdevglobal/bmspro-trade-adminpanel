@@ -24,11 +24,19 @@ export function CallingChecks({ lead, api, onMessage, onChanged }: { lead: Lead;
   const [busy, setBusy] = useState(false), [confirmStop, setConfirmStop] = useState(false);
 
   const load = useCallback(async () => {
-    try { setError(""); setReadiness(await api.leads(`/${lead.id}/call-readiness`)); }
+    try { const next = await api.leads(`/${lead.id}/call-readiness`); setError(""); setReadiness(next); }
     catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load the calling checks."); }
   }, [api, lead.id]);
 
-  useEffect(() => { void load(); }, [load, lead.version]);
+  useEffect(() => {
+    let active = true;
+    void api.leads(`/${lead.id}/call-readiness`).then(next => {
+      if (active) { setError(""); setReadiness(next); }
+    }).catch(caught => {
+      if (active) setError(caught instanceof Error ? caught.message : "Could not load the calling checks.");
+    });
+    return () => { active = false; };
+  }, [api, lead.id, lead.version]);
 
   async function recordCheck(event: React.FormEvent) {
     event.preventDefault();

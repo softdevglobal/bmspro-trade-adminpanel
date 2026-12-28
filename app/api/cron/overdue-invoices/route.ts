@@ -33,10 +33,8 @@ export async function GET(request: Request) {
       checked += 1;
       pending.push(notifyOverdueInvoice({ businessId: data.businessId }, invoice.id)
         .then((result) => {
-          for (const status of [result.customer, result.owner]) {
-            if (status === "SENT") sent += 1;
-            if (status === "UNCONFIRMED") unconfirmed += 1;
-          }
+          if (result.customer === "SENT") sent += 1;
+          if (result.customer === "UNCONFIRMED") unconfirmed += 1;
         })
         .catch(() => {
           unconfirmed += 1;

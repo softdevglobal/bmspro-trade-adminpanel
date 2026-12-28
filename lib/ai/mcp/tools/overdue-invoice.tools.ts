@@ -2,7 +2,6 @@ import "server-only";
 
 import { renderEmail } from "@/lib/email/layout";
 import { sendEmail } from "@/lib/email/zeptomail";
-import { adminAuth, adminDb } from "@/lib/firebase/admin";
 import {
   claimOverdueInvoiceReminder,
   listOverdueInvoicePage,
@@ -18,37 +17,24 @@ export async function listOverdueInvoices(auth: BusinessMemberAuth, cursor?: str
 }
 
 export async function notifyOverdueInvoice({ businessId }: Pick<BusinessMemberAuth, "businessId">, invoiceId: string) {
-  const [profile, business] = await Promise.all([
-    getBusinessProfile(businessId),
-    adminDb.collection("businesses").doc(businessId).get(),
-  ]);
-  const ownerUid: unknown = business.get("ownerUid");
-  let ownerEmail: string | undefined;
-  if (typeof ownerUid === "string" && ownerUid) {
-    try {
-      ownerEmail = (await adminAuth.getUser(ownerUid)).email?.trim();
-    } catch (error) {
-      if (!(error instanceof Error && "code" in error && error.code === "auth/user-not-found")) throw error;
-    }
-  }
+  const profile = await getBusinessProfile(businessId);
   const now = new Date();
   const reminderDate = platformTodayIso(now, profile?.timezone);
   const claim = await claimOverdueInvoiceReminder({
-    businessId, invoiceId, ownerEmail, now,
+    businessId, invoiceId, now,
     timeZone: profile?.timezone, date: reminderDate,
   });
   if (!claim) return { status: "NOT_OVERDUE_OR_NOT_FOUND" };
 
-  const { invoice, outstandingAud, recipients } = claim;
+  const { invoice, outstandingAud, customer: customerEmail } = claim;
   const invoiceCode = invoice.invoiceCode || invoice.id;
   const amount = new Intl.NumberFormat("en-AU", { style: "currency", currency: "AUD" }).format(outstandingAud);
-  const sendReminder = async (to: string | null, recipient: "customer" | "owner", skipped: string) => {
+  const sendReminder = async (to: string | null, skipped: string) => {
     if (!to) return skipped;
     try {
-      const isCustomer = recipient === "customer";
-      const document = isCustomer ? await prepareInvoiceEmailDocument(invoice, profile) : null;
-      if (isCustomer && !document?.pdfBytes?.length) return "UNCONFIRMED";
-      const bank = isCustomer ? profile?.bankTransferDetails : null;
+      const document = await prepareInvoiceEmailDocument(invoice, profile);
+      if (!document?.pdfBytes?.length) return "UNCONFIRMED";
+      const bank = profile?.bankTransferDetails;
       const details = [{ label: "Invoice", value: invoiceCode }, { label: "Due date", value: invoice.dueDate }];
       if (bank) {
         details.push(
@@ -67,13 +53,11 @@ export async function notifyOverdueInvoice({ businessId }: Pick<BusinessMemberAu
           name: document.fileName,
         }] : undefined,
         htmlBody: renderEmail({
-          title: isCustomer ? "Your invoice is overdue" : "An invoice is overdue",
+          title: "Your invoice is overdue",
           tone: "warning",
-          body: isCustomer
-            ? (bank || document?.payUrl
+          body: (bank || document?.payUrl
               ? "This is a reminder that payment is overdue. You can pay using the options below. A copy of your invoice is attached."
-              : "This is a reminder that payment is overdue. A copy of your invoice is attached. Please contact the business for payment instructions.")
-            : `The invoice for ${invoice.customer.fullName || "your customer"} has an outstanding balance.`,
+              : "This is a reminder that payment is overdue. A copy of your invoice is attached. Please contact the business for payment instructions."),
           details,
           highlight: amount,
           highlightLabel: "Outstanding balance",
@@ -82,7 +66,7 @@ export async function notifyOverdueInvoice({ businessId }: Pick<BusinessMemberAu
           businessName: profile?.businessName,
         }),
       });
-      if (sent && isCustomer) {
+      if (sent) {
         await recordOverdueCustomerReminderSent(businessId, invoiceId, reminderDate).catch(() => {
           console.error("[overdue-invoice] Could not record sent reminder", { invoiceId });
         });
@@ -92,9 +76,6 @@ export async function notifyOverdueInvoice({ businessId }: Pick<BusinessMemberAu
       return "UNCONFIRMED";
     }
   };
-  const [customer, owner] = await Promise.all([
-    sendReminder(recipients.customer, "customer", claim.customerStatus),
-    sendReminder(recipients.owner, "owner", claim.ownerStatus),
-  ]);
-  return { invoiceId, customer, owner };
+  const customer = await sendReminder(customerEmail, claim.customerStatus);
+  return { invoiceId, customer };
 }

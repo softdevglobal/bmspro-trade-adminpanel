@@ -5,13 +5,9 @@ import { adminDb } from "@/lib/firebase/admin";
 import type { DecodedIdToken } from "firebase-admin/auth";
 
 /**
- * Returns true when the decoded token belongs to a super admin (claims or
- * `super_admins/{uid}` document).
+ * Returns true only while the current super-admin record is active.
  */
 async function isSuperAdmin(decoded: DecodedIdToken): Promise<boolean> {
-  if (decoded.superAdmin === true || decoded.role === "super_admin") {
-    return true;
-  }
   const snap = await adminDb.collection("super_admins").doc(decoded.uid).get();
   return snap.exists && snap.data()?.isActive !== false;
 }

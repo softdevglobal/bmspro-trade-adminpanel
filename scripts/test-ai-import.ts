@@ -118,6 +118,31 @@ test("loadWebsitePage refuses unsafe addresses before fetching", async () => {
     await assert.rejects(loadWebsitePage(url), url);
   }
 });
+test("website import uses the validated address and rejects a private redirect", async () => {
+  const connected: string[] = [];
+  const resolve = async (host: string) => host === "safe.example"
+    ? [{address:"93.184.215.14",family:4}] : [{address:"127.0.0.1",family:4}];
+  const fetchPage = async (_url: URL, address: {address:string}) => {
+    connected.push(address.address);
+    return {response:new Response(null,{status:302,headers:{location:"http://private.example/"}}),close:async()=>{}};
+  };
+  await assert.rejects(loadWebsitePage("https://safe.example/",{resolve,fetchPage}));
+  assert.deepEqual(connected,["93.184.215.14"]);
+});
+test("website import reads a public page through the pinned address", async () => {
+  let resolved=0;
+  const result=await loadWebsitePage("https://safe.example/",{
+    resolve:async()=>{resolved++;return [{address:"93.184.215.14",family:4}];},
+    fetchPage:async (_url,address)=>{
+      assert.equal(address.address,"93.184.215.14");
+      return {response:new Response(`<html><head><title>Trade services</title></head><body><article><h1>Electrical work</h1><p>${"We install lights and repair wiring. ".repeat(12)}</p></article></body></html>`,
+        {headers:{"content-type":"text/html"}}),close:async()=>{}};
+    },
+  });
+  assert.equal(resolved,1);
+  assert.equal(result.title,"Trade services");
+  assert.match(result.text,/install lights/);
+});
 
 test("MozillaReadabilityTransformer keeps main text and drops navigation", async () => {
   const { Document } = await import("@langchain/core/documents");

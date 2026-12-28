@@ -92,9 +92,6 @@ async function signInWithFirebase(
 async function isSuperAdminAccount(
   decoded: Awaited<ReturnType<typeof adminAuth.verifyIdToken>>,
 ): Promise<boolean> {
-  if (decoded.superAdmin === true || decoded.role === "super_admin") {
-    return true;
-  }
   const snap = await adminDb.collection("super_admins").doc(decoded.uid).get();
   return snap.exists && snap.data()?.isActive !== false;
 }

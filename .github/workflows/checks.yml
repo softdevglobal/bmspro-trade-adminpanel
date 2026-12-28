@@ -2,7 +2,7 @@ name: Checks
 
 # Must pass before anything is merged or deployed: a locked install, a full typecheck, lint of the Sales and
 # agent code (the rest of the app has older lint errors to clear first), the Sales, Super Agent, knowledge and
-# Sophie tests, and the Firestore rules tests on the emulator. No secrets are used; the tests run on fixtures.
+# Sophie tests, and isolated Auth, Firestore and Storage security fixtures. No live secrets are used.
 on:
   pull_request:
   push:
@@ -39,6 +39,10 @@ jobs:
           npm run test:sales-events
           npm run test:ai-knowledge
           npm run test:sophie
+      - name: Account access and website import tests
+        run: |
+          npm run test:access-state
+          npm run test:ai-import
 
   firestore-rules:
     runs-on: ubuntu-latest
@@ -59,3 +63,23 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Firestore rules tests (local emulator, demo project)
         run: npm run test:rules
+
+  security-fixtures:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install (locked, no install scripts)
+        run: npm ci --ignore-scripts
+      - name: Auth, Firestore and Storage security tests (isolated emulators)
+        run: npm run test:security

@@ -1,4 +1,18 @@
 type Profile = Record<string, unknown> | undefined;
+const memberRole = (value: unknown) => value === "business_owner" ? "owner" : value;
+
+/** Resolve tenant and role from the current user record, never from stale claims. */
+export function currentBusinessMember(claims: {role?: unknown; businessId?: unknown}, profile: Profile):
+  {businessId: string; role: "owner" | "admin" | "staff"} | null {
+  if (!profile || !accountProfileAllowed(profile)) return null;
+  const role = memberRole(profile.role);
+  const businessId = profile.businessId;
+  if ((role !== "owner" && role !== "admin" && role !== "staff") ||
+      typeof businessId !== "string" || !/^[^/]{1,128}$/.test(businessId) || [".", ".."].includes(businessId) ||
+      (claims.role != null && memberRole(claims.role) !== role) ||
+      (claims.businessId != null && claims.businessId !== businessId)) return null;
+  return {businessId,role};
+}
 
 export function accountProfileAllowed(profile: Profile): boolean {
   return !profile || (profile.activationRequired !== true && profile.mustChangePassword !== true &&
@@ -18,6 +32,8 @@ export async function assertAccountAccess(
 ) {
   if (claims.role === "pending_owner" || profiles.some(profile => !accountProfileAllowed(profile)))
     throw new Error("Account access is unavailable.");
+  if (["owner", "business_owner", "admin", "staff"].includes(String(claims.role ?? "")) &&
+      !currentBusinessMember(claims, profiles[0])) throw new Error("Current business membership is unavailable.");
   const ids = new Set<unknown>([claims.businessId]);
   for (const profile of profiles) { ids.add(profile?.businessId); ids.add(profile?.registeredBusinessId); }
   for (const id of ids) {

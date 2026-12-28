@@ -372,7 +372,6 @@ export async function claimOverdueInvoiceReminder(input: {
   date: string;
   now: Date;
   timeZone?: string | null;
-  ownerEmail?: string;
 }) {
   const ref = adminDb.collection(INVOICE_COLLECTION).doc(input.invoiceId);
   return adminDb.runTransaction(async (transaction) => {
@@ -384,24 +383,15 @@ export async function claimOverdueInvoiceReminder(input: {
     if (!due.isOverdue) return null;
     const contactBlock=await invoiceContactBlock(input.businessId,input.invoiceId,data,transaction);
     const customerEmail = invoice.customer.email?.trim();
-    // Paused when the customer says they've paid or disputes it (Sophie's email action). The owner
-    // still gets their own overdue notice; only the customer stops being chased.
+    // Paused when the customer says they've paid or disputes it (Sophie's email action).
     const paused = Boolean(data.remindersPause);
-    const recipients = {
-      customer: !contactBlock && customerEmail && !paused && data.overdueReminderCustomerDate !== input.date ? customerEmail : null,
-      owner: input.ownerEmail && data.overdueReminderOwnerDate !== input.date ? input.ownerEmail : null,
-    };
-    const claims = {
-      ...(recipients.customer ? { overdueReminderCustomerDate: input.date } : {}),
-      ...(recipients.owner ? { overdueReminderOwnerDate: input.date } : {}),
-    };
-    if (Object.keys(claims).length) transaction.update(ref, claims);
+    const customer = !contactBlock && customerEmail && !paused && data.overdueReminderCustomerDate !== input.date ? customerEmail : null;
+    if (customer) transaction.update(ref, { overdueReminderCustomerDate: input.date });
     return {
       invoice,
       outstandingAud: due.outstandingAud,
-      recipients,
+      customer,
       customerStatus: contactBlock ? "PAUSED_FOR_REVIEW" : customerEmail ? "ALREADY_ATTEMPTED_TODAY" : "NO_EMAIL",
-      ownerStatus: input.ownerEmail ? "ALREADY_ATTEMPTED_TODAY" : "NO_EMAIL",
     };
   });
 }
