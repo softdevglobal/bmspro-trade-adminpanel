@@ -300,6 +300,7 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
                 {plan.talkingPoints?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Mention: {plan.talkingPoints.join("; ")}</p> : null}
                 {plan.mustAvoid?.length ? <p className="mt-0.5 font-body text-[12px] text-on-surface-variant">Avoid: {plan.mustAvoid.join("; ")}</p> : null}
                 <p className="mt-0.5 font-body text-[11px] text-on-surface-variant">{plan.eligibility === "UNVERIFIED" ? "Not scheduled yet" : "Scheduled"} · {plan.dialled ? "Dialled" : "No call placed"}{plan.resultCode === "SET_BY_STAFF" ? " · Result set by a super admin" : ""}</p>
+                {plan.state === "FAILED" && plan.resultCode ? <p className="mt-1 font-mono text-[11px] text-error">Failure detail: {plan.resultCode}</p> : null}
                 {plan.callResult ? <div className="mt-2 font-body text-[12px] text-on-surface"><OutcomePill outcome={plan.callResult.outcome} />{plan.callResult.summary ? <p className="mt-2 text-on-surface-variant">{plan.callResult.summary}</p> : null}</div> : null}
               </div>
               <div className="flex flex-wrap gap-1.5">

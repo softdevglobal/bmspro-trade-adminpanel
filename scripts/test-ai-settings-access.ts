@@ -37,6 +37,10 @@ test("AI settings require an active package, not a software tier, permissions or
   const packageEnrollment = { package: { id: "ai", minutes: 2000, validityDays: 28 }, period: { start: now - 1000, end: now + 1000 }, pending: null };
   fake.table("ai_usage_accounts").set("b", { packageEnrollment });
   assert.equal(await hasActiveAiPackage(fake.db, "b", now), true, "software-first owner with a separate active AI enrollment qualifies");
+  fake.table("ai_usage_accounts").set("b", { packageEnrollment, allowanceMinutes: 1 });
+  fake.table("ai_usage_accounts/b/events").set("used", { kind: "chat", sourceId: "used", startedAt: now, endedAt: now, serviceMs: 60_000, policyVersion: "service-time-v1" });
+  assert.equal(await hasActiveAiPackage(fake.db, "b", now), false, "exhausted minutes disable AI access");
+  fake.table("ai_usage_accounts/b/events").delete("used");
   fake.table("ai_usage_accounts").set("b", { packageEnrollment, sandboxBilling: { status: "canceled" } });
   assert.equal(await hasActiveAiPackage(fake.db, "b", now), true, "already-paid canceled period stays usable");
   assert.equal(await hasActiveAiPackage(fake.db, "b", now + 1000), false, "expiry is exclusive and Stripe periods cannot renew freely");
@@ -74,7 +78,7 @@ test("software-only API requests return an activation warning and cannot write v
   assert.equal((await emailRead(req("GET"))).status, 403);
   assert.deepEqual(fake.table("businesses").get("b"), business, "no settings were saved");
   const now = Date.now();
-  fake.table("ai_usage_accounts").set("b", { packageEnrollment: { package: { id: "ai" }, period: { start: now - 1000, end: now + 86400_000 } } });
+  fake.table("ai_usage_accounts").set("b", { packageEnrollment: { package: { id: "ai", minutes: 2000 }, period: { start: now - 1000, end: now + 86400_000 } } });
   assert.equal((await (await GET(req("GET"))).json()).active, true);
   assert.equal((await voice(req("PATCH", { sophieTalkEnabled: true }))).status, 200);
   assert.equal(fake.table("businesses").get("b")!.sophieTalkEnabled, true);

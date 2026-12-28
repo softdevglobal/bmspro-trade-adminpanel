@@ -6,6 +6,8 @@
  */
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { knowledgeQuestionArguments } from "@/lib/ai/mcp/tools/action-schemas";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { adminDb } from "@/lib/firebase/admin";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,6 +17,7 @@ const json = (value: unknown, status = 200) => Response.json(value, { status, he
 export async function POST(request: Request) {
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
+  if (!await hasActiveAiPackage(adminDb, auth.businessId)) return json({ ok: false, error: "An active AI package with remaining minutes is required." }, 403);
   let body: unknown;
   try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid request body." }, 400); }
   // `guidesOnly` is the Tech support page's test box.

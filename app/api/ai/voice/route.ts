@@ -1,5 +1,7 @@
 import { authenticateVoiceBridgeCredential } from "@/lib/ai/config";
 import { agentName, agentVoice } from "@/lib/ai/agent-identity";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { adminDb } from "@/lib/firebase/admin";
 
 export const runtime = "nodejs";
 const json = (value: unknown, status = 200, timing?: string) => Response.json(value, {
@@ -23,12 +25,13 @@ export async function POST(request: Request) {
     const timing = `trade;dur=${Math.round(performance.now() - started)}, did;dur=${Math.round(performance.now() - lookupStarted)}`;
     if (route.state === "disabled") return json({ error: "This Trade number or business is disabled." }, 403);
     if (route.state === "unmapped") return json({ matched: false, did: auth.did });
+    const aiEnabled = await hasActiveAiPackage(adminDb, route.binding.businessId);
     const { businessName, timezone } = route.business;
     const profile = typeof businessName === "string" && businessName.trim()
       ? { businessName, timezone: timezone || "Australia/Melbourne",
           agentName: agentName(route.business.sophieAgentName), agentVoice: agentVoice(route.business.sophieAgentVoice) }
       : undefined;
-    return json({ matched: true, brand: "trade", ...route.binding, profile,
+    return json({ matched: true, brand: "trade", ...route.binding, aiEnabled, profile,
       forwardingExtension: route.forwardingExtension, ...(route.callback && { callback: route.callback }) }, 200, timing);
   } catch { return json({ error: "Trade voice routing is unavailable." }, 503); }
 }

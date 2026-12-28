@@ -38,10 +38,10 @@ function commitRenewal(tx: Transaction, ref: DocumentReference, old: AiPackageEn
 export async function getAiPackageAccount(db: Firestore, businessId: string, now: number): Promise<Account> {
   const ref = db.collection(AI_USAGE_COLLECTION).doc(businessId);
   const initial = (await ref.get()).data() as Account | undefined;
-  if (initial?.sandboxBilling || !initial?.packageEnrollment || now < initial.packageEnrollment.period.end) return initial ?? {};
+  if (initial?.sandboxBilling || initial?.enrolledVia !== "onboarding_subscription" || !initial?.packageEnrollment || now < initial.packageEnrollment.period.end) return initial ?? {};
   return db.runTransaction(async tx => {
     const account = (await tx.get(ref)).data() as Account | undefined ?? {};
-    if (account.sandboxBilling) return account;
+    if (account.sandboxBilling || account.enrolledVia !== "onboarding_subscription") return account;
     const old = account.packageEnrollment;
     if (!old || now < old.period.end) return account;
     const next = await advance(db, tx, old, now);
