@@ -11,6 +11,8 @@ import {
   markTenantSubscriptionCanceled,
 } from "@/lib/stripe/billing";
 import { getStripe } from "@/lib/stripe/client";
+import { processAiLiveEvent } from "@/lib/stripe/ai-live";
+import { reconcileSoftwareContinuation } from "@/lib/stripe/software-continuation";
 import { fulfillSoftwareUpgradeInvoice, cancelSoftwareUpgrade } from "./software-upgrade";
 import { isStripeWebhookConfigured } from "@/lib/stripe/config";
 import { markConnectAccountOnboarded } from "@/lib/stripe/connect";
@@ -192,6 +194,23 @@ async function handleSubscriptionDeleted(
 export async function processStripeWebhookEvent(
   event: Stripe.Event,
 ): Promise<void> {
+  if (event.livemode && ["invoice.paid", "invoice.payment_failed", "customer.subscription.deleted"].includes(event.type)) {
+    const object = event.data.object as Stripe.Invoice | Stripe.Subscription;
+    const subscriptionId = event.type.startsWith("invoice.")
+      ? subscriptionIdFromInvoice(object as Stripe.Invoice)
+      : (object as Stripe.Subscription).id;
+    if (subscriptionId) {
+      const subscription = await getStripe().subscriptions.retrieve(subscriptionId);
+      if (subscription.metadata.type === "ai_live") {
+        await processAiLiveEvent(event);
+        return;
+      }
+      if (subscription.metadata.type === "software_continuation") {
+        await reconcileSoftwareContinuation(subscription, event.type.startsWith("invoice.") ? object as Stripe.Invoice : null, event.type);
+        return;
+      }
+    }
+  }
   switch (event.type) {
     case "invoice.paid":
       await handleInvoicePaid(event.data.object as Stripe.Invoice);
