@@ -6,6 +6,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { z } from "zod";
 import { adminDb } from "@/lib/firebase/admin";
 import { aiMemberProfileAllowed, businessProfileAllowed } from "@/lib/auth/access-state";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
 
 export const runtime = "nodejs";
 
@@ -22,6 +23,9 @@ export async function POST(request: Request) {
   if (!aiMemberProfileAllowed(auth, user.data()) || !businessProfileAllowed(business.data()) ||
       (auth.role === "owner" && business.data()?.ownerUid !== auth.uid)) {
     return Response.json({ error: "Current business membership required." }, { status: 403 });
+  }
+  if (!await hasActiveAiPackage(adminDb, auth.businessId)) {
+    return Response.json({ error: "An active AI package with remaining minutes is required." }, { status: 403 });
   }
 
   const server = new McpServer({ name: "bmspro-trade-internal", version: "1.0.0" });

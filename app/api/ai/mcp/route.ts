@@ -1,4 +1,4 @@
-import { aiCancellationEffective } from "@/lib/ai/package-access";
+import { hasActiveAiPackage } from "@/lib/ai/package-access";
 import { adminDb } from "@/lib/firebase/admin";
 import { authenticateVoiceBridge, authenticateVoiceBridgeCredential } from "@/lib/ai/config";
 import { createTradeVoiceReads, handleTradeVoiceMcp } from "@/lib/ai/mcp/mcp-server";
@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const authMs = Math.round(performance.now() - started);
   if (!auth.ok) return unauthorized(auth.status);
   try {
-  if (await aiCancellationEffective(adminDb, auth.binding.businessId)) return Response.json({ error: "AI package expired." }, { status: 403 });
+  if (!await hasActiveAiPackage(adminDb, auth.binding.businessId)) return Response.json({ error: "AI package required." }, { status: 403 });
     if (!allowVoiceRequest(auth.binding.did)) {
       return Response.json({ error: "Trade voice request limit reached." }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
     }

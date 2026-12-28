@@ -1,5 +1,7 @@
 import "server-only";
 import { bridgeControlHeaders } from "../bridge-control";
+import { hasActiveAiPackage } from "../package-access";
+import { adminDb } from "@/lib/firebase/admin";
 
 export function callbackTransportCode(error:unknown):string {
   const failure=error as {code?:unknown;name?:unknown;cause?:{code?:unknown}};
@@ -26,6 +28,9 @@ export async function requestSophieCallback(input: {
   ownerNotification?:{requestCode:string};
   quotationFollowUp?:{quotationCode:string};
 }) {
+  if (!await hasActiveAiPackage(adminDb, input.businessId)) {
+    return Response.json({ status: "FAILED", code: "AI_PACKAGE_REQUIRED" }, { status: 403 });
+  }
   const url = new URL(process.env.AI_OWNER_VOICE_BRIDGE_URL ?? "");
   const secret = process.env.AI_VOICE_BRIDGE_SECRET?.trim() ?? "";
   if (secret.length < 32 || url.username || url.password || url.search || url.hash || url.pathname !== "/" ||
