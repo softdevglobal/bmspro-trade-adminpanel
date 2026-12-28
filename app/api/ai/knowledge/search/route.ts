@@ -17,7 +17,9 @@ export async function POST(request: Request) {
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   let body: unknown;
   try { body = await request.json(); } catch { return json({ ok: false, error: "Invalid request body." }, 400); }
-  const parsed = knowledgeQuestionArguments.safeParse(body);
+  // `guidesOnly` is the Tech support page's test box.
+  const { guidesOnly, ...rest } = (body && typeof body === "object" ? body : {}) as Record<string, unknown>;
+  const parsed = knowledgeQuestionArguments.safeParse(rest);
   if (!parsed.success) return json({ ok: false, error: "Ask a question of 3–300 characters." }, 400);
 
   try {
@@ -25,7 +27,7 @@ export async function POST(request: Request) {
     if (!await consumeRateLimits([{ key: `ai-knowledge-test:${auth.businessId}`, limit: 30, windowMs: 60_000 }])) {
       return json({ ok: false, error: "Too many test questions. Wait a minute and try again." }, 429);
     }
-    const [{ adminDb }, { createQueryEmbedder }, { createVectorStore }, { knowledgeSettings }, { searchPassages, nearMissDistance }] = await Promise.all([
+    const [{ adminDb }, { createQueryEmbedder }, { createVectorStore }, { knowledgeSettings }, { searchPassages, nearMissDistance, isGuidePassage, FILTERED_SEARCH_FACTOR }] = await Promise.all([
       import("@/lib/firebase/admin"), import("@/lib/ai/rag/embeddings"), import("@/lib/ai/rag/vector-store"), import("@/lib/ai/rag/settings"),
       import("@/lib/ai/rag/retriever"),
     ]);
@@ -34,7 +36,8 @@ export async function POST(request: Request) {
     // Same search as Sophie: keyword matches first, then matches by meaning.
     const { hits, stats } = await searchPassages({
       embed: createQueryEmbedder(settings),
-      nearest: (businessId, vector) => store.nearest(businessId, vector, settings.topK, nearMissDistance(settings.maxDistance)),
+      nearest: (businessId, vector) => store.nearest(businessId, vector, settings.topK * (guidesOnly === true ? FILTERED_SEARCH_FACTOR : 1), nearMissDistance(settings.maxDistance)),
+      ...(guidesOnly === true ? { include: isGuidePassage, meaningLimit: settings.topK } : {}),
       maxDistance: settings.maxDistance,
       keywordCandidates: (businessId, terms) => store.keywordCandidates(businessId, terms),
     }, auth.businessId, parsed.data.question);

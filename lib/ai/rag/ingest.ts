@@ -7,8 +7,8 @@ import { adminDb } from "@/lib/firebase/admin";
 // Name of the firestore collection that holds knowledge sources 
 import { KNOWLEDGE_SOURCES_COLLECTION, type KnowledgeKind } from "../data/knowledge-sources";
 
-import { chunkTableText, chunkText } from "./chunker";
-import { describePurpose } from "../data/knowledge-purpose";
+import { chunkGuideText, chunkTableText, chunkText } from "./chunker";
+import { TECH_SUPPORT_PURPOSE, describePurpose } from "../data/knowledge-purpose";
 
 import { createEmbedder } from "./embeddings";
 
@@ -39,13 +39,15 @@ export async function indexKnowledgeSource(sourceId: string): Promise<boolean> {
     const heading = [String(data.title), describePurpose(data.purpose, data.purposeNote)].filter(Boolean).join("\n");
     // Spreadsheets split into small groups of whole rows; everything else by paragraph.
     const tabular = ["xlsx", "csv"].includes(String(data.origin?.type));
-    const chunks = tabular ? chunkTableText(heading, String(data.body)) : chunkText(heading, String(data.body));
+    const split = data.purpose === TECH_SUPPORT_PURPOSE ? chunkGuideText : tabular ? chunkTableText : chunkText;
+    const chunks = split(heading, String(data.body));
     const vectors = chunks.length ? await createEmbedder(settings)(chunks.map(chunk => chunk.text)) : [];
     await store.replaceSourceChunks({
       businessId: String(data.businessId),
       sourceId,
       sourceTitle: String(data.title),
       kind: data.kind as KnowledgeKind,
+      purpose: typeof data.purpose === "string" ? data.purpose : null,
       sourceVersion: version,
       status: data.status === "published" ? "published" : "draft",
       model: settings.model,

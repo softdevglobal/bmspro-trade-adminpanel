@@ -1,9 +1,10 @@
 "use client";
 
-import { auth } from "@/lib/firebase/client";
-import type { KnowledgeKind, KnowledgeOrigin, KnowledgeSource, KnowledgeStatus } from "@/lib/ai/data/knowledge-sources";
-import { KNOWLEDGE_PURPOSES, PURPOSE_LABEL, PURPOSE_NOTE_MAX, describePurpose, purposeError,
+import type { KnowledgeKind, KnowledgeOrigin, KnowledgeSource } from "@/lib/ai/data/knowledge-sources";
+import { GENERAL_PURPOSES, PURPOSE_LABEL, PURPOSE_NOTE_MAX, TECH_SUPPORT_PURPOSE, describePurpose, purposeError,
   type KnowledgePurpose } from "@/lib/ai/data/knowledge-purpose";
+import { CARD_CLASS, FLAG_LABEL, IMPORTED_BODY_MAX, IMPORT_ACCEPT, INPUT_CLASS, MAX_IMPORT_BYTES, OWNER_BODY_MAX, PRIMARY_BUTTON, SECONDARY_BUTTON,
+  STATUS_STYLE, authFetch, indexState, uploadKnowledgeFile, type ApiResult, type ListedSource } from "./knowledge-shared";
 import { useVoiceDraft } from "@/lib/ai/owner-call/voice-draft-store";
 import {
   knowledgeReadBack, registerKnowledgePageVoice, VOICE_KNOWLEDGE_TEXT_MAX, type KnowledgeManageAction,
@@ -14,14 +15,6 @@ import { AiSearchActivity } from "./ai-search-activity";
 import { VoiceDraftCard } from "./voice-draft-card";
 import { useAgentName } from "@/lib/business/use-agent-name";
 import { withAgentName } from "@/lib/ai/agent-identity";
-
-const INPUT_CLASS =
-  "w-full rounded-lg border border-outline-variant bg-surface-container-lowest px-3 py-2.5 font-body text-[14px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary";
-const CARD_CLASS = "rounded-2xl border border-outline-variant bg-surface p-5 shadow-sm sm:p-6";
-const PRIMARY_BUTTON =
-  "inline-flex h-10 items-center gap-2 rounded-lg bg-primary px-4 font-body text-[13px] font-semibold text-on-primary transition-colors hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50";
-const SECONDARY_BUTTON =
-  "inline-flex items-center gap-1 rounded-lg border border-outline-variant px-3 py-1.5 font-body text-[12px] font-semibold text-on-surface-variant transition-colors hover:bg-surface-container-low disabled:cursor-not-allowed disabled:opacity-50";
 
 /** Common topics callers ask about; clicking one pre-fills the title. */
 const TOPIC_SUGGESTIONS: Array<{ title: string; kind: "faq" | "policy"; hint: string }> = [
@@ -42,11 +35,6 @@ const KIND_LABEL: Record<KnowledgeKind, string> = {
   business_facts: "Business facts", service_descriptions: "Services",
 };
 
-// Mirrors lib/ai/data/knowledge-sources.ts and lib/ai/rag/loaders/file-loaders.ts (kept local so the client bundle stays small).
-const OWNER_BODY_MAX = 20_000;
-const IMPORTED_BODY_MAX = 300_000;
-const MAX_IMPORT_BYTES = 25 * 1024 * 1024;
-const IMPORT_ACCEPT = ".pdf,.pptx,.docx,.xlsx,.csv,.txt,.md";
 const isImported = (kind: KnowledgeKind) => kind === "document" || kind === "website";
 
 function formatBytes(bytes: number) {
@@ -62,17 +50,6 @@ function originLabel(origin: KnowledgeOrigin | null): string | null {
   const unit = origin.type === "pdf" ? "page" : origin.type === "xlsx" ? "sheet" : origin.type === "csv" ? "row" : null;
   return `From ${origin.fileName}${unit ? `, ${origin.parts} ${unit}${origin.parts === 1 ? "" : "s"}` : ""}`;
 }
-const STATUS_STYLE: Record<KnowledgeStatus, { label: string; className: string }> = {
-  published: { label: "Published", className: "bg-primary/10 text-primary" },
-  draft: { label: "Draft", className: "bg-surface-container-high text-on-surface-variant" },
-  needs_review: { label: "Needs review", className: "bg-error-container/60 text-error" },
-  archived: { label: "Deleted", className: "bg-surface-container-high text-on-surface-variant" },
-};
-const FLAG_LABEL: Record<string, string> = {
-  personal_data: "contains a phone number, email or long number",
-  instruction_like: "contains text that looks like instructions to the AI",
-};
-
 type Filter = "all" | "published" | "draft" | "needs_review";
 type Unanswered = { id: string; question: string; count: number };
 type TestMatch = { sourceId: string; title: string; text: string; distance: number; matchedBy?: "keyword" | "meaning" | "both" };
@@ -90,14 +67,6 @@ type Editor = {
 type PurposeValue = { purpose: KnowledgePurpose | null; note: string };
 const EMPTY_PURPOSE: PurposeValue = { purpose: null, note: "" };
 type ImportKind = "file" | "website";
-type ApiResult = { ok?: boolean; error?: string } & Record<string, unknown>;
-/** The list sends a preview of `body`; `bodyLength` is the full length. */
-type ListedSource = KnowledgeSource & { bodyLength?: number };
-type IndexState = { label: string; pending: boolean; error: boolean; stalled: boolean };
-
-/** Background indexing normally takes seconds; after this long it has almost certainly stopped. */
-const STALL_MS = 3 * 60_000;
-
 const EMPTY_EDITOR: Editor = { id: null, version: 0, kind: "faq", title: "", body: "", purpose: null, purposeNote: "" };
 
 /** "What is this file?" Its description is added to the top of every passage Sophie reads from the entry. */
@@ -113,7 +82,7 @@ function PurposePicker({ id, value, onChange, disabled, label = "What is this fi
         {label} <span className="font-normal text-error">*</span>
       </legend>
       <div className="grid gap-2 sm:grid-cols-2">
-        {KNOWLEDGE_PURPOSES.map(purpose => {
+        {GENERAL_PURPOSES.map(purpose => {
           const checked = value.purpose === purpose;
           return (
             <label key={purpose}
@@ -142,20 +111,6 @@ function PurposePicker({ id, value, onChange, disabled, label = "What is this fi
   );
 }
 
-async function authFetch(path: string, options: RequestInit = {}): Promise<ApiResult> {
-  const user = auth.currentUser;
-  if (!user) throw new Error("Please sign in again.");
-  const token = await user.getIdToken();
-  const response = await fetch(path, {
-    ...options,
-    cache: "no-store",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...(options.headers ?? {}) },
-  });
-  const body = await response.json().catch(() => ({})) as ApiResult;
-  if (!response.ok || body.ok === false) throw new Error(body.error || "Request failed.");
-  return body;
-}
-
 type BoardResult =
   | { ok: true; sources: ListedSource[]; voiceEnabled: boolean; unanswered?: Unanswered[]; at: number }
   | { ok: false; error: string };
@@ -169,7 +124,8 @@ async function fetchBoard(withUnanswered = true): Promise<BoardResult> {
     ]);
     return {
       ok: true,
-      sources: (knowledge.sources as ListedSource[]) ?? [],
+      // Help guides are managed on the Tech support page.
+      sources: ((knowledge.sources as ListedSource[]) ?? []).filter(source => source.purpose !== TECH_SUPPORT_PURPOSE),
       voiceEnabled: knowledge.voiceEnabled === true,
       unanswered: open ? (open.questions as Unanswered[]) ?? [] : undefined,
       at: Date.now(),
@@ -177,18 +133,6 @@ async function fetchBoard(withUnanswered = true): Promise<BoardResult> {
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : "Could not load AI knowledge." };
   }
-}
-
-function indexState(source: KnowledgeSource, now: number): IndexState {
-  if (source.indexError) return { label: source.indexError, pending: false, error: true, stalled: false };
-  if (source.indexedVersion < source.version) {
-    const since = Math.max(source.updatedAt ?? 0, source.indexRequestedAt ?? 0);
-    if (since && now - since > STALL_MS) {
-      return { label: "Preparing didn\u2019t finish. Press Retry.", pending: false, error: true, stalled: true };
-    }
-    return { label: "Preparing for Sophie…", pending: true, error: false, stalled: false };
-  }
-  return { label: `Ready · ${source.chunkCount} passage${source.chunkCount === 1 ? "" : "s"}`, pending: false, error: false, stalled: false };
 }
 
 export function AiKnowledgeBoard() {
@@ -371,22 +315,6 @@ export function AiKnowledgeBoard() {
     return message;
   }, publish ? `Saved and published. ${agentLabel} can use it on new calls once it shows Ready.` : `Saved as a draft. ${agentLabel} won't use it until you publish it.`);
 
-  /** File import: get a signed link, upload straight to Storage, then ask the server to read it. */
-  async function importFromFile(file: File, title: string, described: PurposeValue) {
-    const start = await authFetch("/api/ai/knowledge/upload-url", {
-      method: "POST", body: JSON.stringify({ fileName: file.name, sizeBytes: file.size }),
-    });
-    // No login token here: the signed link is the permission, and the headers are part of its signature.
-    const put = await fetch(String(start.uploadUrl), { method: "PUT", headers: start.headers as Record<string, string>, body: file });
-    if (!put.ok) throw new Error("Upload failed. Please try again.");
-    return authFetch("/api/ai/knowledge/import", {
-      method: "POST", body: JSON.stringify({
-        uploadId: start.uploadId, ...(title ? { title } : {}),
-        purpose: described.purpose, ...(described.note.trim() ? { purposeNote: described.note.trim() } : {}),
-      }),
-    });
-  }
-
   async function runImport(kind: ImportKind) {
     if (importing || (kind === "file" ? !fileValid || !importFile : !urlValid)) return;
     setImporting(kind);
@@ -396,7 +324,7 @@ export function AiKnowledgeBoard() {
       const rawTitle = (kind === "file" ? fileTitle : urlTitle).trim();
       const title = rawTitle.length >= 2 ? rawTitle : "";
       const result = kind === "file" && importFile
-        ? await importFromFile(importFile, title, filePurpose)
+        ? await uploadKnowledgeFile(importFile, title, filePurpose.purpose, filePurpose.note)
         : await authFetch("/api/ai/knowledge/import-url", {
           method: "POST", body: JSON.stringify({
             url: importUrl.trim(), ...(title ? { title } : {}),

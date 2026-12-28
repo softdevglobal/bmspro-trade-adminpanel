@@ -8,6 +8,8 @@ export type KnowledgePassage = {
   kind: KnowledgeKind;
   text: string;
   distance: number;
+  /** The source's "What is this?" value. Missing on passages saved before it was stored. */
+  purpose?: string;
 };
 
 export type ChunkToStore = { ordinal: number; text: string; embedding: number[] };

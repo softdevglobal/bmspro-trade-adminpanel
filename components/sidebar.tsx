@@ -177,6 +177,12 @@ const NAV_ITEMS: NavItem[] = [
     businessOwner: true,
   },
   {
+    href: "/dashboard/tech-support",
+    label: "Tech support",
+    icon: "build",
+    businessOwner: true,
+  },
+  {
     href: "/dashboard/call-recordings",
     label: "Calls",
     icon: "record_voice_over",

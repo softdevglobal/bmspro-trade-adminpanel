@@ -4,7 +4,9 @@
  * so Sophie knows, for example, that a product list is this business's own
  * products for sale. No server-only imports: the dashboard uses this too.
  */
-export const KNOWLEDGE_PURPOSES = ["products", "prices", "policies", "about", "other"] as const;
+/** Help guides Sophie may talk a caller through, one step at a time. Added on the Tech support page only. */
+export const TECH_SUPPORT_PURPOSE = "tech_support";
+export const KNOWLEDGE_PURPOSES = ["products", "prices", "policies", "about", "other", TECH_SUPPORT_PURPOSE] as const;
 export type KnowledgePurpose = (typeof KNOWLEDGE_PURPOSES)[number];
 
 export const PURPOSE_NOTE_MAX = 300;
@@ -16,7 +18,11 @@ export const PURPOSE_LABEL: Record<KnowledgePurpose, { title: string; hint: stri
   policies: { title: "Our policies and terms", hint: "Warranty, payment, cancellation and similar" },
   about: { title: "Information about our business", hint: "Services, areas, about us" },
   other: { title: "Other", hint: "Describe it yourself" },
+  tech_support: { title: "Tech support guide", hint: "Simple steps a caller can safely try" },
 };
+
+/** What the AI knowledge page offers. Guides have their own page. */
+export const GENERAL_PURPOSES = KNOWLEDGE_PURPOSES.filter(purpose => purpose !== TECH_SUPPORT_PURPOSE);
 
 /** What Sophie reads at the top of each passage. Written about the business, not to the AI. */
 const PURPOSE_TEXT: Record<Exclude<KnowledgePurpose, "other">, string> = {
@@ -24,6 +30,7 @@ const PURPOSE_TEXT: Record<Exclude<KnowledgePurpose, "other">, string> = {
   prices: "These are this business's own prices for its services and labour.",
   policies: "These are this business's own policies and terms.",
   about: "This is information about this business.",
+  tech_support: "This is a help guide from this business for a caller to follow.",
 };
 
 export const isKnowledgePurpose = (value: unknown): value is KnowledgePurpose =>

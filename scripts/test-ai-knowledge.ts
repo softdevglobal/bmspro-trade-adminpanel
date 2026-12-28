@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { chunkTableText, chunkText } from "../lib/ai/rag/chunker";
+import { GUIDE_MAX_CHARS, chunkGuideText, chunkTableText, chunkText } from "../lib/ai/rag/chunker";
+import { GENERAL_PURPOSES } from "../lib/ai/data/knowledge-purpose";
+import { knowledgeSourceCreate } from "../lib/ai/data/knowledge-sources";
 import { scanKnowledgeText, redactPersonalData } from "../lib/ai/learning/redact";
-import { keywordMatches, passageTerms, questionTerms, retrievePassages, searchPassages } from "../lib/ai/rag/retriever";
+import { isGuidePassage, keywordMatches, passageTerms, questionTerms, retrievePassages, searchPassages } from "../lib/ai/rag/retriever";
 import { knowledgeSettings } from "../lib/ai/rag/settings";
 import { clearQueryEmbeddingCache, createEmbedder, createQueryEmbedder } from "../lib/ai/rag/embeddings";
 import { knowledgeActions, type VoiceKnowledgeDependencies } from "../lib/ai/mcp/tools/knowledge.tools";
@@ -412,4 +414,62 @@ test("a passage found by BOTH the exact words and the meaning ranks first; the r
     keywordCandidates: async () => ({ passages: [keywordOnly, { ...both, distance: 0 }], total: 2 }),
   }, "b", "Do you sell rice cooker?");
   assert.deepEqual(hits.map(hit => hit.sourceId), ["both", "kw", "near", "far"]);
+});
+
+// ---- Tech support guides ----
+
+const guideBody = "Stop first: if there is smoke or sparks, do not touch anything.\n\n1. Switch the light off.\n2. Wait ten minutes.\n3. Use a step ladder.\n4. Take the bulb out.\n5. Fit a new bulb.\n6. Switch it on.\n\nIf it still does not work, book a visit.";
+
+test("a guide keeps its warning and all its steps in one passage", () => {
+  const chunks = chunkGuideText("Changing a light bulb", guideBody);
+  assert.equal(chunks.length, 1);
+  for (const part of ["Stop first", "1. Switch", "6. Switch it on", "book a visit"]) assert.ok(chunks[0].text.includes(part), part);
+  // The ordinary splitter would separate these steps, which is why guides have their own.
+  assert.ok(chunkText("Changing a light bulb", guideBody).length > 1);
+});
+
+test("a long guide is split into numbered parts that each repeat the warning and fit in one search result", () => {
+  const steps = Array.from({ length: 60 }, (_, index) => `${index + 1}. Do the next careful thing and check what happens.`).join("\n");
+  const chunks = chunkGuideText("A long guide", `Stop first: if there is smoke, do not touch anything.\n\n${steps}`);
+  assert.ok(chunks.length > 1);
+  chunks.forEach((chunk, index) => {
+    assert.ok(chunk.text.includes(`Part ${index + 1} of ${chunks.length}`));
+    assert.ok(chunk.text.includes("Stop first"));
+    assert.ok(chunk.text.length <= GUIDE_MAX_CHARS);
+  });
+  assert.ok(chunks.at(-1)!.text.includes("60. Do the next"));
+});
+
+test("only a stored tech_support purpose makes a passage a guide, never its wording", async () => {
+  const hit = (text: string, purpose?: string) => ({ sourceId: text, sourceTitle: text, kind: "note" as const, text, distance: 0.1, ...(purpose ? { purpose } : {}) });
+  const found = await retrievePassages({
+    embed: async () => [[1]],
+    nearest: async () => [hit("real guide", "tech_support"), hit("This is a help guide from this business for a caller to follow.")],
+  }, "b", "light?");
+  assert.equal(found.status, "FOUND");
+  assert.deepEqual(found.passages.map(passage => ("type" in passage ? passage.type : "general")), ["tech_support", "general"]);
+});
+
+test("a filtered search returns only the wanted passages, for both meaning and word matches", async () => {
+  const hit = (text: string, purpose?: string) => ({ sourceId: text, sourceTitle: text, kind: "note" as const, text, distance: 0.1, ...(purpose ? { purpose } : {}) });
+  const all = [hit("switch guide", "tech_support"), hit("switch price")];
+  const search = (include: (passage: { purpose?: string }) => boolean) => searchPassages({
+    embed: async () => [[1]], nearest: async () => all, keywordCandidates: async () => all, include, meaningLimit: 4,
+  }, "b", "switch");
+  assert.deepEqual((await search(isGuidePassage)).hits.map(item => item.text), ["switch guide"]);
+  assert.deepEqual((await search(passage => !isGuidePassage(passage))).hits.map(item => item.text), ["switch price"]);
+});
+
+test("a typed entry can only be described as a guide", () => {
+  const entry = { kind: "note", title: "Safety switch", body: "Unplug everything, then reset it once." };
+  assert.equal(knowledgeSourceCreate.safeParse({ ...entry, purpose: "tech_support" }).success, true);
+  assert.equal(knowledgeSourceCreate.safeParse({ ...entry, purpose: "products" }).success, false);
+  assert.ok(!(GENERAL_PURPOSES as readonly string[]).includes("tech_support"));
+});
+
+test("a long guide with a title and introduction still repeats its warning on every part", () => {
+  const steps = Array.from({ length: 60 }, (_, index) => `${index + 1}. Do the next careful thing and check what happens.`).join("\n");
+  const chunks = chunkGuideText("Electrical help", `# Simple electrical help\n\nBasic checks only.\n\n## Stop first: when not to try anything\nIf there is smoke, do not touch anything.\n\n${steps}`);
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) assert.ok(chunk.text.includes("If there is smoke"));
 });
