@@ -14,6 +14,8 @@ function fixture() {
   const fake = fakeFirestore();
   const business = { ownerUid: "owner-a", businessName: "A", subscriptionPeriodStart: start, subscriptionPeriodEnd: end, planId: "paid-plan", stripeSubscriptionId: "sub-existing", staffLimit: 5, smsMessageLimit: 100 };
   fake.table("businesses").set("a", { ...business });
+  // Packages that came with the onboarding subscription renew when read; Stripe renews paid ones.
+  fake.table("ai_usage_accounts").set("a", { enrolledVia: "onboarding_subscription" });
   fake.table("ai_subscription_plans").set("small", { name: "Small", aiMinutes: 100, billingCycle: "monthly", active: true });
   fake.table("ai_subscription_plans").set("large", { name: "Large", aiMinutes: 200, billingCycle: "monthly", active: true });
   fake.table("ai_subscription_plans").set("weekly", { name: "Weekly", aiMinutes: 50, billingCycle: "weekly", active: true });
@@ -144,5 +146,6 @@ test("ownership, availability and stale-catalogue checks reject unsafe changes",
   f.table("ai_subscription_plans").get("tiny")!.active = false;
   await assert.rejects(f.select("tiny"), /no longer available/);
   await assert.rejects(activateAiPackage(f.db, "a", "owner-a", "small", now, { minutes: 99, validityDays: 28 }), /changed since/);
-  assert.equal(f.table("ai_usage_accounts").size, 0);
+  // Nothing written: only the fixture's own row, unchanged.
+  assert.deepEqual([...f.table("ai_usage_accounts")], [["a", { enrolledVia: "onboarding_subscription" }]]);
 });

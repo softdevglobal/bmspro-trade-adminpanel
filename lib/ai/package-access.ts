@@ -1,7 +1,8 @@
 import "server-only";
 import type { Firestore } from "firebase-admin/firestore";
 import { AI_USAGE_COLLECTION } from "./usage/collections";
-import { serviceMsInPeriod, timestampMs, type UsageEvent } from "./usage/calculation";
+import { timestampMs } from "./usage/calculation";
+import { USAGE_LIMIT_ERROR, usageTotals } from "./usage/totals";
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./usage/packages";
 import { releaseExpiredAiAllowances } from "./usage/allowance-ledger";
@@ -52,11 +53,18 @@ export async function getAiAllowanceBudget(db: Firestore, businessId: string, no
     return { period: { ...period, basis: "ai_package" }, allowanceMs: minutes * 60_000,
       usedMs: Math.max(0, Number(savedBalance.get("usedMs") ?? 0)) };
   }
-  const rows = await db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("events")
-    .where("endedAt", ">=", period.start).orderBy("endedAt").limit(10_001).get();
-  if (rows.size > 10_000) return null;
-  const usedMs = rows.docs.reduce((sum, doc) => sum + serviceMsInPeriod(doc.data() as UsageEvent,
-    { ...period, basis: "ai_package" }), 0);
+  // The first read of a period has no balance yet: add up its events with Firestore, at about one
+  // read per 1,000 events, so a busy period is still counted exactly instead of being refused.
+  let usedMs: number;
+  try {
+    const { breakdown } = await usageTotals(db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("events"),
+      { ...period, basis: "ai_package" });
+    usedMs = breakdown.voice + breakdown.chat + breakdown.email;
+  } catch (error) {
+    // Only without the indexes: the slow count stops at 10,000 events, and a partial count must not unlock calls.
+    if (error instanceof Error && error.message === USAGE_LIMIT_ERROR) return null;
+    throw error;
+  }
   await db.runTransaction(async tx => {
     const current = await tx.get(periodRef);
     if (current.exists && current.get("periodEnd") === period.end) return;

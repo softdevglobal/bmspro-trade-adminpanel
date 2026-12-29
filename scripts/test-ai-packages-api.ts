@@ -60,12 +60,12 @@ test("AI package API authenticates reads and writes, rejects spoofed scope, and 
   assert.equal((await POST(request({ ...selection, businessId: "other" }))).status, 400);
   assert.equal((await POST(request({ ...selection, expectedMinutes: 99 }))).status, 409);
   const before = { ...fake.table("businesses").get("a") };
+  // Packages are bought through checkout: a direct selection is refused and changes nothing.
   const selected = await POST(request(selection));
-  assert.equal(selected.status, 200);
-  const data = await selected.json();
-  assert.equal(data.usage.package.id, "available");
-  assert.equal(data.usage.allowanceMinutes, 100);
+  assert.equal(selected.status, 409);
+  assert.match((await selected.json()).error, /requires checkout/);
   assert.deepEqual(fake.table("businesses").get("a"), before);
+  assert.equal(fake.table("ai_usage_accounts").get("a")?.packageEnrollment ?? null, null);
   assert.equal(fake.table("ai_usage_accounts").has("other"), false);
 });
 

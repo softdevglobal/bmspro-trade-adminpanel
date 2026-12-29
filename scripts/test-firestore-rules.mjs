@@ -36,9 +36,18 @@ let passed = 0;
 let failed = 0;
 const failures = [];
 
+// A refusal must come from the rules deciding "no", never from the rules
+// failing to evaluate: hitting the 1,000-expression limit or reading a field
+// that isn't there could just as well refuse a request that should pass.
+const EVALUATION_ERROR = /maximum of \d+ expressions|is undefined on object|Null value error/;
+
 async function expect(name, promise) {
   try {
-    await promise;
+    const result = await promise;
+    const reason = typeof result?.message === "string" ? result.message : "";
+    if (EVALUATION_ERROR.test(reason)) {
+      throw new Error(`refused by an evaluation error, not by the rules: ${reason.replace(/\s+/g, " ").slice(0, 600)}`);
+    }
     passed += 1;
     console.log(`  PASS  ${name}`);
   } catch (error) {
@@ -111,6 +120,11 @@ await testEnv.withSecurityRulesDisabled(async (context) => {
       read: false,
     });
   }
+
+  // Owner-scoped work (ownerUid): with a businessId, and an older one without.
+  await setDoc(doc(db, "jobs", "owner-job-a"), { ownerUid: "owner-a", businessId: BUSINESS_A });
+  await setDoc(doc(db, "jobs", "owner-job-legacy"), { ownerUid: "owner-a" });
+  await setDoc(doc(db, "bookingRequests", "booking-request-a"), { ownerUid: "owner-a" });
 
   // A collection with no explicit rule: reachable only through the super-admin
   // catch-all at the bottom of firestore.rules.
@@ -230,6 +244,29 @@ await expect(
   "super admin reads super-admin-only collection",
   assertSucceeds(getDoc(doc(asSuperAdmin, "platform_settings", "stripe"))),
 );
+await expect(
+  "super admin still writes a super-admin-only collection",
+  assertSucceeds(setDoc(doc(asSuperAdmin, "platform_settings", "stripe"), { secretRef: "y" })),
+);
+await expect(
+  "super admin client cannot change another account's role",
+  assertFails(updateDoc(doc(asSuperAdmin, "users", "owner-a"), { role: "staff" })),
+);
+await expect(
+  "super admin client cannot create a user record",
+  assertFails(setDoc(doc(asSuperAdmin, "users", "new-account"), { role: "owner", businessId: BUSINESS_A })),
+);
+
+console.log("\nowner-scoped jobs and booking requests (ownerUid)");
+await expect("owner reads own owner-scoped job", assertSucceeds(getDoc(doc(asOwnerA, "jobs", "owner-job-a"))));
+await expect("owner reads own older job without a businessId", assertSucceeds(getDoc(doc(asOwnerA, "jobs", "owner-job-legacy"))));
+await expect("owner lists own jobs by ownerUid", assertSucceeds(getDocs(query(collection(asOwnerA, "jobs"), where("ownerUid", "==", "owner-a")))));
+await expect("owner lists own booking requests by ownerUid", assertSucceeds(getDocs(query(collection(asOwnerA, "bookingRequests"), where("ownerUid", "==", "owner-a")))));
+await expect("other owner cannot read an owner-scoped job", assertFails(getDoc(doc(asOwnerB, "jobs", "owner-job-legacy"))));
+await expect("other owner cannot list jobs by another ownerUid", assertFails(getDocs(query(collection(asOwnerB, "jobs"), where("ownerUid", "==", "owner-a")))));
+await expect("other owner cannot list booking requests by another ownerUid", assertFails(getDocs(query(collection(asOwnerB, "bookingRequests"), where("ownerUid", "==", "owner-a")))));
+await expect("staff cannot list jobs by the owner's ownerUid", assertFails(getDocs(query(collection(asStaffA, "jobs"), where("ownerUid", "==", "owner-a")))));
+await expect("customer cannot read an owner-scoped job", assertFails(getDoc(doc(asCustomerA, "jobs", "owner-job-a"))));
 
 console.log("\nprivilege escalation via own user document");
 // These start from an account that has no user record yet.

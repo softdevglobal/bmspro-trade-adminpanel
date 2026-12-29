@@ -8,7 +8,7 @@ import { fakeFirestore } from "./fake-firestore";
 const now = Date.UTC(2026, 11, 9);
 
 test("dashboard voice counts connected time, preserves partial seconds and ignores repeated or late receipts", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["a", "b"] });
   const sessionId = await createOwnerUsageSession(db, "a", "owner-a", "voice", now);
   const receipt = (action: "connected" | "heartbeat" | "close", elapsedMs: number) => ({ sessionId, action, elapsedMs });
   await recordOwnerSessionUsage(db, "a", "owner-a", receipt("connected", 0), now + 20_000);
@@ -23,7 +23,7 @@ test("dashboard voice counts connected time, preserves partial seconds and ignor
 });
 
 test("final voice receipt can arrive first without including setup or being counted twice", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["a", "b"] });
   const sessionId = await createOwnerUsageSession(db, "a", "owner-a", "voice", now);
   await recordOwnerSessionUsage(db, "a", "owner-a", { sessionId, action: "close", elapsedMs: 30_000 }, now + 45_000);
   await recordOwnerSessionUsage(db, "a", "owner-a", { sessionId, action: "connected", elapsedMs: 0 }, now + 46_000);
@@ -31,7 +31,7 @@ test("final voice receipt can arrive first without including setup or being coun
 });
 
 test("usage cannot be written across businesses, owners or transport modes, or after expiry", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["a", "b"] });
   const sessionId = await createOwnerUsageSession(db, "a", "owner-a", "voice", now);
   const input = { sessionId, action: "heartbeat" as const, elapsedMs: 15_000 };
   assert.equal(await recordOwnerSessionUsage(db, "b", "owner-a", input, now + 20_000), "forbidden");
@@ -43,12 +43,13 @@ test("usage cannot be written across businesses, owners or transport modes, or a
 });
 
 test("two completed chat replies use one minute; concurrent redelivery uses no extra time", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["a", "b"] });
   const sessionId = await createOwnerUsageSession(db, "a", "owner-a", "chat", now);
   const input = { sessionId, action: "reply" as const, responseId: "resp-1" };
   await Promise.all(Array.from({ length: 5 }, () => recordOwnerSessionUsage(db, "a", "owner-a", input, now + 10_000)));
   await recordOwnerSessionUsage(db, "a", "owner-a", { ...input, responseId: "resp-2" }, now + 20_000);
-  assert.equal(await recordOwnerSessionUsage(db, "a", "owner-a", { sessionId, action: "heartbeat", elapsedMs: 20_000 }, now + 30_000), "forbidden");
+  // A heartbeat on a chat session only keeps it open: it adds no voice time (checked below).
+  assert.equal(await recordOwnerSessionUsage(db, "a", "owner-a", { sessionId, action: "heartbeat", elapsedMs: 20_000 }, now + 30_000), "saved");
   const usage = await getBusinessUsage(db, "a", {}, now + 40_000);
   assert.equal(usage.breakdown.chat, 60_000);
   assert.equal(usage.breakdown.voice, 0);

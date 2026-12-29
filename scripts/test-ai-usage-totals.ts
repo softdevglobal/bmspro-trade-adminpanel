@@ -48,3 +48,24 @@ test("totals added up by Firestore equal adding up every event", async () => {
   assert.equal(totals.eventCount, expected.eventCount);
   assert.deepEqual((await recentUsage(collection, period)).map(e => e.endedAt), expected.recent.map(e => e.endedAt));
 });
+
+test("an empty period is zero, and a period past 10,000 events is still exact", async () => {
+  const empty = db.collection(`ai_usage_accounts/empty-${Date.now()}/events`);
+  assert.deepEqual(await usageTotals(empty, period), { breakdown: { voice: 0, chat: 0, email: 0 }, eventCount: 0 });
+  assert.deepEqual(await recentUsage(empty, period), []);
+
+  const busy = db.collection(`ai_usage_accounts/busy-${Date.now()}/events`);
+  const all: UsageEvent[] = Array.from({ length: 10_001 }, (_, i) => {
+    const at = period.start + HOUR + i * 1000;
+    return { kind: i % 2 ? "chat" : "email", sourceId: `b${i}`, startedAt: at, endedAt: at, serviceMs: 30_000, policyVersion: "service-time-v1" };
+  });
+  for (let i = 0; i < all.length; i += 500) {
+    const batch = db.batch();
+    for (const event of all.slice(i, i + 500)) batch.set(busy.doc(event.sourceId), event);
+    await batch.commit();
+  }
+  const expected = summarizeUsage("b", "B", period, 100, all);
+  const totals = await usageTotals(busy, period);
+  assert.equal(totals.eventCount, 10_001);
+  assert.deepEqual(totals.breakdown, expected.breakdown);
+});

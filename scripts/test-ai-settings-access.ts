@@ -39,8 +39,11 @@ test("AI settings require an active package, not a software tier, permissions or
   assert.equal(await hasActiveAiPackage(fake.db, "b", now), true, "software-first owner with a separate active AI enrollment qualifies");
   fake.table("ai_usage_accounts").set("b", { packageEnrollment, allowanceMinutes: 1 });
   fake.table("ai_usage_accounts/b/events").set("used", { kind: "chat", sourceId: "used", startedAt: now, endedAt: now, serviceMs: 60_000, policyVersion: "service-time-v1" });
+  // Usage written outside the metered paths: with no saved balance the period is counted from its events.
+  fake.table("ai_usage_accounts/b/allowance_periods").clear();
   assert.equal(await hasActiveAiPackage(fake.db, "b", now), false, "exhausted minutes disable AI access");
   fake.table("ai_usage_accounts/b/events").delete("used");
+  fake.table("ai_usage_accounts/b/allowance_periods").clear();
   fake.table("ai_usage_accounts").set("b", { packageEnrollment, sandboxBilling: { status: "canceled" } });
   assert.equal(await hasActiveAiPackage(fake.db, "b", now), true, "already-paid canceled period stays usable");
   assert.equal(await hasActiveAiPackage(fake.db, "b", now + 1000), false, "expiry is exclusive and Stripe periods cannot renew freely");
@@ -82,4 +85,20 @@ test("software-only API requests return an activation warning and cannot write v
   assert.equal((await (await GET(req("GET"))).json()).active, true);
   assert.equal((await voice(req("PATCH", { sophieTalkEnabled: true }))).status, 200);
   assert.equal(fake.table("businesses").get("b")!.sophieTalkEnabled, true);
+});
+
+test("a period past 10,000 events with no saved balance is counted exactly, not refused", async () => {
+  const { getAiAllowanceBudget, hasActiveAiPackage } = await import("../lib/ai/package-access");
+  const now = Date.now();
+  const period = { start: now - 100_000, end: now + 100_000 };
+  fake.table("businesses").set("busy", { ownerUid: "owner", isActive: true, status: "active", plan: { offerType: "software_only", staff: 10 } });
+  fake.table("ai_usage_accounts").set("busy", { packageEnrollment: { package: { id: "ai", minutes: 2000, validityDays: 28 }, period, pending: null }, allowanceMinutes: 1 });
+  const events = fake.table("ai_usage_accounts/busy/events");
+  for (let i = 0; i < 10_001; i += 1) {
+    const at = now - 50_000 + (i % 1000);
+    events.set(`e${i}`, { kind: "chat", sourceId: `e${i}`, startedAt: at, endedAt: at, serviceMs: 1, policyVersion: "service-time-v1" });
+  }
+  assert.equal((await getAiAllowanceBudget(fake.db, "busy", now))?.usedMs, 10_001);
+  assert.equal(fake.table("ai_usage_accounts/busy/allowance_periods").get(String(period.start))?.usedMs, 10_001, "the count is saved as the period balance");
+  assert.equal(await hasActiveAiPackage(fake.db, "busy", now), true, "10,001 ms used of a 60,000 ms allowance leaves time");
 });

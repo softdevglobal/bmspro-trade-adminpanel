@@ -114,6 +114,13 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
     where: (field: string, op: string, value: unknown) => query(name, [], null, Infinity).where(field, op, value),
     orderBy: (field: string | object, direction?: "asc" | "desc") => query(name, [], null, Infinity).orderBy(field, direction),
     get: () => query(name, [], null, Infinity).get(),
+    // Like Firestore, also lists documents that only hold subcollections.
+    async listDocuments() {
+      const prefix = `${name}/`;
+      const ids = new Set(table(name).keys());
+      for (const other of tables.keys()) if (other.startsWith(prefix)) ids.add(other.slice(prefix.length).split("/")[0]);
+      return [...ids].map(id => ref(name, id));
+    },
     select: (...fields: string[]) => ({
       async get() {
         const result = await query(name, [], null, Infinity).get();

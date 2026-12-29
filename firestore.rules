@@ -19,10 +19,16 @@ service cloud.firestore {
     function businessAccessible(businessId) {
       let path = /databases/$(database)/documents/businesses/$(businessId);
       return businessId is string && businessId != '' && exists(path)
-        && get(path).data.get('isActive', false) == true
-        && get(path).data.get('disabled', false) != true
-        && get(path).data.get('suspended', false) != true
-        && !(get(path).data.get('status', '') in ['inactive', 'disabled', 'pending_review', 'suspended']);
+        && businessRecordOpen(get(path).data);
+    }
+
+    // The business record, read once. Rules have a 1,000-expression budget per
+    // request, so each record is read with get() once and passed to its check.
+    function businessRecordOpen(data) {
+      return data.get('isActive', false) == true
+        && data.get('disabled', false) != true
+        && data.get('suspended', false) != true
+        && !(data.get('status', '') in ['inactive', 'disabled', 'pending_review', 'suspended']);
     }
 
     function businessAccessIfPresent(businessId) {
@@ -50,30 +56,45 @@ service cloud.firestore {
       return !exists(path) || profileReady(get(path).data);
     }
 
+    // Token claims are read with defaults: a missing claim is then plainly
+    // false and the rest of the check is skipped. A bare read of a missing
+    // claim is an evaluation error, and Firestore keeps evaluating the rest of
+    // the rule to settle it, which ran every request into the 1,000-expression
+    // limit through the catch-all super-admin rule below.
     function isSuperAdmin() {
       return isSignedIn()
         && (
-          request.auth.token.superAdmin == true
-          || request.auth.token.role == 'super_admin'
+          request.auth.token.get('superAdmin', false) == true
+          || request.auth.token.get('role', '') == 'super_admin'
         )
-        && exists(/databases/$(database)/documents/super_admins/$(request.auth.uid))
-        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('isActive', false) == true
-        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('disabled', false) != true
-        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('suspended', false) != true
-        && !(get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('status', '') in ['inactive', 'disabled', 'suspended']);
+        && superAdminRecordOpen(/databases/$(database)/documents/super_admins/$(request.auth.uid));
+    }
+
+    function superAdminRecordOpen(path) {
+      return exists(path) && superAdminDataOpen(get(path).data);
+    }
+
+    function superAdminDataOpen(data) {
+      return data.get('isActive', false) == true
+        && data.get('disabled', false) != true
+        && data.get('suspended', false) != true
+        && !(data.get('status', '') in ['inactive', 'disabled', 'suspended']);
     }
 
     function isBusinessOwner() {
       return isSignedIn()
-        && request.auth.token.businessId is string
+        && request.auth.token.get('businessId', null) is string
         && (
-          request.auth.token.role == 'owner'
-          || request.auth.token.role == 'admin'
+          request.auth.token.get('role', '') == 'owner'
+          || request.auth.token.get('role', '') == 'admin'
         )
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('businessId', '') == request.auth.token.businessId
-        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in
-          ['owner', 'admin', 'business_owner', 'salon_owner'];
+        && ownerProfileMatchesToken(userDocData());
+    }
+
+    function ownerProfileMatchesToken(data) {
+      return data.get('businessId', '') == request.auth.token.businessId
+        && data.get('role', '') in ['owner', 'admin', 'business_owner', 'salon_owner'];
     }
 
     function signedInUserDocExists() {
@@ -85,36 +106,34 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
     }
 
-    function userIsOwnerRole() {
-      return signedInUserDocExists()
-        && userDocData().role in [
-          'owner',
-          'admin',
-          'business_owner',
-          'salon_owner'
-        ];
-    }
-
     function userOwnsBusiness(businessId) {
-      return userIsOwnerRole()
-        && userDocData().businessId == businessId;
+      return signedInUserDocExists()
+        && userDataOwnsBusiness(userDocData(), businessId);
     }
 
+    function userDataOwnsBusiness(data, businessId) {
+      return data.role in ['owner', 'admin', 'business_owner', 'salon_owner']
+        && data.businessId == businessId;
+    }
+
+    // isBusinessOwner() already matches the user record's business and role to
+    // the token, so with the token on this business the user owns it.
     function ownsBusiness(businessId) {
       return isBusinessOwner()
-        && request.auth.token.businessId == businessId
-        && userOwnsBusiness(businessId);
+        && request.auth.token.businessId == businessId;
     }
 
+    // An owner or staff member of the business by their user record. (An owner
+    // or staff token on this business needs that same record, so it adds no
+    // other case.)
     function belongsToBusiness(businessId) {
-      return ownsBusiness(businessId)
-        || userOwnsBusiness(businessId)
-        || (isBusinessStaff() && request.auth.token.businessId == businessId)
-        || (
-          signedInUserDocExists()
-          && userDocData().businessId == businessId
-          && userDocData().role in ['staff', 'salon_staff']
-        );
+      return signedInUserDocExists()
+        && userDataInBusiness(userDocData(), businessId);
+    }
+
+    function userDataInBusiness(data, businessId) {
+      return data.businessId == businessId
+        && data.role in ['owner', 'admin', 'business_owner', 'salon_owner', 'staff', 'salon_staff'];
     }
 
     // Login gate: each user may read only their own super_admins document.
@@ -136,11 +155,15 @@ service cloud.firestore {
 
     function isBusinessStaff() {
       return isSignedIn()
-        && request.auth.token.businessId is string
-        && request.auth.token.role == 'staff'
+        && request.auth.token.get('businessId', null) is string
+        && request.auth.token.get('role', '') == 'staff'
         && signedInUserDocExists()
-        && userDocData().businessId == request.auth.token.businessId
-        && userDocData().role in ['staff', 'salon_staff'];
+        && staffProfileMatchesToken(userDocData());
+    }
+
+    function staffProfileMatchesToken(data) {
+      return data.businessId == request.auth.token.businessId
+        && data.role in ['staff', 'salon_staff'];
     }
 
     function ownsStaffInspection() {
@@ -331,50 +354,32 @@ service cloud.firestore {
       allow create, update, delete: if false;
     }
 
-    function ownsStaffBooking() {
-      return isBusinessStaff()
-        && resource.data.businessId == request.auth.token.businessId
-        && resource.data.assignedTo is map
-        && resource.data.assignedTo.uid == request.auth.uid;
-    }
-
-    function ownsAssignedTradeBooking() {
-      return isSignedIn() && recordBusinessAccessible()
-        && resource.data.assignedTo is map
-        && resource.data.assignedTo.uid == request.auth.uid;
-    }
-
-    /** uid only — see the note on ownsCustomerNotification. */
-    function ownsCustomerBooking() {
-      return isSignedIn() && recordBusinessAccessible()
-        && resource.data.customerId == request.auth.uid;
-    }
-
     function ownsOwnerUidJob() {
-      return isSignedIn() && resource.data.ownerUid == request.auth.uid
+      return isSignedIn() && resource.data.get('ownerUid', null) == request.auth.uid
         && (('businessId' in resource.data)
           ? recordBusinessAccessible()
           : (signedInUserDocExists() && businessAccessible(userDocData().get('businessId', ''))));
     }
 
     function ownsOwnerUidBookingRequest() {
-      return isSignedIn() && resource.data.ownerUid == request.auth.uid
+      return isSignedIn() && resource.data.get('ownerUid', null) == request.auth.uid
         && (('businessId' in resource.data)
           ? recordBusinessAccessible()
           : (signedInUserDocExists() && businessAccessible(userDocData().get('businessId', ''))));
     }
 
+    // The record's business is checked once here. An owner token on the
+    // record's business implies userOwnsBusiness, and a staff booking implies
+    // the staff-on-this-business term, so those are not checked twice.
     function canReadBusinessJob() {
       return recordBusinessAccessible()
         && (
-          (isBusinessOwner()
-              && resource.data.businessId == request.auth.token.businessId)
-          || userOwnsBusiness(resource.data.businessId)
+          userOwnsBusiness(resource.data.businessId)
           || (isBusinessStaff()
               && resource.data.businessId == request.auth.token.businessId)
-          || ownsStaffBooking()
-          || ownsAssignedTradeBooking()
-          || ownsCustomerBooking()
+          || (resource.data.get('assignedTo', null) is map
+              && resource.data.assignedTo.get('uid', null) == request.auth.uid)
+          || resource.data.get('customerId', null) == request.auth.uid
         );
     }
 
@@ -440,7 +445,7 @@ service cloud.firestore {
     }
 
     function isCallCenterAgent() {
-      return isSignedIn() && request.auth.token.role == 'call_center'
+      return isSignedIn() && request.auth.token.get('role', '') == 'call_center'
         && exists(/databases/$(database)/documents/users/$(request.auth.uid))
         && userDocData().get('isActive', true) == true
         && !(userDocData().get('status', 'active') in ['inactive', 'disabled', 'suspended'])
@@ -607,9 +612,15 @@ service cloud.firestore {
     }
 
     // Super admins can access remaining collections in the admin portal.
+    // The account check runs before the long collection lists, so a blocked
+    // account stops early instead of using up the expression budget.
     match /{document=**} {
-      allow read: if isSuperAdmin() && !isAdminSdkOnlyCollection() && hasAccountAccess();
-      allow write: if isSuperAdmin() && !isAdminSdkOnlyCollection() && hasAccountAccess()
+      allow read: if isSuperAdmin() && hasAccountAccess() && !isAdminSdkOnlyCollection();
+      // User records have their own rule above, and account, role and status
+      // fields are changed by the server only (Admin SDK). No client writes a
+      // user record through this catch-all, so it doesn't cover them.
+      allow write: if request.path[3] != 'users'
+        && isSuperAdmin() && hasAccountAccess() && !isAdminSdkOnlyCollection()
         && !changesSophieVoicePermissions();
     }
 

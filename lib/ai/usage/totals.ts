@@ -13,6 +13,8 @@ const KINDS: UsageKind[] = ["voice", "chat", "email"];
 const LONGEST_EVENT_MS = 6 * 3_600_000;
 
 export type UsageTotals = { breakdown: Record<UsageKind, number>; eventCount: number };
+/** Thrown by the slow count (only used without the indexes) when a period has more events than it reads. */
+export const USAGE_LIMIT_ERROR = "Usage period exceeds reporting limit";
 
 /** Events that ended inside [from, to). */
 const endedIn = (events: Query, from: number, to: number) =>
@@ -57,7 +59,7 @@ async function aggregate(query: Query) {
 async function scan(events: CollectionReference, period: UsagePeriod): Promise<UsageTotals> {
   const rows = await read(events.where("endedAt", ">=", period.start).orderBy("endedAt").limit(10_001));
   // Never display a partial balance as an accurate one.
-  if (rows.length > 10_000) throw new Error("Usage period exceeds reporting limit");
+  if (rows.length > 10_000) throw new Error(USAGE_LIMIT_ERROR);
   const totals: UsageTotals = { breakdown: { voice: 0, chat: 0, email: 0 }, eventCount: 0 };
   for (const event of rows) {
     const counted = serviceMsInPeriod(event, period);

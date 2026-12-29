@@ -2,7 +2,7 @@ name: Checks
 
 # Must pass before anything is merged or deployed: a locked install, a full typecheck, lint of the Sales and
 # agent code (the rest of the app has older lint errors to clear first), the Sales, Super Agent, knowledge and
-# Sophie tests, and the Firestore rules tests on the emulator. No secrets are used; the tests run on fixtures.
+# Sophie tests, account access and AI allowance tests, and the Firestore rules and AI usage totals tests on the emulator. No secrets are used; the tests run on fixtures.
 on:
   pull_request:
   push:
@@ -39,6 +39,11 @@ jobs:
           npm run test:sales-events
           npm run test:ai-knowledge
           npm run test:sophie
+      - name: Account access, AI allowance and usage ledger tests
+        run: |
+          npm run test:account-access
+          npm run test:ai-allowance
+          npm run test:ai-usage-ledger
 
   firestore-rules:
     runs-on: ubuntu-latest
@@ -59,3 +64,5 @@ jobs:
         run: npm ci --ignore-scripts
       - name: Firestore rules tests (local emulator, demo project)
         run: npm run test:rules
+      - name: AI usage totals (local emulator, demo project)
+        run: npm run test:ai-usage-totals
