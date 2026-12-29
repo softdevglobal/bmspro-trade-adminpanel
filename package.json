@@ -18,6 +18,7 @@
     "test:invoice-customer": "tsx --test scripts/test-invoice-customer.ts",
     "test:invoice-due-calendar": "tsx --test scripts/test-invoice-due-calendar.ts",
     "test:expenses": "tsx --test scripts/test-expenses.ts",
+    "test:newest-lists": "tsx --import ./scripts/stub-server-only.mjs --import ./scripts/helpers/stub-memory-firebase.mjs --test scripts/test-newest-lists.ts",
     "test:notification-stream": "tsx --test scripts/test-notification-stream.ts",
     "test:owner-day-activity": "tsx --test scripts/test-owner-day-activity.ts",
     "test:value-summaries": "tsx --test scripts/test-value-summaries.ts",

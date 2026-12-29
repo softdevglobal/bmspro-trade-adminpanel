@@ -49,6 +49,7 @@ import {
 import type { QuotationLineItem } from "@/lib/quotations/types";
 import { ensureCustomerAccount } from "@/lib/customer/server";
 import { adminDb } from "@/lib/firebase/admin";
+import { getIndexedQuery } from "@/lib/firebase/indexed-query";
 import {
   notifyCustomerOfBookingOnTheWay,
   notifyCustomerOfJobCompleted,
@@ -141,11 +142,15 @@ export async function getBusinessBooking(
 export async function listBusinessBookings(
   businessId: string,
 ): Promise<BookingDetail[]> {
-  const snapshot = await adminDb
+  const jobs = adminDb
     .collection(JOBS_COLLECTION)
-    .where("businessId", "==", businessId)
-    .limit(BOOKING_LIST_LIMIT)
-    .get();
+    .where("businessId", "==", businessId);
+  // Order before limiting, or Firestore returns any 80 jobs rather than the newest.
+  const snapshot = await getIndexedQuery(
+    "business-jobs",
+    jobs.orderBy("createdAt", "desc").limit(BOOKING_LIST_LIMIT),
+    jobs.limit(BOOKING_LIST_LIMIT),
+  );
 
   const bookings = snapshot.docs.map((doc) =>
     mapBookingDoc(doc.id, doc.data() ?? {}),
