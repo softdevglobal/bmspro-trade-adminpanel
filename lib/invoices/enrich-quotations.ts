@@ -1,6 +1,7 @@
 import "server-only";
 
 import { adminDb } from "@/lib/firebase/admin";
+import { countReads } from "@/lib/server-timing";
 import type { InvoiceStatus } from "@/lib/invoices/types";
 import type { QuotationDetail } from "@/lib/quotations/types";
 
@@ -14,6 +15,7 @@ export async function enrichQuotationsWithInvoices(
     adminDb.collection("invoices").doc(quotation.id),
   );
   const snaps = await adminDb.getAll(...refs);
+  countReads(refs.length);
   const invoiceByQuotationId = new Map(
     snaps
       .filter((snap) => snap.exists)

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import type { DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
 import { AI_SUBSCRIPTION_PLANS_COLLECTION } from "@/lib/subscription-plans/types";
 import { AI_USAGE_COLLECTION } from "./collections";
+import { countReads } from "@/lib/server-timing";
 import { usagePeriod } from "./calculation";
 import { aiPackageFromPlan, renewAiPackage, selectAiPackage, type AiPackageEnrollment } from "./packages";
 
@@ -38,6 +39,7 @@ function commitRenewal(tx: Transaction, ref: DocumentReference, old: AiPackageEn
 export async function getAiPackageAccount(db: Firestore, businessId: string, now: number): Promise<Account> {
   const ref = db.collection(AI_USAGE_COLLECTION).doc(businessId);
   const initial = (await ref.get()).data() as Account | undefined;
+  countReads(1);
   if (initial?.sandboxBilling || initial?.liveBilling || initial?.enrolledVia !== "onboarding_subscription" || !initial?.packageEnrollment || now < initial.packageEnrollment.period.end) return initial ?? {};
   return db.runTransaction(async tx => {
     const account = (await tx.get(ref)).data() as Account | undefined ?? {};

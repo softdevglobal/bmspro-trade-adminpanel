@@ -120,7 +120,7 @@ test("the narrowest scope: one sender, then a company domain, then anyone", () =
 });
 
 test("the same answer 3 times in a row is offered as a rule, for that sender, once", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const second = await answer(db, table, 1, 2);
   assert.equal(await offerRuleAfterDecision(db, second, NOW), null, "2 is not enough");
   const third = await answer(db, table, 3, 1);
@@ -135,7 +135,7 @@ test("the same answer 3 times in a row is offered as a rule, for that sender, on
 });
 
 test("no offer when Sophie's guesses for the type were wrong, or for types that always go to the owner", async () => {
-  const wrong = fakeFirestore();
+  const wrong = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   let last = null;
   for (let n = 1; n <= 3; n++) {
     wrong.table("ai_email_triage").set(ID(n), triageRow(n, { result: { ...PROMO, kind: "supplier_other" } }));
@@ -145,13 +145,13 @@ test("no offer when Sophie's guesses for the type were wrong, or for types that 
   }
   assert.equal(await offerRuleAfterDecision(wrong.db, last!, NOW), null, "0 of 3 guesses right");
 
-  const complaint = fakeFirestore();
+  const complaint = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const decision = await answer(complaint.db, complaint.table, 1, 3, () => ({ result: { ...PROMO, kind: "complaint" } }));
   assert.equal(await offerRuleAfterDecision(complaint.db, { ...decision, actions: [{ kind: "mark_read" }], actionsKey: "mark_read" }, NOW), null);
 });
 
 test("“Keep asking me”: offered again only after 3 new same answers", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const offer = (await offerRuleAfterDecision(db, await answer(db, table, 1, 3), NOW + 5_000))!;
   assert.equal((await declineRule(db, { businessId: BIZ, ruleId: offer.id, version: 1 }, NOW + 6_000)).ok, true);
   assert.equal(await offerRuleAfterDecision(db, await answer(db, table, 7, 2), NOW + 20_000), null);
@@ -162,7 +162,7 @@ test("“Keep asking me”: offered again only after 3 new same answers", async 
 // ---- Approval (§5.4) ----------------------------------------------------------------------
 
 test("the owner approves the exact version they were shown, and it's reviewed in 90 days", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const offer = (await offerRuleAfterDecision(db, await answer(db, table, 1, 3), NOW))!;
   const stale = await approveRule(db, { businessId: BIZ, ruleId: offer.id, version: 2, actorUid: "owner-a" }, NOW);
   assert.deepEqual(stale, { ok: false, status: 409, error: "This offer changed since you opened it. Look at it again." });
@@ -175,7 +175,7 @@ test("the owner approves the exact version they were shown, and it's reviewed in
 });
 
 test("moving a rule down needs no confirmation, and getting back to automatic needs a new offer", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const id = storeRule(table, { scope: { kind: "sender", senderKey: senderKey(BIZ, "deals@supplier.example"), label: "de***@supplier.example" } });
   const down = await setRuleLevel(db, { businessId: BIZ, ruleId: id, level: "suggest" }, NOW);
   assert.ok(down.ok);
@@ -190,7 +190,7 @@ test("moving a rule down needs no confirmation, and getting back to automatic ne
 // ---- Matching (§5.5, §5.6) ----------------------------------------------------------------
 
 test("an approved rule acts alone when everything agrees", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const id = storeRule(table);
   const match = await matchRule(db, matchInput(), NOW);
   assert.equal(match.outcome, "auto");
@@ -198,21 +198,21 @@ test("an approved rule acts alone when everything agrees", async () => {
 });
 
 test("T16: below the rule's confidence Sophie asks", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   storeRule(table);
   const match = await matchRule(db, matchInput({ result: { ...PROMO, confidence: 0.8 } }), NOW);
   assert.deepEqual([match.outcome, reasonOf(match)], ["suggest", "I'm not sure enough about this one."]);
 });
 
 test("T05: a promotion from a saved customer is never handled alone", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   storeRule(table);
   const match = await matchRule(db, matchInput({ senderIsCustomer: true, identity: "verified_sender" }), NOW);
   assert.deepEqual([match.outcome, reasonOf(match)], ["suggest", "It's from a saved customer, so I'm asking."]);
 });
 
 test("a risk flag, or past emails that don't agree, send it to the owner", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   storeRule(table);
   const flagged = await matchRule(db, matchInput({ codeFlags: ["asks_to_change_rules"] }), NOW);
   assert.deepEqual([flagged.outcome, reasonOf(flagged)], ["suggest", "Something in it needs you."]);
@@ -224,17 +224,17 @@ test("a risk flag, or past emails that don't agree, send it to the owner", async
 });
 
 test("a rule only covers its own sender, domain and kind of customer", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   storeRule(table, { scope: { kind: "domain", domain: "supplier.example" }, customer: "new" });
   assert.equal((await matchRule(db, matchInput({ senderAddress: "news@supplier.example" }), NOW)).outcome, "auto");
   assert.equal((await matchRule(db, matchInput({ senderAddress: "deals@other.example" }), NOW)).outcome, "none");
   assert.equal((await matchRule(db, matchInput({ identity: "verified_sender" }), NOW)).outcome, "none");
   assert.equal((await matchRule(db, matchInput({ result: { ...PROMO, kind: "supplier_other" } }), NOW)).outcome, "none");
-  assert.equal((await matchRule(fakeFirestore().db, matchInput(), NOW)).outcome, "none", "another business's rules never apply");
+  assert.equal((await matchRule(fakeFirestore({ aiPackage: ["business-a", "business-b"] }).db, matchInput(), NOW)).outcome, "none", "another business's rules never apply");
 });
 
 test("two rules that disagree send it to the owner", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   storeRule(table);
   storeRule(table, { scope: { kind: "domain", domain: "supplier.example" }, actions: [{ kind: "ignore" }] });
   const match = await matchRule(db, matchInput({ examples: [...hits(3), ...hits(2, "promotion", "ignore")] }), NOW);
@@ -243,7 +243,7 @@ test("two rules that disagree send it to the owner", async () => {
 });
 
 test("T17: after 90 days the rule asks again, as a new version to renew", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const id = storeRule(table, { reviewAt: NOW - 1 });
   const match = await matchRule(db, matchInput(), NOW);
   assert.equal(match.outcome, "suggest");
@@ -257,7 +257,7 @@ test("T17: after 90 days the rule asks again, as a new version to renew", async 
 // ---- T08: the card and the rule version -----------------------------------------------------
 
 test("T08: a card built from a rule that changed is rebuilt before the owner's answer runs", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const id = storeRule(table);
   table("ai_email_triage").set(ID(1), triageRow(1, { ruleId: id, ruleVersion: 1, ruleActions: PROMO_ACTIONS, ruleReason: "I'm not sure enough about this one." }));
   const card = cardView(ID(1), table("ai_email_triage").get(ID(1))!);
@@ -278,7 +278,7 @@ test("T08: a card built from a rule that changed is rebuilt before the owner's a
 // ---- Automatic decisions in the pipeline ----------------------------------------------------
 
 function pipeline(env: Record<string, string>, options: { examples?: ExampleHit[]; settings?: Row } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("email_messages").set("conn-a_m1", {
     businessId: BIZ, connectionId: "conn-a", providerMessageId: "m1", threadId: "t1", folder: "inbox", unread: true,
     fromName: "Deals", fromAddress: "deals@supplier.example", to: "jobs@business.example", cc: "", subject: "Spring sale",
@@ -351,7 +351,7 @@ test("a type the owner switched off stays in the inbox: no card, no push", async
 // ---- Running a rule's decision --------------------------------------------------------------
 
 function runner(options: { env?: Record<string, string>; paused?: boolean; stats?: Row } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const ruleId = storeRule(table, { stats: options.stats });
   table("ai_email_triage").set(ID(1), triageRow(1, { status: "auto_done", decisionId: ID(1), ruleId, ruleVersion: 1, result: { ...PROMO, urgency: "today" } }));
   table("email_messages").set("conn-a_m1", {
@@ -441,7 +441,7 @@ test("T07: undoing a rule's action sends the rule back to asking", async () => {
 });
 
 test("an undone owner answer no longer counts towards a rule", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   await answer(db, table, 1, 3);
   table("ai_email_decisions").set(ID(3), { ...table("ai_email_decisions").get(ID(3))!, undone: true });
   assert.equal(await sameDecisionsInARow(db, BIZ, { confirmedKind: "promotion", actionsKey: PROMO_KEY }), 0);

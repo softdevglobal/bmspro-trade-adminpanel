@@ -237,10 +237,13 @@ describe("the demo cannot send or charge", () => {
     }
   });
   it("makes no request except to its own two routes", () => {
-    const source = readFileSync(new URL("../components/sales-demo/demo-workspace.tsx", import.meta.url), "utf8");
-    const urls = [...source.matchAll(/post\("([^"]+)"/g)].map(match => match[1]);
+    const read = (name: string) => readFileSync(new URL(`../components/sales-demo/${name}`, import.meta.url), "utf8");
+    // The entry screen opens the link; the workspace reports progress. api.ts holds post(), the only fetch.
+    const callers = ["demo-gate.tsx", "demo-workspace.tsx", "demo-shell.tsx", "guide.tsx"].map(read).join("\n");
+    const urls = [...callers.matchAll(/post\("([^"]+)"/g)].map(match => match[1]);
     assert.deepEqual([...new Set(urls)].sort(), ["/api/demo/event", "/api/demo/open"]);
-    assert.ok(!/\bfetch\(/.test(source.replace(/async function post[\s\S]*?\n}\n/, "")), "only post() may call fetch");
+    assert.ok(!/\bfetch\(|XMLHttpRequest|sendBeacon/.test(callers), "only post() may call fetch");
+    assert.equal(read("api.ts").match(/\bfetch\(/g)?.length, 1);
     for (const file of ["components/sales-demo/screens.tsx", "components/sales-demo/ui.tsx"]) {
       const screens = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
       assert.ok(!/\bfetch\(|XMLHttpRequest|sendBeacon|navigator\.clipboard|window\.open|location\.href/.test(screens), `${file} must not make a request or leave the page`);
@@ -248,9 +251,11 @@ describe("the demo cannot send or charge", () => {
   });
   it("shows a preview note wherever a screen reports a finished task", () => {
     const screens = readFileSync(new URL("../components/sales-demo/screens.tsx", import.meta.url), "utf8");
-    const reports = screens.match(/onDone\(\)/g)?.length ?? 0;
-    const previews = screens.match(/<Preview>/g)?.length ?? 0;
-    assert.ok(reports >= 5 && previews >= reports, "each screen that reports a task also shows a preview note");
+    // Finished is the shared ending, and it carries the preview note.
+    assert.match(screens, /function Finished\([\s\S]*?<Preview>[\s\S]*?\n}/);
+    const reporting = screens.split(/^export function /m).slice(1).filter(screen => screen.includes("onDone();"));
+    assert.ok(reporting.length >= 5, "the screens that report a task");
+    for (const screen of reporting) assert.ok(screen.includes("<Finished "), `${screen.slice(0, screen.indexOf("("))} shows no preview note`);
   });
 });
 

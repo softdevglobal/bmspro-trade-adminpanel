@@ -3,6 +3,7 @@ import "server-only";
 
 import { logQuotationAuditForActor } from "@/lib/audit/action-logs";
 import { adminDb, adminStorage } from "@/lib/firebase/admin";
+import { countReads } from "@/lib/server-timing";
 import { parseBookingStatus } from "@/lib/bookings/types";
 import { readSeriesRequestLinks } from "@/lib/bookings/series-records";
 import type {
@@ -2286,12 +2287,14 @@ async function enrichQuotationsFromInspections(
   };
 
   const metaById = new Map<string, InspectionMeta>();
-  for (let i = 0; i < ids.length; i += 10) {
-    const chunk = ids.slice(i, i + 10);
-    const refs = chunk.map((id) =>
-      adminDb.collection(REQUESTS_COLLECTION).doc(id),
-    );
-    const snaps = await adminDb.getAll(...refs);
+  // All the groups of ten are requested together rather than one after another.
+  const groups = await Promise.all(
+    Array.from({ length: Math.ceil(ids.length / 10) }, (_, i) =>
+      adminDb.getAll(...ids.slice(i * 10, i * 10 + 10).map((id) => adminDb.collection(REQUESTS_COLLECTION).doc(id))),
+    ),
+  );
+  countReads(ids.length);
+  for (const snaps of groups) {
     for (const snap of snaps) {
       if (!snap.exists) continue;
       const data = snap.data() ?? {};
@@ -2496,11 +2499,19 @@ export async function listBusinessQuotations(
   const quotations = snapshot.docs.map((doc) =>
     mapQuotationDoc(doc.id, doc.data() ?? {}),
   );
-  const enriched = await enrichQuotationsFromInspections(quotations);
+  countReads(Math.max(1, snapshot.docs.length));
   const { enrichQuotationsWithInvoices } = await import(
     "@/lib/invoices/enrich-quotations"
   );
-  return enrichQuotationsWithInvoices(enriched);
+  // Neither lookup needs the other's result, so both run at once. The invoice one only adds invoice fields.
+  const [enriched, invoiced] = await Promise.all([
+    enrichQuotationsFromInspections(quotations),
+    enrichQuotationsWithInvoices(quotations),
+  ]);
+  return enriched.map((quotation, i) => {
+    const { invoiceId, invoiceCode, invoiceStatus, invoicePdfUrl } = invoiced[i];
+    return invoiceId ? { ...quotation, invoiceId, invoiceCode, invoiceStatus, invoicePdfUrl } : quotation;
+  });
 }
 
 /** Lists quotations created by a specific staff member (newest first). */

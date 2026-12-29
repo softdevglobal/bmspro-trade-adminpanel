@@ -21,20 +21,31 @@ const fixtures: Record<string, string> = {
     const query = filters => ({
       where: (field, op, value) => query([...filters, [field, op, value]]),
       orderBy: (field, direction) => query([...filters, ["orderBy", field, direction]]),
+      limit: () => query(filters),
+      get: async () => ({ size: 0, docs: [] }),
+      aggregate: () => ({ get: async () => ({ data: () => ({ ms: 0, events: 0 }) }) }),
       count: () => ({ get: async () => ({ data: () => ({ count: globalThis.__countQuery(filters) }) }) }),
     });
+    // Allowance balances and reservations start absent; everything else has the data below.
+    const snapshot = (path, data) => path.includes("/allowance_")
+      ? { exists: false, data: () => undefined, get: () => undefined }
+      : { exists: true, data, get: field => data()?.[field] };
     const ref = (collection, id) => ({
-      get: async () => ({ data: () => collection === "users"
+      get: async () => snapshot(collection, () => collection === "ai_usage_accounts"
+        ? { packageEnrollment: { package: { id: "test-ai", minutes: 1000 }, period: { start: 0, end: Number.MAX_SAFE_INTEGER } } }
+        : collection === "users"
         ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
         : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true,
-          sophieAgentName: globalThis.__aiOwnerBusinessAgentName }) }),
-      collection: name => ({ doc: childId => ref(collection + "/" + id + "/" + name, childId) }),
+          sophieAgentName: globalThis.__aiOwnerBusinessAgentName })),
+      collection: name => ({ ...query([]), doc: childId => ref(collection + "/" + id + "/" + name, childId) }),
+      set: async () => {},
       create: async record => {
         if (globalThis.__ownerUsageFails) throw new Error("Usage store unavailable");
         (globalThis.__ownerUsageSessions ??= []).push({ path: collection + "/" + id, record });
       },
     });
-    exports.adminDb = { collection: collection => ({ ...query([]), doc: id => ref(collection, id) }) };
+    exports.adminDb = { collection: collection => ({ ...query([]), doc: id => ref(collection, id) }),
+      runTransaction: async run => run({ get: target => target.get(), set: () => {}, update: () => {}, create: () => {} }) };
   `,
   "lib/onboarding/server": `
     exports.requireBusinessMember = async request => {

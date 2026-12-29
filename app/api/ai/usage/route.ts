@@ -1,4 +1,5 @@
-import { requireBusinessOwner } from "@/lib/onboarding/services/server";
+import { serverTimer } from "@/lib/server-timing";
+import { requireBusinessOwnerWithBusiness } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
 import { getBusinessUsage } from "@/lib/ai/usage/server";
 
@@ -7,12 +8,14 @@ export const dynamic = "force-dynamic";
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
 export async function GET(request: Request) {
-  const auth = await requireBusinessOwner(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireBusinessOwnerWithBusiness(request));
   if (!auth.ok) return json({ ok: false, error: auth.error }, auth.status);
   try {
-    const business = await adminDb.collection("businesses").doc(auth.businessId).get();
-    if (!business.exists) return json({ ok: false, error: "Business not found." }, 404);
-    return json({ ok: true, usage: await getBusinessUsage(adminDb, auth.businessId, business.data()!) });
+    const usage = await timer.time("data", () => getBusinessUsage(adminDb, auth.businessId, auth.business));
+    const response = json({ ok: true, usage });
+    for (const [name, value] of Object.entries(timer.headers())) response.headers.set(name, value);
+    return response;
   } catch {
     return json({ ok: false, error: "Could not load AI usage. Please retry." }, 503);
   }

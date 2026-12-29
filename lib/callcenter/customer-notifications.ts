@@ -3,6 +3,7 @@ import "server-only";
 import { FieldValue, Timestamp, type DocumentData, type QuerySnapshot } from "firebase-admin/firestore";
 import { chunk } from "@/lib/callcenter/tenant";
 import { adminDb } from "@/lib/firebase/admin";
+import { getIndexedQuery } from "@/lib/firebase/indexed-query";
 import { REQUESTS_COLLECTION } from "@/lib/inspection/types";
 import { mapNotificationDoc } from "@/lib/notifications/map-notification-doc";
 import { CUSTOMER_NOTIFICATION_COLLECTION, type NotificationRecord } from "@/lib/notifications/types";
@@ -84,7 +85,14 @@ export async function listCustomerNotificationsFor(
     snaps = [await col.where("createdAt", ">=", Timestamp.fromMillis(since)).orderBy("createdAt", "desc").limit(readLimit).get()];
   } else {
     if (businessIds.length === 0) return [];
-    snaps = await Promise.all(chunk(businessIds).map((ids) => col.where("businessId", "in", ids).limit(readLimit).get()));
+    snaps = await Promise.all(chunk(businessIds).map((ids) => {
+      const records = col.where("businessId", "in", ids);
+      return getIndexedQuery(
+        "call-center-notifications",
+        records.orderBy("createdAt", "desc").limit(readLimit),
+        records.limit(readLimit),
+      );
+    }));
   }
   const docs = snaps
     .flatMap((s) => s.docs.map((doc) => ({ id: doc.id, data: doc.data() ?? {} })))

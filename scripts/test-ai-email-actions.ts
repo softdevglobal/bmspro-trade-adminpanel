@@ -57,7 +57,7 @@ const RESULT: EmailTriageResult = {
 };
 
 function setup(options: { actions: EmailAction[]; triage?: Row; message?: Row | null; env?: Record<string, string>; paused?: boolean; decision?: Row }) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set(TRIAGE_ID, {
     businessId: "business-a", messageId: "conn-a_m1", status: "owner_done", identity: "verified_sender",
     customerName: "Priya Shah", sender: { name: "Acme Accounts", address: "accounts@acme.example" },
@@ -401,7 +401,7 @@ test("the form starts with the sender and what the AI read, and the owner checks
 });
 
 test("a decision that will really run needs the details; a practice one doesn't", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const triageRow = (shadow: boolean) => ({
     businessId: "business-a", messageId: "conn-a_m1", status: "new", precheck: "none", shadow,
     sender: { name: "Priya", address: "priya@customer.example" }, result: { ...RESULT, kind: "inspection_request" },

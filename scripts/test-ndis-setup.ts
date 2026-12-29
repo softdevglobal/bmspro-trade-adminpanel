@@ -625,7 +625,7 @@ describe("Per-visit NDIS scope (scheduler marks a 0120 visit)", () => {
     assert.ok(!staff.ok && staff.status === 403);
     const inReview = decideNdisScopeChange({ ...base, groupCode: "0107" });
     assert.ok(!inReview.ok && inReview.status === 409);
-    assert.match(inReview.error, /0107 .* not active .*Needs scope review/);
+    assert.match(inReview.error, /0107 .* not active .*Separate review/);
     const notChosen = decideNdisScopeChange({ ...base, groupCode: "0138" });
     assert.ok(!notChosen.ok && /not one of your NDIS services/.test(notChosen.error));
     const paused = decideNdisScopeChange({ ...base, rows: pausedRows, groupCode: "0120" });

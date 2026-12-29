@@ -153,7 +153,7 @@ test("the kNN vote: 4 of the 5 nearest must agree on type and actions", () => {
 });
 
 test("saving examples: redacted, one per decision, and flagged summaries are never saved", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const memory = createEmailMemory(db);
   const example = {
     businessId: "business-a", decisionId: "decision-1", kind: "promotion" as const, senderKey: "k",
@@ -193,7 +193,7 @@ function pipeline(options: {
   answer?: Partial<EmailTriageResult> | "fail";
   deps?: Partial<TriageDeps>;
 } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("email_messages").set("conn-a_m1", message(options.message));
   table("ai_email_settings").set("business-a", { enabled: true, enabledAt: Timestamp.fromMillis(ENABLED_AT) });
   const calls = {
