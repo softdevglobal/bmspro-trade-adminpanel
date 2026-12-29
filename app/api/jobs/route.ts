@@ -2,7 +2,7 @@ import { serverTimer } from "@/lib/server-timing";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { logAuditEvent } from "@/lib/audit/server";
 import { actorRoleFromClaim } from "@/lib/audit/types";
-import { createDirectJob, createDirectJobSeries, listBusinessBookings } from "@/lib/bookings/server";
+import { createDirectJob, createDirectJobSeries, listBusinessBookingPage, listBusinessBookings } from "@/lib/bookings/server";
 import {
   expandRecurrenceVisits,
   parseJobRecurrenceRule,
@@ -147,6 +147,17 @@ export async function GET(request: Request) {
     );
   }
 
+  const url = new URL(request.url);
+  const page = url.searchParams.has("limit") || url.searchParams.has("cursor");
+  if (page) {
+    const rawLimit = url.searchParams.get("limit");
+    const limit = rawLimit === null ? 25 : Number(rawLimit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
+    }
+    const result = await timer.time("data", () => listBusinessBookingPage(auth.businessId, url.searchParams.get("cursor"), limit));
+    return NextResponse.json({ ok: true, ...result }, { headers: timer.headers() });
+  }
   const jobs = await timer.time("data", () => listBusinessBookings(auth.businessId));
   return NextResponse.json({ ok: true, jobs }, { headers: timer.headers() });
 }

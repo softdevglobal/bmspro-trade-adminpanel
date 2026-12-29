@@ -31,7 +31,7 @@ import { resolveInvoicePayUrl } from "@/lib/payments/document-pay-link";
 import { allocateInvoiceCode } from "@/lib/reference-codes.server";
 import { REQUESTS_COLLECTION } from "@/lib/inspection/types";
 import { resolveInvoiceCustomer } from "@/lib/invoices/customer";
-import { FieldPath, FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, Timestamp } from "firebase-admin/firestore";
 import { resolveInvoicePaymentDue } from "@/lib/invoices/payment-due";
 import type {
   CreateDirectInvoiceInput,
@@ -330,6 +330,45 @@ export async function listBusinessInvoices(
     .map((doc) => mapInvoiceDoc(doc.id, doc.data() ?? {}))
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0))
     .slice(0, INVOICE_LIST_LIMIT);
+}
+
+const INVOICE_PAGE_DEFAULT = 25;
+const INVOICE_PAGE_MAX = 100;
+
+/** Fetch one business-scoped invoice page; cursor is base64url JSON [createdAtMs, id]. */
+export async function listBusinessInvoicePage(
+  businessId: string,
+  options: { cursor?: string | null; pageSize?: number } = {},
+): Promise<{ invoices: InvoiceDetail[]; nextCursor: string | null }> {
+  const pageSize = Math.max(1, Math.min(INVOICE_PAGE_MAX, Math.floor(options.pageSize ?? INVOICE_PAGE_DEFAULT)));
+  let cursor: [number, string] | null = null;
+  if (options.cursor) {
+    try {
+      const decoded = JSON.parse(Buffer.from(options.cursor, "base64url").toString("utf8")) as unknown;
+      if (Array.isArray(decoded) && typeof decoded[0] === "number" && Number.isFinite(decoded[0]) &&
+          typeof decoded[1] === "string" && decoded[1].length > 0 && decoded[1].length <= 128) {
+        cursor = [decoded[0], decoded[1]];
+      } else {
+        throw new Error("Invalid invoice cursor");
+      }
+    } catch {
+      throw new Error("Invalid invoice cursor");
+    }
+  }
+
+  let query = adminDb.collection(INVOICE_COLLECTION)
+    .where("businessId", "==", businessId)
+    .orderBy("createdAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc");
+  if (cursor) query = query.startAfter(Timestamp.fromMillis(cursor[0]), cursor[1]);
+  const snapshot = await query.limit(pageSize + 1).get();
+  const docs = snapshot.docs.slice(0, pageSize);
+  const invoices = docs.map((doc) => mapInvoiceDoc(doc.id, doc.data() ?? {}));
+  const last = docs.at(-1);
+  const nextCursor = snapshot.size > pageSize && last
+    ? Buffer.from(JSON.stringify([last.get("createdAt")?.toMillis?.() ?? 0, last.id])).toString("base64url")
+    : null;
+  return { invoices, nextCursor };
 }
 
 export async function getBusinessInvoiceByQuotationId(

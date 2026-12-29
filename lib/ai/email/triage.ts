@@ -2,7 +2,9 @@ import "server-only";
 
 import { createHash } from "node:crypto";
 import { taskUsage } from "@/lib/ai/usage/calculation";
-import { setUsageEvent, usageEventRef } from "@/lib/ai/usage/server";
+import { AI_USAGE_COLLECTION, setUsageEvent, usageEventRef } from "@/lib/ai/usage/server";
+import { getAiAllowanceBudget } from "@/lib/ai/package-access";
+import { releaseAiAllowance, reserveAiAllowance } from "@/lib/ai/usage/allowance-ledger";
 import { FieldValue, Timestamp, type DocumentData, type DocumentReference, type Firestore } from "firebase-admin/firestore";
 
 import type { AgentHandler } from "@/lib/ai/agent/agent";
@@ -203,6 +205,7 @@ export async function triageEmail(
   if (!(await claimRow(db, ref, event.id, now))) return "duplicate";
 
   const shadow = emailTriageDryRun(env);
+  let allowanceReservationId: string | null = null;
   // What a card and a push show. Never stored for a private sender.
   const shown = {
     sender: { name: message.fromName, address: message.fromAddress },
@@ -265,12 +268,40 @@ export async function triageEmail(
     if (!shadow && result && status !== "ignored" && !row.aiError) {
       const usage = taskUsage("email", ref.id, now);
       await db.runTransaction(async tx => {
-        const recorded = await tx.get(usageEventRef(db, event.businessId, usage));
+        const eventRef = usageEventRef(db, event.businessId, usage);
+        const recorded = await tx.get(eventRef);
+        const reservationRef = allowanceReservationId
+          ? db.collection(AI_USAGE_COLLECTION).doc(event.businessId).collection("allowance_reservations").doc(allowanceReservationId)
+          : null;
+        const reservationSnap = reservationRef ? await tx.get(reservationRef) : null;
+        const reservation = reservationSnap?.data();
+        if (!reservationRef || !reservationSnap?.exists || !Number.isFinite(reservation?.periodStart)) {
+          throw new Error("Email usage reservation is unavailable; retry the workflow.");
+        }
+        const periodStart = Number(reservation?.periodStart);
+        const balanceRef = periodStart !== null
+          ? db.collection(AI_USAGE_COLLECTION).doc(event.businessId).collection("allowance_periods").doc(String(periodStart))
+          : null;
+        const balanceSnap = balanceRef ? await tx.get(balanceRef) : null;
+        if (!balanceRef || !balanceSnap?.exists) throw new Error("Email allowance balance is unavailable; retry the workflow.");
         if (!recorded.exists) setUsageEvent(tx, db, event.businessId, usage);
+        if (balanceRef && balanceSnap && reservation?.state === "reserved" && reservationRef) {
+          const reservedMs = Math.max(0, Number(reservation.reservedMs ?? 0));
+          tx.set(balanceRef, { usedMs: Number(balanceSnap.get("usedMs") ?? 0) + usage.serviceMs,
+            reservedMs: Math.max(0, Number(balanceSnap.get("reservedMs") ?? 0) - reservedMs),
+            revision: Number(balanceSnap.get("revision") ?? 0) + 1, updatedAt: now }, { merge: true });
+          tx.update(reservationRef, { state: "settled", actualMs: usage.serviceMs, settledAt: now });
+        } else if (balanceRef && balanceSnap && !recorded.exists) {
+          // If the reservation expired while a worker was running, preserve the
+          // completed usage in the same period instead of silently losing it.
+          tx.set(balanceRef, { usedMs: Number(balanceSnap.get("usedMs") ?? 0) + usage.serviceMs,
+            revision: Number(balanceSnap.get("revision") ?? 0) + 1, updatedAt: now }, { merge: true });
+        }
         tx.set(ref, completedRow, { merge: true });
       });
     } else {
       await ref.set(completedRow, { merge: true });
+      if (allowanceReservationId) await releaseAiAllowance(db, event.businessId, allowanceReservationId, now);
     }
     await recordAgentAction(db, {
       businessId: event.businessId,
@@ -374,6 +405,21 @@ export async function triageEmail(
     businessId: event.businessId, connectionId: connection.id, threadId: message.threadId,
     senderKey: senderKey(event.businessId, message.fromAddress), text: body.text,
   }, now).catch(() => null);
+  // Reserve before the embedding request as well as classification. A duplicate or
+  // non-AI outcome releases this reservation in finish(); a successful workflow
+  // consumes the existing one-minute task allowance.
+  if (!shadow) {
+    const budget = await getAiAllowanceBudget(db, event.businessId, now);
+    const usageReservationId = ref.id;
+    if (!budget || budget.allowanceMs - budget.usedMs < 60_000) {
+      return finish({ ...known, status: "new", aiError: "allowance_unavailable" }, "allowance_unavailable");
+    }
+    const reserved = await reserveAiAllowance(db, { businessId: event.businessId, id: usageReservationId,
+      period: budget.period, allowanceMs: budget.allowanceMs, baselineUsedMs: budget.usedMs,
+      reserveMs: 60_000, now });
+    if (reserved === "unavailable") return finish({ ...known, status: "new", aiError: "allowance_unavailable" }, "allowance_unavailable");
+    allowanceReservationId = usageReservationId;
+  }
   const vector = await deps.embed(memoryText(message.subject, body.text)).catch(() => null);
   const examples = vector ? await deps.nearestExamples(event.businessId, vector).catch(() => []) : [];
   // The owner's own types join the list (step 7b).

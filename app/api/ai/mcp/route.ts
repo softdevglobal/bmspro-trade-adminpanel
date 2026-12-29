@@ -41,7 +41,7 @@ export async function POST(request: Request) {
   const authMs = Math.round(performance.now() - started);
   if (!auth.ok) return unauthorized(auth.status);
   try {
-  if (!await hasActiveAiPackage(adminDb, auth.binding.businessId)) return Response.json({ error: "AI package required." }, { status: 403 });
+  if (!await hasActiveAiPackage(adminDb, auth.binding.businessId, Date.now(), request.headers.get("x-bmspro-call-id"))) return Response.json({ error: "AI package required." }, { status: 403 });
     if (!allowVoiceRequest(auth.binding.did)) {
       return Response.json({ error: "Trade voice request limit reached." }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
     }

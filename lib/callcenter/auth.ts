@@ -1,4 +1,5 @@
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
+import { superAdminProfileAllowed } from "@/lib/auth/access-state";
 import "server-only";
 import { resolveCallCenterAgentProfile } from "@/lib/callcenter/agent-access";
 import { adminDb } from "@/lib/firebase/admin";
@@ -13,7 +14,7 @@ async function isSuperAdmin(decoded: DecodedIdToken): Promise<boolean> {
     return true;
   }
   const snap = await adminDb.collection("super_admins").doc(decoded.uid).get();
-  return snap.exists && snap.data()?.isActive !== false;
+  return snap.exists && superAdminProfileAllowed(snap.data());
 }
 
 /**
