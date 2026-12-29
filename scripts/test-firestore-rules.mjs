@@ -153,6 +153,37 @@ for (const [collection, id] of [
   );
 }
 
+console.log("\ntenant isolation — owner A cannot list, create, change or delete tenant B's records");
+const TENANT_B_RECORDS = [
+  ["jobs", "job-b"],
+  ["invoices", "invoice-b"],
+  ["items", "item-b"],
+  ["quotations", "quote-b"],
+  ["requests", "request-b"],
+];
+const tenantBSnapshot = async () => {
+  const rows = {};
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    for (const [name, id] of TENANT_B_RECORDS) {
+      rows[`${name}/${id}`] = (await getDoc(doc(context.firestore(), name, id))).data();
+      rows[`${name}/${id}-from-a`] = (await getDoc(doc(context.firestore(), name, `${id}-from-a`))).data() ?? null;
+    }
+  });
+  return JSON.stringify(rows);
+};
+const tenantBBefore = await tenantBSnapshot();
+for (const [name, id] of TENANT_B_RECORDS) {
+  await expect(`owner A cannot list tenant B's ${name}`,
+    assertFails(getDocs(query(collection(asOwnerA, name), where("businessId", "==", BUSINESS_B)))));
+  await expect(`owner A cannot update ${name}/${id}`, assertFails(updateDoc(doc(asOwnerA, name, id), { note: "changed by A" })));
+  await expect(`owner A cannot delete ${name}/${id}`, assertFails(deleteDoc(doc(asOwnerA, name, id))));
+  await expect(`owner A cannot create a ${name} record in tenant B`,
+    assertFails(setDoc(doc(asOwnerA, name, `${id}-from-a`), { businessId: BUSINESS_B })));
+}
+const tenantBAfter = await tenantBSnapshot();
+await expect("tenant B's records are unchanged afterwards",
+  tenantBAfter === tenantBBefore ? Promise.resolve() : Promise.reject(new Error("a tenant B record changed")));
+
 console.log("\ntenant isolation — owner A reaches its own tenant");
 for (const [collection, id] of [
   ["jobs", "job-a"],

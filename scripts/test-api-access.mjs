@@ -556,6 +556,37 @@ try {
       `  FAIL  tenant suspension writes an attributed audit entry\n        before=${before} after=${after} entry=${JSON.stringify(entry ?? null)}`,
     );
   }
+
+  // Last, as these change owner B's account (tenant A is suspended above).
+  console.log("\nexpired, revoked and changed sign-ins — the current account decides");
+  const ownItems = { path: "/api/items" };
+  await expectStatus("owner B's current token works", 200, { ...ownItems, token: ownerB });
+  // The emulator's tokens are unsigned, so a copy can be re-dated to have expired an hour ago.
+  const [tokenHeader, tokenBody] = ownerB.split(".");
+  const tokenClaims = JSON.parse(Buffer.from(tokenBody, "base64url").toString());
+  const expiredClaims = { ...tokenClaims, iat: tokenClaims.iat - 7200, auth_time: tokenClaims.auth_time - 7200, exp: tokenClaims.iat - 3600 };
+  const reencode = (claims) => `${tokenHeader}.${Buffer.from(JSON.stringify(claims)).toString("base64url")}.`;
+  // Control: re-encoded unchanged it still works, so only the dates make the next one fail.
+  await expectStatus("the same token re-encoded unchanged still works", 200, { ...ownItems, token: reencode(tokenClaims) });
+  await expectStatus("an expired token is refused", 401, { ...ownItems, token: reencode(expiredClaims) });
+  const ownerBProfile = adminDb.collection("users").doc("owner-b");
+  await ownerBProfile.update({ disabled: true });
+  await expectStatus("a disabled profile is refused, same token", [401, 403], { ...ownItems, token: ownerB });
+  await ownerBProfile.update({ disabled: false });
+  await expectStatus("re-enabled, the same token works again", 200, { ...ownItems, token: ownerB });
+  await ownerBProfile.update({ role: "staff" });
+  await expectStatus("a role lowered after sign-in is refused with the old owner token", [401, 403], { ...ownItems, token: ownerB });
+  await ownerBProfile.update({ businessId: BUSINESS_A, role: "owner" });
+  await expectStatus("a profile moved to another business is refused with the old token", [401, 403], { ...ownItems, token: ownerB });
+  await ownerBProfile.update({ businessId: BUSINESS_B });
+  await expectStatus("restored, the same token works again", 200, { ...ownItems, token: ownerB });
+  // Signed out everywhere: tokens issued before it stop working (revocation counts whole seconds).
+  await new Promise((done) => setTimeout(done, 1100));
+  await adminAuth.revokeRefreshTokens("owner-b");
+  await expectStatus("a token from before sign-out-everywhere is refused", 401, { ...ownItems, token: ownerB });
+  await new Promise((done) => setTimeout(done, 1100));
+  const signedInAgain = await tokenFor("owner-b", { role: "owner", businessId: BUSINESS_B });
+  await expectStatus("a new sign-in after that works", 200, { ...ownItems, token: signedInAgain });
 } finally {
   child.kill("SIGTERM");
 }

@@ -148,7 +148,7 @@ service cloud.firestore {
         || (businessAccessible(businessId) && (
           ownsBusiness(businessId)
           || userOwnsBusiness(businessId)
-          || (signedInUserDocExists() && resource.data.ownerUid == request.auth.uid)
+          || (signedInUserDocExists() && resource.data.get('ownerUid', null) == request.auth.uid)
         )));
       allow create, update, delete: if false;
     }
@@ -169,8 +169,8 @@ service cloud.firestore {
     function ownsStaffInspection() {
       return isBusinessStaff()
         && resource.data.businessId == request.auth.token.businessId
-        && resource.data.assignedTo is map
-        && resource.data.assignedTo.uid == request.auth.uid;
+        && resource.data.get('assignedTo', null) is map
+        && resource.data.assignedTo.get('uid', null) == request.auth.uid;
     }
 
     function userFcmFieldKeys() {
@@ -238,11 +238,11 @@ service cloud.firestore {
     function ownsLegacyNotification() {
       return isSignedIn()
         && (
-          resource.data.staffUid == request.auth.uid
-          || resource.data.ownerUid == request.auth.uid
-          || resource.data.branchAdminUid == request.auth.uid
-          || resource.data.customerUid == request.auth.uid
-          || resource.data.targetAdminUid == request.auth.uid
+          resource.data.get('staffUid', null) == request.auth.uid
+          || resource.data.get('ownerUid', null) == request.auth.uid
+          || resource.data.get('branchAdminUid', null) == request.auth.uid
+          || resource.data.get('customerUid', null) == request.auth.uid
+          || resource.data.get('targetAdminUid', null) == request.auth.uid
         );
     }
 
@@ -276,7 +276,7 @@ service cloud.firestore {
     // Staff attendance / GPS check-ins (mobile background location).
     match /staff_check_ins/{checkInId} {
       allow read: if hasAccountAccess() && (isSuperAdmin()
-        || (isSignedIn() && recordBusinessAccessible() && resource.data.staffId == request.auth.uid));
+        || (isSignedIn() && recordBusinessAccessible() && resource.data.get('staffId', null) == request.auth.uid));
       // Attendance is recorded by the API with server identity and timestamps.
       allow create, update: if false;
       allow delete: if false;
@@ -291,7 +291,7 @@ service cloud.firestore {
     }
 
     match /service_templates/{templateId} {
-      allow read: if hasAccountAccess() && (isSuperAdmin() || (isBusinessOwner() && resource.data.isActive == true));
+      allow read: if hasAccountAccess() && (isSuperAdmin() || (isBusinessOwner() && resource.data.get('isActive', false) == true));
       allow create, update, delete: if false;
     }
 
@@ -327,7 +327,7 @@ service cloud.firestore {
     // from an authenticated profile.
     function ownsCustomerNotification() {
       return isSignedIn() && recordBusinessAccessible()
-        && resource.data.customerId == request.auth.uid;
+        && resource.data.get('customerId', null) == request.auth.uid;
     }
 
     match /customer_notifications/{notificationId} {
@@ -341,7 +341,7 @@ service cloud.firestore {
     /** uid only — see the note on ownsCustomerNotification. */
     function ownsCustomerInspection() {
       return isSignedIn() && recordBusinessAccessible()
-        && resource.data.customerId == request.auth.uid;
+        && resource.data.get('customerId', null) == request.auth.uid;
     }
 
     match /requests/{requestId} {
@@ -457,7 +457,7 @@ service cloud.firestore {
     match /conversations/{conversationId} {
       allow read: if hasAccountAccess() && (isSuperAdmin()
         || isCallCenterAgent()
-        || (isSignedIn() && resource.data.userId == request.auth.uid));
+        || (isSignedIn() && resource.data.get('userId', null) == request.auth.uid));
       allow create, update, delete: if false;
 
       match /messages/{messageId} {
@@ -476,7 +476,7 @@ service cloud.firestore {
       return isSignedIn()
         && (
           request.auth.uid in resource.data.participantIds
-          || resource.data.tenantUserUid == request.auth.uid
+          || resource.data.get('tenantUserUid', null) == request.auth.uid
         );
     }
 
@@ -532,8 +532,8 @@ service cloud.firestore {
     // and the requester read; approvals/rejections happen via the Admin SDK.
     match /leaveRequests/{leaveId} {
       allow read: if hasAccountAccess() && (isSuperAdmin()
-        || (isSignedIn() && resource.data.requesterUid == request.auth.uid)
-        || (isSignedIn() && resource.data.ownerUid == request.auth.uid)
+        || (isSignedIn() && resource.data.get('requesterUid', null) == request.auth.uid)
+        || (isSignedIn() && resource.data.get('ownerUid', null) == request.auth.uid)
         || (isBusinessOwner()
             && resource.data.businessId == request.auth.token.businessId)
         || userOwnsBusiness(resource.data.businessId));
