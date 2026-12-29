@@ -1,6 +1,6 @@
 import { validateCustomerForm } from "@/lib/customer/form";
 import { createBusinessCustomer } from "@/lib/customer/manage";
-import { listBusinessCustomers } from "@/lib/customer/server";
+import { listBusinessCustomerPage, listBusinessCustomers } from "@/lib/customer/server";
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { consumeRateLimits } from "@/lib/security/rate-limit";
@@ -18,6 +18,16 @@ export async function GET(request: Request) {
   }
 
   try {
+    const url = new URL(request.url);
+    if (url.searchParams.has("limit") || url.searchParams.has("cursor")) {
+      const rawLimit = url.searchParams.get("limit");
+      const limit = rawLimit === null ? 25 : Number(rawLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
+      }
+      const page = await listBusinessCustomerPage(auth.businessId, url.searchParams.get("cursor"), limit);
+      return NextResponse.json({ ok: true, ...page });
+    }
     const customers = await listBusinessCustomers(auth.businessId);
     return NextResponse.json({ ok: true, customers });
   } catch (error) {

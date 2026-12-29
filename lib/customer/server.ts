@@ -17,7 +17,7 @@ import {
   type CustomerProfileInput,
 } from "@/lib/customer/types";
 import { sendCustomerWelcomeEmail } from "@/lib/email/templates";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue } from "firebase-admin/firestore";
 
 export type AuthedCustomer = {
   uid: string;
@@ -402,4 +402,43 @@ export async function listBusinessCustomers(
   return snap.docs
     .map((doc) => mapCustomerDoc(doc.id, doc.data() ?? {}))
     .sort((a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0));
+}
+
+export type CustomerListSummary = Pick<CustomerProfile,
+  "uid" | "fullName" | "email" | "phone" | "company" | "createdAt" | "updatedAt"
+>;
+
+/** Business-scoped customer directory page with only list-card fields. */
+export async function listBusinessCustomerPage(
+  businessId: string,
+  cursor?: string | null,
+  pageSize = 25,
+): Promise<{ customers: CustomerListSummary[]; nextCursor: string | null }> {
+  const size = Math.max(1, Math.min(100, Math.floor(pageSize)));
+  let query = adminDb.collection(CUSTOMER_COLLECTION)
+    .where("registeredBusinessId", "==", businessId)
+    .orderBy("updatedAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc");
+  if (cursor) {
+    const snap = await adminDb.collection(CUSTOMER_COLLECTION).doc(cursor).get();
+    if (!snap.exists || snap.get("registeredBusinessId") !== businessId)
+      throw new Error("Invalid customer cursor");
+    query = query.startAfter(snap);
+  }
+  const page = await query.select("registeredBusinessId", "fullName", "email", "phone", "company", "createdAt", "updatedAt")
+    .limit(size + 1).get();
+  const docs = page.docs.slice(0, size);
+  const customers = docs.map((doc) => {
+    const customer = mapCustomerDoc(doc.id, doc.data() ?? {});
+    return {
+      uid: customer.uid,
+      fullName: customer.fullName,
+      email: customer.email,
+      phone: customer.phone,
+      company: customer.company,
+      createdAt: customer.createdAt,
+      updatedAt: customer.updatedAt,
+    };
+  });
+  return { customers, nextCursor: page.size > size ? docs.at(-1)?.id ?? null : null };
 }

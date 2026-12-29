@@ -7,7 +7,7 @@ import {
   createDirectInvoice,
   createInvoiceFromQuotation,
   getBusinessInvoiceByQuotationId,
-  listBusinessInvoices,
+  listBusinessInvoicePage,
   markBusinessInvoicePaid,
   sendInvoiceReviewRequest,
   undoCancelBusinessInvoice,
@@ -111,8 +111,14 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, invoice });
     }
 
-    const invoices = await listBusinessInvoices(auth.businessId);
-    return NextResponse.json({ ok: true, invoices });
+    const rawPageSize = url.searchParams.get("limit");
+    const cursor = url.searchParams.get("cursor");
+    const pageSize = rawPageSize === null ? 10 : Number(rawPageSize);
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
+      return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
+    }
+    const page = await listBusinessInvoicePage(auth.businessId, { cursor, pageSize });
+    return NextResponse.json({ ok: true, ...page });
   } catch (error) {
     console.error("[invoices] list failed:", error);
     return NextResponse.json(

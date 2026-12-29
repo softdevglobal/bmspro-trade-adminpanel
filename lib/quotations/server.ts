@@ -48,7 +48,7 @@ import {
   allocateInspectionRequestCode,
   allocateQuotationCode,
 } from "@/lib/reference-codes.server";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldPath, FieldValue } from "firebase-admin/firestore";
 import { PLATFORM_TIME_ZONE } from "@/lib/platform/timezone";
 import type { BankTransferDetails } from "@/lib/onboarding/server";
 
@@ -2195,6 +2195,57 @@ export async function listQuotationsForInspection(
 }
 
 export const QUOTATION_LIST_LIMIT = 80;
+
+export type QuotationListSummary = Pick<QuotationDetail,
+  "id" | "quotationCode" | "businessId" | "serviceTitle" | "customer" |
+  "finalPriceAud" | "status" | "customerDecision" | "bookingCode" |
+  "createdBy" | "createdAt" | "updatedAt"
+>;
+
+/** Compact list projection. Intentionally skips inspection and invoice fan-out reads. */
+export async function listBusinessQuotationSummaries(
+  businessId: string,
+  createdBy?: string,
+  cursor?: string | null,
+  pageSize = 25,
+): Promise<{ quotations: QuotationListSummary[]; nextCursor: string | null }> {
+  const size = Math.max(1, Math.min(100, Math.floor(pageSize)));
+  let query = adminDb.collection(QUOTATION_COLLECTION)
+    .where("businessId", "==", businessId)
+    .orderBy("createdAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc");
+  if (createdBy) query = query.where("createdBy", "==", createdBy);
+  if (cursor) {
+    const snap = await adminDb.collection(QUOTATION_COLLECTION).doc(cursor).get();
+    if (!snap.exists || snap.get("businessId") !== businessId || (createdBy && snap.get("createdBy") !== createdBy))
+      throw new Error("Invalid quotation cursor");
+    query = query.startAfter(snap);
+  }
+  const snapshot = await query.select(
+    "quotationCode", "businessId", "serviceTitle", "customer", "finalPriceAud",
+    "status", "customerDecision", "bookingCode", "createdBy", "createdAt", "updatedAt",
+  ).limit(size + 1).get();
+  const docs = snapshot.docs.slice(0, size);
+  const quotations = docs.map((doc) => {
+    const data = doc.data();
+    const quotation = mapQuotationDoc(doc.id, data);
+    return {
+      id: quotation.id,
+      quotationCode: quotation.quotationCode,
+      businessId: quotation.businessId,
+      serviceTitle: quotation.serviceTitle,
+      customer: quotation.customer,
+      finalPriceAud: quotation.finalPriceAud,
+      status: quotation.status,
+      customerDecision: quotation.customerDecision,
+      bookingCode: quotation.bookingCode,
+      createdBy: quotation.createdBy,
+      createdAt: quotation.createdAt,
+      updatedAt: quotation.updatedAt,
+    };
+  });
+  return { quotations, nextCursor: snapshot.size > size ? docs.at(-1)?.id ?? null : null };
+}
 
 async function enrichQuotationsFromInspections(
   quotations: QuotationDetail[],

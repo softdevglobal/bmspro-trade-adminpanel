@@ -59,7 +59,7 @@ import {
   resolveBusinessOwnerUid,
   sendStaffMobilePush,
 } from "@/lib/notifications/push";
-import { FieldValue, Timestamp, type Transaction } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, Timestamp, type Transaction } from "firebase-admin/firestore";
 import { sortBookingsNewestFirst } from "@/lib/bookings/map-booking-doc";
 import type { BookingStatus } from "@/lib/bookings/types";
 import {
@@ -151,6 +151,29 @@ export async function listBusinessBookings(
     mapBookingDoc(doc.id, doc.data() ?? {}),
   );
   return sortBookingsNewestFirst(bookings);
+}
+
+export async function listBusinessBookingPage(
+  businessId: string,
+  cursor?: string | null,
+  pageSize = 25,
+): Promise<{ jobs: BookingDetail[]; nextCursor: string | null }> {
+  const size = Math.max(1, Math.min(100, Math.floor(pageSize)));
+  let query = adminDb.collection(JOBS_COLLECTION)
+    .where("businessId", "==", businessId)
+    .orderBy("createdAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc");
+  if (cursor) {
+    const snap = await adminDb.collection(JOBS_COLLECTION).doc(cursor).get();
+    if (!snap.exists || snap.get("businessId") !== businessId) throw new Error("Invalid job cursor");
+    query = query.startAfter(snap);
+  }
+  const page = await query.limit(size + 1).get();
+  const docs = page.docs.slice(0, size);
+  return {
+    jobs: sortBookingsNewestFirst(docs.map((doc) => mapBookingDoc(doc.id, doc.data() ?? {}))),
+    nextCursor: page.size > size ? docs.at(-1)?.id ?? null : null,
+  };
 }
 
 export async function createBookingFromInspection(

@@ -14,6 +14,7 @@ import {
   type CustomerOwnershipIdentity,
 } from "@/lib/customer/ownership";
 import { adminDb } from "@/lib/firebase/admin";
+import { FieldPath } from "firebase-admin/firestore";
 import { COLLECTIONS } from "@/lib/onboarding/services/collections";
 import {
   mapInspectionDoc,
@@ -329,6 +330,29 @@ export async function listInspectionRequests(
   return sortInspectionRequestsNewestFirst(
     snapshot.docs.map((doc) => mapInspectionDoc(doc.id, doc.data() ?? {})),
   );
+}
+
+export async function listInspectionRequestPage(
+  businessId: string,
+  cursor?: string | null,
+  pageSize = 25,
+): Promise<{ requests: InspectionRequestDetail[]; nextCursor: string | null }> {
+  const size = Math.max(1, Math.min(100, Math.floor(pageSize)));
+  let query = adminDb.collection(REQUESTS_COLLECTION)
+    .where("businessId", "==", businessId)
+    .orderBy("createdAt", "desc")
+    .orderBy(FieldPath.documentId(), "desc");
+  if (cursor) {
+    const snap = await adminDb.collection(REQUESTS_COLLECTION).doc(cursor).get();
+    if (!snap.exists || snap.get("businessId") !== businessId) throw new Error("Invalid inspection cursor");
+    query = query.startAfter(snap);
+  }
+  const page = await query.limit(size + 1).get();
+  const docs = page.docs.slice(0, size);
+  return {
+    requests: docs.map((doc) => mapInspectionDoc(doc.id, doc.data() ?? {})),
+    nextCursor: page.size > size ? docs.at(-1)?.id ?? null : null,
+  };
 }
 
 export async function getInspectionRequest(
