@@ -8,6 +8,7 @@ import {
   createDirectInvoice,
   createInvoiceFromQuotation,
   getBusinessInvoiceByQuotationId,
+  INVOICE_LIST_LIMIT,
   listBusinessInvoicePage,
   markBusinessInvoicePaid,
   sendInvoiceReviewRequest,
@@ -115,7 +116,8 @@ export async function GET(request: Request) {
 
     const rawPageSize = url.searchParams.get("limit");
     const cursor = url.searchParams.get("cursor");
-    const pageSize = rawPageSize === null ? 10 : Number(rawPageSize);
+    // The web screens load the list without a limit and do not page, so they keep the newest 80.
+    const pageSize = rawPageSize === null ? INVOICE_LIST_LIMIT : Number(rawPageSize);
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
       return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
     }
