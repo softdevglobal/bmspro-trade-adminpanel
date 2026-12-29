@@ -71,7 +71,13 @@ export function summarizeUsage(businessId: string, businessName: string, period:
   const breakdown = { voice: 0, chat: 0, email: 0 };
   const included = events.filter(event => serviceMsInPeriod(event, period) > 0);
   for (const event of included) breakdown[event.kind] += serviceMsInPeriod(event, period);
+  return summaryFromTotals(businessId, businessName, period, allowanceMinutes,
+    { breakdown, eventCount: included.length, recent: included.sort((a, b) => b.endedAt - a.endedAt).slice(0, 20) });
+}
+
+export function summaryFromTotals(businessId: string, businessName: string, period: UsagePeriod, allowanceMinutes: number | null,
+  { breakdown, eventCount, recent }: Pick<UsageSummary, "breakdown" | "eventCount" | "recent">): UsageSummary {
   const usedMs = breakdown.voice + breakdown.chat + breakdown.email;
   const budgetMs = allowanceMinutes === null ? null : allowanceMinutes * 60_000;
-  return { businessId, businessName, period, allowanceMinutes, usedMs, remainingMs: budgetMs === null ? null : Math.max(0, budgetMs - usedMs), overageMs: budgetMs === null ? 0 : Math.max(0, usedMs - budgetMs), breakdown, eventCount: included.length, recent: included.sort((a, b) => b.endedAt - a.endedAt).slice(0, 20) };
+  return { businessId, businessName, period, allowanceMinutes, usedMs, remainingMs: budgetMs === null ? null : Math.max(0, budgetMs - usedMs), overageMs: budgetMs === null ? 0 : Math.max(0, usedMs - budgetMs), breakdown, eventCount, recent };
 }

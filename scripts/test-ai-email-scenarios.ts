@@ -32,7 +32,7 @@ type RequestMade = { businessId: string; customerName: string; phone: string; ad
 
 /** One database shared by every business, like production; one mailbox per business. */
 function world(knownCustomers: string[] = [], groundedDraft?: TriageDeps["groundedDraft"], full = false) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const sent: Sent[] = [];
   const requests: RequestMade[] = [];
   const preferred: { requestId: string; date: string; timeRange: string }[] = [];

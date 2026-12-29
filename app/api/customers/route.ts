@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { validateCustomerForm } from "@/lib/customer/form";
 import { createBusinessCustomer } from "@/lib/customer/manage";
 import { listBusinessCustomerPage, listBusinessCustomers } from "@/lib/customer/server";
@@ -9,7 +10,8 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const auth = await requireBusinessMember(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireBusinessMember(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -25,11 +27,11 @@ export async function GET(request: Request) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
         return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
       }
-      const page = await listBusinessCustomerPage(auth.businessId, url.searchParams.get("cursor"), limit);
-      return NextResponse.json({ ok: true, ...page });
+      const page = await timer.time("data", () => listBusinessCustomerPage(auth.businessId, url.searchParams.get("cursor"), limit));
+      return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
     }
-    const customers = await listBusinessCustomers(auth.businessId);
-    return NextResponse.json({ ok: true, customers });
+    const customers = await timer.time("data", () => listBusinessCustomers(auth.businessId));
+    return NextResponse.json({ ok: true, customers }, { headers: timer.headers() });
   } catch (error) {
     console.error("[customers] list failed:", error);
     return NextResponse.json(

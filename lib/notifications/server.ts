@@ -4,6 +4,7 @@ import { logCustomerNotificationCreated } from "@/lib/audit/action-logs";
 import { customerOwnsNotificationRecord } from "@/lib/customer/ownership";
 import { normalizeEmail } from "@/lib/customer/types";
 import { adminDb } from "@/lib/firebase/admin";
+import { getIndexedQuery } from "@/lib/firebase/indexed-query";
 import { mapNotificationDoc as mapNotificationRecord } from "@/lib/notifications/map-notification-doc";
 import {
   BUSINESS_NOTIFICATION_COLLECTION,
@@ -1557,11 +1558,14 @@ const NOTIFICATION_LIST_LIMIT = 50;
 export async function listBusinessNotifications(
   businessId: string,
 ): Promise<NotificationRecord[]> {
-  const snapshot = await adminDb
+  const records = adminDb
     .collection(BUSINESS_NOTIFICATION_COLLECTION)
-    .where("businessId", "==", businessId)
-    .limit(NOTIFICATION_LIST_LIMIT)
-    .get();
+    .where("businessId", "==", businessId);
+  const snapshot = await getIndexedQuery(
+    "business-notifications",
+    records.orderBy("createdAt", "desc").limit(NOTIFICATION_LIST_LIMIT),
+    records.limit(NOTIFICATION_LIST_LIMIT),
+  );
   return sortNewestFirst(
     snapshot.docs.map((doc) =>
       mapNotificationRecord(doc.id, "business", doc.data() ?? {}),
@@ -1573,12 +1577,15 @@ export async function listCustomerNotifications(
   customerId: string,
   businessId: string,
 ): Promise<NotificationRecord[]> {
-  const snap = await adminDb
+  const records = adminDb
     .collection(CUSTOMER_NOTIFICATION_COLLECTION)
     .where("customerId", "==", customerId)
-    .where("businessId", "==", businessId)
-    .limit(NOTIFICATION_LIST_LIMIT)
-    .get();
+    .where("businessId", "==", businessId);
+  const snap = await getIndexedQuery(
+    "customer-notifications",
+    records.orderBy("createdAt", "desc").limit(NOTIFICATION_LIST_LIMIT),
+    records.limit(NOTIFICATION_LIST_LIMIT),
+  );
 
   return sortNewestFirst(
     snap.docs.map((doc) => mapNotificationRecord(doc.id, "customer", doc.data())),

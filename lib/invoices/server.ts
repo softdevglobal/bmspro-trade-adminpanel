@@ -1,3 +1,4 @@
+import { getIndexedQuery } from "@/lib/firebase/indexed-query";
 import {invoiceContactBlock} from "@/lib/ai/calls/invoice-contact-guard";
 import "server-only";
 
@@ -315,12 +316,15 @@ export function mapInvoiceDoc(id: string, data: Record<string, unknown>): Invoic
 export async function listBusinessInvoices(
   businessId: string,
 ): Promise<InvoiceDetail[]> {
-  // Filter-only query — avoids a composite index on businessId + createdAt.
-  // Sort newest-first in memory (typical invoice volume is small).
-  const snapshot = await adminDb
+  const invoices = adminDb
     .collection(INVOICE_COLLECTION)
-    .where("businessId", "==", businessId)
-    .get();
+    .where("businessId", "==", businessId);
+  // Read only the newest page. Without the index this reads every invoice, as before.
+  const snapshot = await getIndexedQuery(
+    "business-invoices",
+    invoices.orderBy("createdAt", "desc").limit(INVOICE_LIST_LIMIT),
+    invoices,
+  );
 
   return snapshot.docs
     .map((doc) => mapInvoiceDoc(doc.id, doc.data() ?? {}))

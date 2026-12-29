@@ -65,7 +65,7 @@ test("much the same wording is measured by the words in common", () => {
 // ---- Noticing, offering, approving ------------------------------------------------------------
 
 function world() {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const send = (n: number, name: string, overrides: { body?: string; kind?: string; extra?: Row } = {}) => {
     table("email_messages").set(`conn-a_m${n}`, { businessId: BIZ, connectionId: "conn-a", providerMessageId: `m${n}`, fromName: `${name} Smith`, fromAddress: `${name.toLowerCase()}@example.com` });
     table("ai_email_triage").set(`${n}`.padStart(40, "0"), { businessId: BIZ, messageId: `conn-a_m${n}`, result: { kind: overrides.kind ?? "customer_enquiry" } });

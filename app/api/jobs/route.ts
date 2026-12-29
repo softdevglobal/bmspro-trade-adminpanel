@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { logAuditEvent } from "@/lib/audit/server";
 import { actorRoleFromClaim } from "@/lib/audit/types";
@@ -134,10 +135,11 @@ function resolveJobSchedule(
 }
 
 export async function GET(request: Request) {
+  const timer = serverTimer();
   const token =
     request.headers.get("authorization")?.match(/^Bearer (.+)$/)?.[1] ??
     extractBearerToken(request);
-  const auth = await requireBusinessOwnerFromToken(token);
+  const auth = await timer.time("auth", () => requireBusinessOwnerFromToken(token));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -153,11 +155,11 @@ export async function GET(request: Request) {
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
       return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
     }
-    const result = await listBusinessBookingPage(auth.businessId, url.searchParams.get("cursor"), limit);
-    return NextResponse.json({ ok: true, ...result });
+    const result = await timer.time("data", () => listBusinessBookingPage(auth.businessId, url.searchParams.get("cursor"), limit));
+    return NextResponse.json({ ok: true, ...result }, { headers: timer.headers() });
   }
-  const jobs = await listBusinessBookings(auth.businessId);
-  return NextResponse.json({ ok: true, jobs });
+  const jobs = await timer.time("data", () => listBusinessBookings(auth.businessId));
+  return NextResponse.json({ ok: true, jobs }, { headers: timer.headers() });
 }
 
 /** Owner-authenticated direct job create (skips inspection → quote flow). */

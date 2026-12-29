@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { logAuditEvent } from "@/lib/audit/server";
 import { actorRoleFromClaim } from "@/lib/audit/types";
@@ -7,6 +8,7 @@ import {
   createDirectInvoice,
   createInvoiceFromQuotation,
   getBusinessInvoiceByQuotationId,
+  INVOICE_LIST_LIMIT,
   listBusinessInvoicePage,
   markBusinessInvoicePaid,
   sendInvoiceReviewRequest,
@@ -83,7 +85,8 @@ async function requireInvoiceAuthor(request: Request) {
 }
 
 export async function GET(request: Request) {
-  const auth = await requireInvoiceAuthor(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireInvoiceAuthor(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -113,12 +116,13 @@ export async function GET(request: Request) {
 
     const rawPageSize = url.searchParams.get("limit");
     const cursor = url.searchParams.get("cursor");
-    const pageSize = rawPageSize === null ? 10 : Number(rawPageSize);
+    // The web screens load the list without a limit and do not page, so they keep the newest 80.
+    const pageSize = rawPageSize === null ? INVOICE_LIST_LIMIT : Number(rawPageSize);
     if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 100) {
       return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
     }
-    const page = await listBusinessInvoicePage(auth.businessId, { cursor, pageSize });
-    return NextResponse.json({ ok: true, ...page });
+    const page = await timer.time("data", () => listBusinessInvoicePage(auth.businessId, { cursor, pageSize }));
+    return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
   } catch (error) {
     console.error("[invoices] list failed:", error);
     return NextResponse.json(

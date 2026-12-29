@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import {
   createQuotationForInspection,
   createStandaloneQuotation,
@@ -279,7 +280,8 @@ export async function POST(request: Request) {
 
 /** Lists quotations for a request (admin viewing). */
 export async function GET(request: Request) {
-  const auth = await requireQuotationAuthor(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireQuotationAuthor(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -324,18 +326,18 @@ export async function GET(request: Request) {
       if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
         return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
       }
-      const page = await listBusinessQuotationSummaries(
+      const page = await timer.time("data", () => listBusinessQuotationSummaries(
         auth.businessId,
         restrictToOwn ? auth.uid : undefined,
         url.searchParams.get("cursor"),
         limit,
-      );
-      return NextResponse.json({ ok: true, ...page });
+      ));
+      return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
     }
-    const quotations = restrictToOwn
-      ? await listQuotationsForMember(auth.businessId, auth.uid)
-      : await listBusinessQuotations(auth.businessId);
-    return NextResponse.json({ ok: true, quotations });
+    const quotations = await timer.time("data", () => restrictToOwn
+      ? listQuotationsForMember(auth.businessId, auth.uid)
+      : listBusinessQuotations(auth.businessId));
+    return NextResponse.json({ ok: true, quotations }, { headers: timer.headers() });
   }
 
   const quotations = await listQuotationsForInspection(
