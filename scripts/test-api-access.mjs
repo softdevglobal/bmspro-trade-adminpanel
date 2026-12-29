@@ -112,6 +112,22 @@ async function seed() {
   }
 
   await adminDb.collection("super_admins").doc("root").set({ isActive: true });
+
+  // Every business token must match a current users/{uid} profile (role and
+  // business), or the session check refuses it with 401 before any route runs.
+  for (const [uid, role, businessId] of [
+    ["owner-a", "owner", BUSINESS_A],
+    ["owner-b", "owner", BUSINESS_B],
+    ["staff-a", "staff", BUSINESS_A],
+  ]) {
+    await adminDb.collection("users").doc(uid).set({
+      uid,
+      role,
+      businessId,
+      email: `${uid}@example.com`,
+      createdAt: new Date(),
+    });
+  }
 }
 
 /** Creates an emulator user with claims and returns a usable ID token. */
