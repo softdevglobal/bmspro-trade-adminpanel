@@ -1,10 +1,12 @@
 import { serverTimer } from "@/lib/server-timing";
+import { privateJson } from "@/lib/http/etag";
 import {
   createQuotationForInspection,
   createStandaloneQuotation,
   getBusinessQuotationById,
   listBusinessQuotations,
   listBusinessQuotationSummaries,
+  getBusinessQuotationValueTotals,
   listQuotationsForInspection,
   listQuotationsForMember,
 } from "@/lib/quotations/server";
@@ -320,6 +322,13 @@ export async function GET(request: Request) {
     const scopeOwn = url.searchParams.get("scope") === "own";
     const restrictToOwn =
       auth.restrictToOwnQuotations || scopeOwn;
+    if (url.searchParams.get("view") === "totals") {
+      const totals = await timer.time("data", () => getBusinessQuotationValueTotals(
+        auth.businessId,
+        restrictToOwn ? auth.uid : undefined,
+      ));
+      return privateJson(request, { ok: true, totals }, timer.headers());
+    }
     if (url.searchParams.get("view") === "summary") {
       const rawLimit = url.searchParams.get("limit");
       const limit = rawLimit === null ? 25 : Number(rawLimit);
@@ -332,7 +341,7 @@ export async function GET(request: Request) {
         url.searchParams.get("cursor"),
         limit,
       ));
-      return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
+      return privateJson(request, { ok: true, ...page }, timer.headers());
     }
     const quotations = await timer.time("data", () => restrictToOwn
       ? listQuotationsForMember(auth.businessId, auth.uid)

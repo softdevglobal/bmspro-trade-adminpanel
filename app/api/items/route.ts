@@ -9,6 +9,7 @@ import {
   upsertCatalogItem,
 } from "@/lib/items/server";
 import { requireBusinessMember } from "@/lib/onboarding/server";
+import { privateJson } from "@/lib/http/etag";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
@@ -59,7 +60,7 @@ export async function GET(request: Request) {
   }
 
   const items = await listCatalogItems(auth.businessId);
-  return NextResponse.json({ ok: true, items });
+  return privateJson(request, { ok: true, items });
 }
 
 /** Creates or updates a catalog item — owners and admins only. */

@@ -4,6 +4,8 @@ import "server-only";
 import { logQuotationAuditForActor } from "@/lib/audit/action-logs";
 import { adminDb, adminStorage } from "@/lib/firebase/admin";
 import { countReads } from "@/lib/server-timing";
+import { summarizeQuotationValues, type QuotationValueSummary } from "@/lib/quotations/summary";
+import { checkDocumentTotals } from "@/lib/quotations/document-check";
 import { parseBookingStatus } from "@/lib/bookings/types";
 import { readSeriesRequestLinks } from "@/lib/bookings/series-records";
 import type {
@@ -618,13 +620,15 @@ export async function createQuotationForInspection(
       : 0;
   const gstPricing =
     input.gstPricing === "inclusive" ? "inclusive" : "exclusive";
-  const computedFinal = Math.max(0, subtotalAud - discountAud);
-  const finalPriceAud =
-    typeof input.finalPriceAud === "number" &&
-    Number.isFinite(input.finalPriceAud) &&
-    input.finalPriceAud >= 0
-      ? input.finalPriceAud
-      : computedFinal;
+  // The device's total is a preview: the server adds up the lines itself.
+  const totalsCheck = checkDocumentTotals({
+    lineItems,
+    discountAud,
+    gstPricing,
+    totalAud: input.finalPriceAud,
+  });
+  if (!totalsCheck.ok) return totalsCheck;
+  const finalPriceAud = totalsCheck.totalAud;
   const imageUrls = parseImageUrls(input.imageUrls);
   const depositRequest = parseDepositRequest(input.depositRequest) ?? null;
   const balanceDueAud = computeBalanceDueAud(finalPriceAud);
@@ -1034,13 +1038,15 @@ export async function updateDraftQuotation(
       : 0;
   const gstPricing =
     input.gstPricing === "inclusive" ? "inclusive" : "exclusive";
-  const computedFinal = Math.max(0, subtotalAud - discountAud);
-  const finalPriceAud =
-    typeof input.finalPriceAud === "number" &&
-    Number.isFinite(input.finalPriceAud) &&
-    input.finalPriceAud >= 0
-      ? input.finalPriceAud
-      : computedFinal;
+  // The device's total is a preview: the server adds up the lines itself.
+  const totalsCheck = checkDocumentTotals({
+    lineItems,
+    discountAud,
+    gstPricing,
+    totalAud: input.finalPriceAud,
+  });
+  if (!totalsCheck.ok) return totalsCheck;
+  const finalPriceAud = totalsCheck.totalAud;
   const imageUrls = parseImageUrls(input.imageUrls);
   const depositRequest = parseDepositRequest(input.depositRequest) ?? null;
   const balanceDueAud = computeBalanceDueAud(finalPriceAud);
@@ -1859,13 +1865,15 @@ export async function createStandaloneQuotation(
       : 0;
   const gstPricing =
     input.gstPricing === "inclusive" ? "inclusive" : "exclusive";
-  const computedFinal = Math.max(0, subtotalAud - discountAud);
-  const finalPriceAud =
-    typeof input.finalPriceAud === "number" &&
-    Number.isFinite(input.finalPriceAud) &&
-    input.finalPriceAud >= 0
-      ? input.finalPriceAud
-      : computedFinal;
+  // The device's total is a preview: the server adds up the lines itself.
+  const totalsCheck = checkDocumentTotals({
+    lineItems,
+    discountAud,
+    gstPricing,
+    totalAud: input.finalPriceAud,
+  });
+  if (!totalsCheck.ok) return totalsCheck;
+  const finalPriceAud = totalsCheck.totalAud;
   const imageUrls = parseImageUrls(input.imageUrls);
 
   const depositRequest = parseDepositRequest(input.depositRequest) ?? null;
@@ -2229,6 +2237,7 @@ export async function listBusinessQuotationSummaries(
     "quotationCode", "businessId", "inspectionRequestId", "serviceTitle", "serviceDescription",
     "customer", "address", "finalPriceAud", "status", "customerDecision", "bookingId",
     "bookingCode", "bookingStatus", "bookingStatusAt", "createdBy", "createdAt", "updatedAt",
+    "pdfUrl",
   ).limit(size + 1).get();
   const docs = snapshot.docs.slice(0, size);
   const base = docs.map((doc) => mapQuotationDoc(doc.id, doc.data() ?? {}));
@@ -2255,6 +2264,7 @@ export async function listBusinessQuotationSummaries(
     invoiceCode: quotation.invoiceCode,
     invoiceStatus: quotation.invoiceStatus,
     invoicePdfUrl: quotation.invoicePdfUrl,
+    pdfUrl: quotation.pdfUrl,
     createdBy: quotation.createdBy,
     createdAt: quotation.createdAt,
     updatedAt: quotation.updatedAt,
@@ -2262,6 +2272,29 @@ export async function listBusinessQuotationSummaries(
     inspectionRequestStatus: quotation.inspectionRequestStatus,
   }));
   return { quotations, nextCursor: snapshot.size > size ? docs.at(-1)?.id ?? null : null };
+}
+
+/**
+ * The Pending / Approved quote value cards for every quotation of the business (or one
+ * member's), by the same rules as the board (lib/quotations/summary.ts). The board lists its
+ * quotations a page at a time, so adding up the pages it has shown would leave older quotes out
+ * (R03: never present partial totals as complete). Only the fields the rules need are read.
+ */
+export async function getBusinessQuotationValueTotals(
+  businessId: string,
+  createdBy?: string,
+): Promise<QuotationValueSummary & { quotationCount: number }> {
+  let query = adminDb.collection(QUOTATION_COLLECTION).where("businessId", "==", businessId);
+  if (createdBy) query = query.where("createdBy", "==", createdBy);
+  const snapshot = await query
+    .select("businessId", "inspectionRequestId", "status", "customerDecision", "bookingId", "bookingStatus", "bookingStatusAt", "finalPriceAud", "createdBy")
+    .get();
+  countReads(Math.max(1, snapshot.size));
+  const base = snapshot.docs.map((doc) => mapQuotationDoc(doc.id, doc.data() ?? {}));
+  const withRequests = await enrichQuotationsFromInspections(base);
+  const { enrichQuotationsWithInvoices } = await import("@/lib/invoices/enrich-quotations");
+  const enriched = await enrichQuotationsWithInvoices(withRequests);
+  return { ...summarizeQuotationValues(enriched), quotationCount: enriched.length };
 }
 
 async function enrichQuotationsFromInspections(

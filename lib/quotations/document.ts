@@ -400,12 +400,16 @@ export function computeQuotationLineAmounts(input: {
     input.quantity > 0
       ? Math.round((amountAud / input.quantity) * 100) / 100
       : input.rate;
+  // 100% off keeps the rate entered (dividing by 1 − 100% gave NaN, which
+  // JSON sends as null). The app does the same.
   const listRateAudExGst =
-    input.discountPercent > 0 && input.quantity > 0
-      ? Math.round(
-          (rateAudExGst / (1 - input.discountPercent / 100)) * 100,
-        ) / 100
-      : rateAudExGst;
+    input.discountPercent >= 100
+      ? input.rate
+      : input.discountPercent > 0 && input.quantity > 0
+        ? Math.round(
+            (rateAudExGst / (1 - input.discountPercent / 100)) * 100,
+          ) / 100
+        : rateAudExGst;
   return {
     amountAud,
     rateAudExGst,

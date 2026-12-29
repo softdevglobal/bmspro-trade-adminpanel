@@ -1,5 +1,6 @@
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import {
+  countUnreadBroadcastsForUser,
   dismissAllBroadcasts,
   listBroadcastsForUser,
   markAllBroadcastsRead,
@@ -14,11 +15,18 @@ function resolvePlatform(request: Request): BroadcastPlatform {
   return isValidPlatform(value) ? value : "mobile";
 }
 
-/** List active broadcasts targeting this caller (owner or staff). */
+/**
+ * List active broadcasts targeting this caller (owner or staff). `?view=unread-count` sends only
+ * how many are unread, for the app's badge; the messages load when the list is opened.
+ */
 export async function GET(request: Request) {
   const auth = await requireBusinessMember(request);
   if (!auth.ok) {
     return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+  }
+  if (new URL(request.url).searchParams.get("view") === "unread-count") {
+    const unread = await countUnreadBroadcastsForUser(auth.uid, auth.role, resolvePlatform(request));
+    return NextResponse.json({ ok: true, unread }, { headers: { "Cache-Control": "private, no-store" } });
   }
   const broadcasts = await listBroadcastsForUser(
     auth.uid,

@@ -107,6 +107,7 @@ export type QuotationListSummary = Pick<
   | "invoiceCode"
   | "invoiceStatus"
   | "invoicePdfUrl"
+  | "pdfUrl"
   | "createdBy"
   | "createdAt"
   | "updatedAt"

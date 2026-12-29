@@ -1,0 +1,246 @@
+{
+ "note": "Shared by Trade (scripts/test-app-dashboard-figures.ts) and the app (test/app_dashboard_figures_test.dart): both must give `expected`.",
+ "today": "2026-12-29",
+ "staffCount": 3,
+ "invoices": [
+  {
+   "status": "sent",
+   "finalPriceAud": 440,
+   "invoiceDate": "2026-12-29",
+   "serviceTitle": "Hot water repair",
+   "customer": {
+    "fullName": "Ana Lee",
+    "email": "Ana@Example.com"
+   }
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": "120.50",
+   "invoiceDate": "2026-12-23",
+   "serviceTitle": "",
+   "customRequest": {
+    "title": "Leak check"
+   },
+   "customer": {
+    "fullName": "Ana Lee",
+    "email": "ana@example.com"
+   }
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": 99.99,
+   "invoiceDate": "2026-12-22",
+   "serviceName": "Gutter clean",
+   "customer": {
+    "phone": "0400 111 222"
+   }
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": 0,
+   "invoiceDate": "2026-12-29",
+   "serviceTitle": "Free quote"
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": -50,
+   "invoiceDate": "2026-12-29",
+   "serviceTitle": "Credit"
+  },
+  {
+   "status": "paid",
+   "finalPriceAud": 1000,
+   "invoiceDate": "2026-12-28",
+   "serviceTitle": "Paid job"
+  },
+  {
+   "status": "draft",
+   "finalPriceAud": 300,
+   "invoiceDate": "2026-12-28",
+   "serviceTitle": "Draft job"
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": 210,
+   "invoiceDate": "2026-11-30",
+   "serviceTitle": "Hot water repair",
+   "clientEmail": "Old@Example.com"
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": "abc",
+   "invoiceDate": "2026-12-29",
+   "serviceTitle": "Bad amount"
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": 75,
+   "invoiceDate": " 2026-12-27 ",
+   "customer": {
+    "fullName": "Bo Chen"
+   }
+  },
+  {
+   "status": "sent",
+   "finalPriceAud": 60,
+   "invoiceDate": "2026-12-26",
+   "serviceTitle": "Tap fix",
+   "customer": {
+    "fullName": "Bo Chen"
+   }
+  }
+ ],
+ "jobs": [
+  {
+   "status": "completed",
+   "quotation": {
+    "finalPriceAud": 500
+   },
+   "assignedTo": {
+    "uid": "s1",
+    "name": "Sam"
+   },
+   "serviceTitle": "Hot water repair",
+   "customer": {
+    "email": "ana@example.com"
+   }
+  },
+  {
+   "status": "Completed",
+   "quotation": {
+    "finalPriceAud": "250"
+   },
+   "assignedTo": {
+    "uid": "s2"
+   },
+   "customer": {
+    "fullName": "Bo Chen"
+   }
+  },
+  {
+   "status": "completed",
+   "assignedTo": {
+    "uid": "s1",
+    "name": "Sam"
+   },
+   "customer": {
+    "phone": "0499 999 999"
+   }
+  },
+  {
+   "status": "completed",
+   "staffId": "legacy-1",
+   "quotation": {
+    "finalPriceAud": 80
+   },
+   "client": "Walk In"
+  },
+  {
+   "status": "completed",
+   "staffId": "",
+   "customer": {
+    "fullName": "Nobody Assigned"
+   }
+  },
+  {
+   "status": "ongoing",
+   "quotation": {
+    "finalPriceAud": 900
+   },
+   "assignedTo": {
+    "uid": "s3",
+    "name": "Ongoing"
+   }
+  },
+  {
+   "status": "scheduled",
+   "assignedTo": {
+    "uid": "s1"
+   }
+  }
+ ],
+ "expected": {
+  "totalRevenue": 1005.49,
+  "completedJobs": 5,
+  "avgTicketValue": 167.58166666666668,
+  "staffUtilization": 0.041666666666666664,
+  "clientRetention": 0.2857142857142857,
+  "revenueByDay": [
+   {
+    "date": "2026-12-23",
+    "revenue": 120.5
+   },
+   {
+    "date": "2026-12-24",
+    "revenue": 0
+   },
+   {
+    "date": "2026-12-25",
+    "revenue": 0
+   },
+   {
+    "date": "2026-12-26",
+    "revenue": 60
+   },
+   {
+    "date": "2026-12-27",
+    "revenue": 75
+   },
+   {
+    "date": "2026-12-28",
+    "revenue": 0
+   },
+   {
+    "date": "2026-12-29",
+    "revenue": 440
+   }
+  ],
+  "serviceBreakdown": [
+   {
+    "name": "Hot water repair",
+    "revenue": 650,
+    "percentage": 65
+   },
+   {
+    "name": "Leak check",
+    "revenue": 120.5,
+    "percentage": 12
+   },
+   {
+    "name": "Gutter clean",
+    "revenue": 99.99,
+    "percentage": 10
+   },
+   {
+    "name": "Other",
+    "revenue": 75,
+    "percentage": 7
+   },
+   {
+    "name": "Tap fix",
+    "revenue": 60,
+    "percentage": 6
+   }
+  ],
+  "topPerformers": [
+   {
+    "id": "s1",
+    "name": "Sam",
+    "revenue": 500,
+    "services": 2
+   },
+   {
+    "id": "s2",
+    "name": "Team member",
+    "revenue": 250,
+    "services": 1
+   },
+   {
+    "id": "legacy-1",
+    "name": "Team member",
+    "revenue": 80,
+    "services": 1
+   }
+  ]
+ }
+}

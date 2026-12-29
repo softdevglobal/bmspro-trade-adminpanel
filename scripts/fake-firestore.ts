@@ -62,11 +62,16 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
   });
   type Ref = ReturnType<typeof ref>;
   type Filter = [field: string, op: string, value: unknown];
-  type Order = { field: string; desc: boolean } | null;
-  const query = (collection: string, filters: Filter[], order: Order, max: number) => ({
-    where: (field: string, op: string, value: unknown) => query(collection, [...filters, [field, op, value]], order, max),
-    orderBy: (field: string, direction?: "asc" | "desc") => query(collection, filters, { field, desc: direction === "desc" }, max),
-    limit: (n: number) => query(collection, filters, order, n),
+  // A non-string field is FieldPath.documentId(): order by document id.
+  type Order = { field: string | object; desc: boolean } | null;
+  // `fields` is a select() projection: only those top-level fields are returned.
+  // `after` is a startAfter() document id, in the query's order.
+  const query = (collection: string, filters: Filter[], order: Order, max: number, fields: string[] | null = null, after: string | null = null) => ({
+    where: (field: string, op: string, value: unknown) => query(collection, [...filters, [field, op, value]], order, max, fields, after),
+    orderBy: (field: string | object, direction?: "asc" | "desc") => query(collection, filters, { field, desc: direction === "desc" }, max, fields, after),
+    limit: (n: number) => query(collection, filters, order, n, fields, after),
+    select: (...names: string[]) => query(collection, filters, order, max, names, after),
+    startAfter: (snapshot: { id: string }) => query(collection, filters, order, max, fields, snapshot.id),
     aggregate(spec: Record<string, { aggregateType: string; _field?: string }>) {
       const all = query(collection, filters, order, max);
       return { async get() {
@@ -91,11 +96,15 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
         if (op === ">=") return typeof left === "number" && left >= (right as number);
         throw new Error(`Unsupported operator ${op}`);
       }));
-      if (order) {
-        const value = (row: Row) => millis(row[order.field]) as number;
+      if (order && typeof order.field !== "string") {
+        rows.sort(([a], [b]) => (order.desc ? b.localeCompare(a) : a.localeCompare(b)));
+      } else if (order) {
+        const value = (row: Row) => millis(row[order.field as string]) as number;
         rows.sort(([, a], [, b]) => (order.desc ? value(b) - value(a) : value(a) - value(b)));
       }
-      return { size: Math.min(rows.length, max), docs: rows.slice(0, max).map(([id, row]) => ({ id, ref: ref(collection, id), data: () => ({ ...row }) })) };
+      if (after !== null) rows.splice(0, rows.findIndex(([id]) => id === after) + 1);
+      const project = (row: Row) => (fields ? Object.fromEntries(fields.filter((field) => row[field] !== undefined).map((field) => [field, row[field]])) : { ...row });
+      return { size: Math.min(rows.length, max), empty: rows.length === 0 || max === 0, docs: rows.slice(0, max).map(([id, row]) => ({ id, ref: ref(collection, id), data: () => project(row) })) };
     },
   });
   let queue: Promise<unknown> = Promise.resolve();
@@ -103,6 +112,7 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
   const collectionRef = (name: string) => ({
     doc: (id = `auto-${++nextId}`) => ref(name, id),
     where: (field: string, op: string, value: unknown) => query(name, [], null, Infinity).where(field, op, value),
+    orderBy: (field: string | object, direction?: "asc" | "desc") => query(name, [], null, Infinity).orderBy(field, direction),
     get: () => query(name, [], null, Infinity).get(),
     select: (...fields: string[]) => ({
       async get() {

@@ -25,6 +25,10 @@ import type {
 } from "@/lib/quotations/types";
 import { formatDepositPaymentNote } from "@/lib/quotations/document";
 import {
+  checkDocumentTotals,
+  type StoredDocumentTotal,
+} from "@/lib/quotations/document-check";
+import {
   parseInvoicePaymentEntries,
 } from "@/lib/payments/types";
 import { resolveInvoicePayUrl } from "@/lib/payments/document-pay-link";
@@ -838,7 +842,10 @@ export async function undoCancelBusinessInvoice(
   return { ok: true, invoice: restoredInvoice };
 }
 
-function buildInvoiceValues(input: CreateInvoiceInput):
+function buildInvoiceValues(
+  input: CreateInvoiceInput,
+  stored: StoredDocumentTotal[] = [],
+):
   | {
       ok: true;
       lineItems: QuotationLineItem[];
@@ -864,10 +871,21 @@ function buildInvoiceValues(input: CreateInvoiceInput):
 
   const subtotalAud = lineItems.reduce((sum, item) => sum + item.priceAud, 0);
   const discountAud = Math.max(0, input.discountAud ?? 0);
-  const gstAud = Math.max(0, input.gstAud ?? 0);
   const gstPricing =
     input.gstPricing === "inclusive" ? "inclusive" : "exclusive";
-  const finalPriceAud = Math.max(0, input.finalPriceAud);
+  // The device's total and GST are a preview: the server adds up the lines
+  // itself, and accepts a total already saved on the quote or invoice.
+  const totalsCheck = checkDocumentTotals({
+    lineItems,
+    discountAud,
+    gstPricing,
+    totalAud: input.finalPriceAud,
+    gstAud: input.gstAud,
+    stored,
+  });
+  if (!totalsCheck.ok) return totalsCheck;
+  const gstAud = totalsCheck.gstAud;
+  const finalPriceAud = totalsCheck.totalAud;
 
   const depositRequest = parseDepositRequest(input.depositRequest);
   // Only a deposit that has actually been received reduces the balance due;
@@ -929,11 +947,18 @@ export async function createInvoiceFromQuotation(
     return { ok: false, status: 409, error: "A current, accepted quotation is required." };
   }
 
-  const values = buildInvoiceValues(input);
-  if (!values.ok) return values;
-  const { customer, address } = resolveInvoiceCustomer(input, quotation);
   const docRef = adminDb.collection(INVOICE_COLLECTION).doc(quotation.id);
   const existing = await docRef.get();
+  // Totals already on file that the web keeps for older documents.
+  const storedTotals: StoredDocumentTotal[] = [
+    { totalAud: quotation.finalPriceAud },
+    ...(existing.exists && existing.data()?.businessId === businessId
+      ? [{ totalAud: existing.data()?.finalPriceAud, gstAud: existing.data()?.gstAud }]
+      : []),
+  ];
+  const values = buildInvoiceValues(input, storedTotals);
+  if (!values.ok) return values;
+  const { customer, address } = resolveInvoiceCustomer(input, quotation);
   if (options && existing.exists) {
     return { ok: false, status: 409, error: "An invoice already exists. Check it in Trade before issuing or resending." };
   }
@@ -1002,7 +1027,7 @@ export async function createInvoiceFromQuotation(
     const deposit = invoice?.depositRequest?.paid
       ? invoice.depositRequest
       : values.depositRequest;
-    const effectiveValues = buildInvoiceValues({ ...input, depositRequest: deposit });
+    const effectiveValues = buildInvoiceValues({ ...input, depositRequest: deposit }, storedTotals);
     if (!effectiveValues.ok) return effectiveValues;
     const depositAud = deposit?.paid ? deposit.amountAud : 0;
     const balanceCents = Math.round(values.finalPriceAud * 100)
@@ -1139,6 +1164,7 @@ export async function createDirectInvoice(
     lineItems: input.lineItems,
     finalPriceAud: input.finalPriceAud,
     discountAud: input.discountAud,
+    gstPricing: input.gstPricing,
     depositRequest: input.depositRequest,
     notes: input.notes,
     termsAndConditions: input.termsAndConditions,

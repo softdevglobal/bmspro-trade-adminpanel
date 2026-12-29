@@ -187,35 +187,52 @@ export function parseCatalogItemInput(raw: unknown): CatalogItemInput | null {
   return parsed;
 }
 
+/**
+ * Archived items are left out by the query once every item carries `archived` (set by
+ * `npm run migrate:catalog-items -- --apply`, then CATALOG_ARCHIVED_QUERY=true). Until then an
+ * item saved before that field existed has none, and a query on it would hide it, so they are
+ * filtered after reading.
+ */
+function archivedExcludedByQuery(): boolean {
+  return process.env.CATALOG_ARCHIVED_QUERY === "true";
+}
+
+/**
+ * The business's catalogue. Read-only (R03 LF-09): a listing never writes. Items saved before
+ * document versions existed get their first version from the one-off migration
+ * (scripts/backfill-catalog-items.ts), not from whoever lists the catalogue first; until then such
+ * an item's document is used as it is now, as before its repair.
+ */
 export async function listCatalogItems(
   businessId: string,
   options: { includeArchived?: boolean } = {},
 ): Promise<CatalogItem[]> {
-  const snap = await adminDb
+  let query = adminDb
     .collection(ITEM_COLLECTION)
-    .where("businessId", "==", businessId)
-    .get();
+    .where("businessId", "==", businessId);
+  if (!options.includeArchived && archivedExcludedByQuery()) {
+    query = query.where("archived", "==", false);
+  }
+  const snap = await query.get();
 
-  const items = await Promise.all(
-    snap.docs.map(async (doc) => {
-      const item = mapItemDoc(doc.id, doc.data() ?? {});
-      if (!item.documentUrl || item.documentVersionId) return item;
-      return ensureCurrentDocumentVersion(businessId, doc.id);
-    }),
-  );
-
-  return items
+  return snap.docs
+    .map((doc) => mapItemDoc(doc.id, doc.data() ?? {}))
     .filter((item) => options.includeArchived || !item.archived)
     .filter((item) => item.name.trim().length > 0)
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-async function ensureCurrentDocumentVersion(
+/**
+ * Gives an item saved before document versions existed its first version: the migration's step,
+ * once per item. Returns whether it wrote. Safe to run again: an item that has a version, or no
+ * document, is left alone.
+ */
+export async function ensureCurrentDocumentVersion(
   businessId: string,
   itemId: string,
-): Promise<CatalogItem> {
+): Promise<boolean> {
   const ref = adminDb.collection(ITEM_COLLECTION).doc(itemId);
-  await adminDb.runTransaction(async (transaction) => {
+  return adminDb.runTransaction(async (transaction) => {
     const snap = await transaction.get(ref);
     const data = snap.data() ?? {};
     const documentUrl = typeof data.documentUrl === "string" ? data.documentUrl : "";
@@ -225,7 +242,7 @@ async function ensureCurrentDocumentVersion(
       !documentUrl ||
       (typeof data.documentVersionId === "string" && data.documentVersionId)
     ) {
-      return;
+      return false;
     }
     const versionRef = ref.collection("documentVersions").doc();
     transaction.create(versionRef, {
@@ -237,9 +254,8 @@ async function ensureCurrentDocumentVersion(
       documentVersionId: versionRef.id,
       updatedAt: FieldValue.serverTimestamp(),
     });
+    return true;
   });
-  const updated = await ref.get();
-  return mapItemDoc(updated.id, updated.data() ?? {});
 }
 
 /**
@@ -361,6 +377,8 @@ export async function upsertCatalogItem(
       updates.createdBy = createdBy;
       updates.createdAt = now;
     }
+    // Every item carries `archived`, so archived items can be left out by the query.
+    if (existingData.archived === undefined) updates.archived = false;
     transaction.set(ref, updates, { merge: true });
     savedId = ref.id;
   });

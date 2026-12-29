@@ -1,4 +1,5 @@
 import { serverTimer } from "@/lib/server-timing";
+import { privateJson } from "@/lib/http/etag";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { logAuditEvent } from "@/lib/audit/server";
 import { actorRoleFromClaim } from "@/lib/audit/types";
@@ -122,7 +123,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
     }
     const page = await timer.time("data", () => listBusinessInvoicePage(auth.businessId, { cursor, pageSize }));
-    return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
+    return privateJson(request, { ok: true, ...page }, timer.headers());
   } catch (error) {
     console.error("[invoices] list failed:", error);
     return NextResponse.json(

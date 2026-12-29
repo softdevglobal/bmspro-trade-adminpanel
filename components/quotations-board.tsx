@@ -69,6 +69,7 @@ import {
   isApprovedQuotation,
   isPendingValueQuotation,
   summarizeQuotationValues,
+  type QuotationValueSummary,
 } from "@/lib/quotations/summary";
 
 function formatAud(value: number | null): string {
@@ -1605,6 +1606,11 @@ export function QuotationsBoard() {
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
+  // Pending / Approved totals over every quotation, from the server: the list loads a page at a time.
+  const [serverValueSummary, setServerValueSummary] = useState<QuotationValueSummary | null>(null);
+  // Bumped after a change here (cancel, restore, delete, decision, job), so the totals are read again.
+  const [totalsVersion, setTotalsVersion] = useState(0);
+  const refreshValueTotals = () => setTotalsVersion((version) => version + 1);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [selectedDetail, setSelectedDetail] = useState<QuotationDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
@@ -1681,6 +1687,24 @@ export function QuotationsBoard() {
     });
     return () => cancelAnimationFrame(frame);
   }, [load]);
+
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    // The cards add up the loaded pages until (or unless) the server answers.
+    void (async () => {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/quotations?view=totals", {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const data = (await response.json()) as { ok?: boolean; totals?: QuotationValueSummary };
+      if (active) setServerValueSummary(response.ok && data.ok && data.totals ? data.totals : null);
+    })().catch(() => {
+      if (active) setServerValueSummary(null);
+    });
+    return () => { active = false; };
+  }, [user, totalsVersion]);
 
   useEffect(() => {
     if (!selectedId || !user) {
@@ -1772,8 +1796,8 @@ export function QuotationsBoard() {
   // Every quotation, as the mobile app sums them (the board collapses a
   // recurring job's quotes into one card, but each carries its own value).
   const valueSummary = useMemo(
-    () => summarizeQuotationValues(quotations),
-    [quotations],
+    () => serverValueSummary ?? summarizeQuotationValues(quotations),
+    [quotations, serverValueSummary],
   );
 
   const visibleQuotations = useMemo(
@@ -1845,6 +1869,7 @@ export function QuotationsBoard() {
           inspectionRequestStatus: request.status,
         }
       : prev);
+    refreshValueTotals();
     setPreviewMode("review");
   }
 
@@ -1865,6 +1890,7 @@ export function QuotationsBoard() {
     setSelectedDetail((prev) => prev?.id === selectedId
       ? { ...prev, customerDecision: decision, customerDecisionAt: decidedAt }
       : prev);
+    refreshValueTotals();
   }
 
   async function confirmCancelQuotation() {
@@ -1894,6 +1920,7 @@ export function QuotationsBoard() {
           entry.id === data.quotation!.id ? data.quotation! : entry,
         ),
       );
+      refreshValueTotals();
       setSelectedDetail((current) => current?.id === data.quotation!.id ? data.quotation! : current);
       setPreviewMode("review");
       setFilter("cancelled");
@@ -1935,6 +1962,7 @@ export function QuotationsBoard() {
           entry.id === data.quotation!.id ? data.quotation! : entry,
         ),
       );
+      refreshValueTotals();
       setSelectedDetail((current) => current?.id === data.quotation!.id ? data.quotation! : current);
       setFilter(data.quotation.status);
       setPreviewMode("review");
@@ -1971,6 +1999,7 @@ export function QuotationsBoard() {
       }
       const deletedIds = new Set(data.deletedIds ?? [deleteTarget.id]);
       setQuotations((prev) => prev.filter((entry) => !deletedIds.has(entry.id)));
+      refreshValueTotals();
       if (selectedId && deletedIds.has(selectedId)) {
         setSelectedId(null);
         setPreviewMode("review");

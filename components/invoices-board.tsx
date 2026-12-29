@@ -41,6 +41,10 @@ import {
 type InvoiceFilter = "due" | "overdue" | "draft" | "paid" | "cancelled" | "all";
 
 /** A draft or sent invoice can be cancelled; paid/cancelled cannot. */
+/** Invoices per page when the board reads the whole list, and the most pages it reads. */
+const INVOICE_PAGE_SIZE = 100;
+const INVOICE_PAGES_MAX = 50;
+
 function canCancelInvoice(invoice: InvoiceDetail): boolean {
   return invoice.status === "draft" || invoice.status === "sent";
 }
@@ -1037,27 +1041,48 @@ export function InvoicesBoard({ initialFilter = "due" }: { initialFilter?: Invoi
     setError(null);
     try {
       const token = await user.getIdToken();
-      const response = await fetch("/api/invoices", {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      const raw = await response.text();
-      let data: {
-        ok?: boolean;
-        error?: string;
-        invoices?: InvoiceDetail[];
-      } = {};
-      if (raw.trim()) {
-        try {
-          data = JSON.parse(raw) as typeof data;
-        } catch {
-          throw new Error("Could not load invoices.");
+      // Every page, so the list, its tab counts and the paid / unpaid totals cover every invoice
+      // (without a page size the server sends only the newest 80).
+      const all: InvoiceDetail[] = [];
+      const seen = new Set<string>();
+      const cursors = new Set<string>();
+      let cursor: string | null = null;
+      for (let page = 0; page < INVOICE_PAGES_MAX; page += 1) {
+        const params = new URLSearchParams({ limit: String(INVOICE_PAGE_SIZE) });
+        if (cursor) params.set("cursor", cursor);
+        const response = await fetch(`/api/invoices?${params.toString()}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          cache: "no-store",
+        });
+        const raw = await response.text();
+        let data: {
+          ok?: boolean;
+          error?: string;
+          invoices?: InvoiceDetail[];
+          nextCursor?: string | null;
+        } = {};
+        if (raw.trim()) {
+          try {
+            data = JSON.parse(raw) as typeof data;
+          } catch {
+            throw new Error("Could not load invoices.");
+          }
         }
+        if (!response.ok || !data.ok) {
+          throw new Error(data.error ?? "Could not load invoices.");
+        }
+        for (const invoice of data.invoices ?? []) {
+          if (invoice.id && !seen.has(invoice.id)) {
+            seen.add(invoice.id);
+            all.push(invoice);
+          }
+        }
+        const next = data.nextCursor;
+        if (!next || cursors.has(next)) break;
+        cursors.add(next);
+        cursor = next;
       }
-      if (!response.ok || !data.ok) {
-        throw new Error(data.error ?? "Could not load invoices.");
-      }
-      setInvoices(data.invoices ?? []);
+      setInvoices(all);
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load invoices.",

@@ -291,6 +291,31 @@ export async function listBroadcastsForUser(
     .sort((a, b) => (b.createdAt ?? 0) - (a.createdAt ?? 0));
 }
 
+/**
+ * How many of the broadcasts `listBroadcastsForUser` would list are unread: the app's badge
+ * (R03 PF-04). Reads only each broadcast's audience, never its title or body, and sends a number.
+ */
+export async function countUnreadBroadcastsForUser(
+  uid: string,
+  role: string,
+  platform: BroadcastPlatform,
+): Promise<number> {
+  const [snapshot, state] = await Promise.all([
+    adminDb
+      .collection(BROADCAST_COLLECTION)
+      .where("active", "==", true)
+      .where(`platforms.${platform}`, "==", true)
+      .select("audience")
+      .limit(BROADCAST_LIST_LIMIT)
+      .get(),
+    readUserState(uid),
+  ]);
+  return snapshot.docs.filter((doc) => {
+    const audience: BroadcastAudience = doc.data()?.audience === "all" ? "all" : "owners";
+    return matchesAudience(audience, role) && !state.dismissed[doc.id] && state.read[doc.id] !== true;
+  }).length;
+}
+
 export async function markBroadcastRead(
   uid: string,
   broadcastId: string,
