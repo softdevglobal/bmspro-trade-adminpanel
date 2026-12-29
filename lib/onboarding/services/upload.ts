@@ -8,6 +8,7 @@ import { imageType, isPdf } from "@/lib/security/file-types";
 import "server-only";
 
 import { getStorageBucketName } from "@/lib/firebase/admin";
+import { quotationPdfObjectPath } from "@/lib/quotations/storage-path";
 import { getStorage } from "firebase-admin/storage";
 import { randomUUID } from "crypto";
 
@@ -559,8 +560,7 @@ export async function uploadQuotationPdf(
   }
 
   const bucket = getStorage().bucket(bucketName);
-  const requestPart = options.inspectionRequestId.trim() || "general";
-  const path = `quotations/${options.businessId}/${requestPart}/pdf/${options.quotationId}.pdf`;
+  const path = quotationPdfObjectPath(options.businessId, options.inspectionRequestId, options.quotationId);
   const token = randomUUID();
 
   try {

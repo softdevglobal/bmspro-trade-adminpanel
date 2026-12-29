@@ -2,13 +2,14 @@ import {quotationFollowUpFields} from "@/lib/ai/calls/quotation-follow-up-policy
 import "server-only";
 
 import { logQuotationAuditForActor } from "@/lib/audit/action-logs";
-import { adminDb } from "@/lib/firebase/admin";
+import { adminDb, adminStorage } from "@/lib/firebase/admin";
 import { parseBookingStatus } from "@/lib/bookings/types";
 import { readSeriesRequestLinks } from "@/lib/bookings/series-records";
 import type {
   CreateQuotationInput,
   QuotationDepositRequest,
   QuotationDetail,
+  QuotationListSummary,
   QuotationLineItem,
   QuotationStatus,
 } from "@/lib/quotations/types";
@@ -41,6 +42,7 @@ import {
   parseDepositPaymentRecord,
 } from "@/lib/payments/types";
 import { resolveQuotationPayUrl } from "@/lib/payments/document-pay-link";
+import { quotationPdfObjectPath } from "@/lib/quotations/storage-path";
 import { COLLECTIONS } from "@/lib/onboarding/services/collections";
 import { toMillis } from "@/lib/onboarding/services/display";
 import { displayQuotationCode } from "@/lib/reference-codes";
@@ -774,8 +776,10 @@ export async function createQuotationForInspection(
   const saved = await ref.get();
   let quotation = mapQuotationDoc(ref.id, saved.data() ?? {});
 
-  const businessBranding = await loadQuotationBusinessBranding(businessId);
-  const payUrl = await resolveQuotationPayUrl(businessId, quotation);
+  const [businessBranding, payUrl] = await Promise.all([
+    loadQuotationBusinessBranding(businessId),
+    resolveQuotationPayUrl(businessId, quotation),
+  ]);
 
   // Generate a branded PDF, upload to storage, and persist its URL.
   let pdfBytes: Buffer | null = null;
@@ -1177,6 +1181,9 @@ export async function updateDraftQuotation(
       gstPricing,
       depositRequest,
       validUntil,
+      // Invalidate the old stored artifact before regenerating it. If storage
+      // upload fails, the PDF endpoint must not serve a stale quotation.
+      pdfUrl: null,
       updatedAt: FieldValue.serverTimestamp(),
     },
     { merge: true },
@@ -1184,8 +1191,10 @@ export async function updateDraftQuotation(
 
   let saved = await quotationRef.get();
   let quotation = mapQuotationDoc(quotationRef.id, saved.data() ?? {});
-  const businessBranding = await loadQuotationBusinessBranding(businessId);
-  const payUrl = await resolveQuotationPayUrl(businessId, quotation);
+  const [businessBranding, payUrl] = await Promise.all([
+    loadQuotationBusinessBranding(businessId),
+    resolveQuotationPayUrl(businessId, quotation),
+  ]);
 
   let pdfBytes: Buffer | null = null;
   try {
@@ -2196,13 +2205,7 @@ export async function listQuotationsForInspection(
 
 export const QUOTATION_LIST_LIMIT = 80;
 
-export type QuotationListSummary = Pick<QuotationDetail,
-  "id" | "quotationCode" | "businessId" | "serviceTitle" | "customer" |
-  "finalPriceAud" | "status" | "customerDecision" | "bookingCode" |
-  "createdBy" | "createdAt" | "updatedAt"
->;
-
-/** Compact list projection. Intentionally skips inspection and invoice fan-out reads. */
+/** Compact board projection with only the linked request and invoice fields needed in each row. */
 export async function listBusinessQuotationSummaries(
   businessId: string,
   createdBy?: string,
@@ -2222,28 +2225,41 @@ export async function listBusinessQuotationSummaries(
     query = query.startAfter(snap);
   }
   const snapshot = await query.select(
-    "quotationCode", "businessId", "serviceTitle", "customer", "finalPriceAud",
-    "status", "customerDecision", "bookingCode", "createdBy", "createdAt", "updatedAt",
+    "quotationCode", "businessId", "inspectionRequestId", "serviceTitle", "serviceDescription",
+    "customer", "address", "finalPriceAud", "status", "customerDecision", "bookingId",
+    "bookingCode", "bookingStatus", "bookingStatusAt", "createdBy", "createdAt", "updatedAt",
   ).limit(size + 1).get();
   const docs = snapshot.docs.slice(0, size);
-  const quotations = docs.map((doc) => {
-    const data = doc.data();
-    const quotation = mapQuotationDoc(doc.id, data);
-    return {
-      id: quotation.id,
-      quotationCode: quotation.quotationCode,
-      businessId: quotation.businessId,
-      serviceTitle: quotation.serviceTitle,
-      customer: quotation.customer,
-      finalPriceAud: quotation.finalPriceAud,
-      status: quotation.status,
-      customerDecision: quotation.customerDecision,
-      bookingCode: quotation.bookingCode,
-      createdBy: quotation.createdBy,
-      createdAt: quotation.createdAt,
-      updatedAt: quotation.updatedAt,
-    };
-  });
+  const base = docs.map((doc) => mapQuotationDoc(doc.id, doc.data() ?? {}));
+  const withRequestMetadata = await enrichQuotationsFromInspections(base);
+  const { enrichQuotationsWithInvoices } = await import("@/lib/invoices/enrich-quotations");
+  const enriched = await enrichQuotationsWithInvoices(withRequestMetadata);
+  const quotations: QuotationListSummary[] = enriched.map((quotation) => ({
+    id: quotation.id,
+    quotationCode: quotation.quotationCode,
+    businessId: quotation.businessId,
+    inspectionRequestId: quotation.inspectionRequestId,
+    serviceTitle: quotation.serviceTitle,
+    serviceDescription: quotation.serviceDescription,
+    customer: quotation.customer,
+    address: quotation.address,
+    finalPriceAud: quotation.finalPriceAud,
+    status: quotation.status,
+    customerDecision: quotation.customerDecision,
+    bookingId: quotation.bookingId,
+    bookingCode: quotation.bookingCode,
+    bookingStatus: quotation.bookingStatus,
+    bookingStatusAt: quotation.bookingStatusAt,
+    invoiceId: quotation.invoiceId,
+    invoiceCode: quotation.invoiceCode,
+    invoiceStatus: quotation.invoiceStatus,
+    invoicePdfUrl: quotation.invoicePdfUrl,
+    createdBy: quotation.createdBy,
+    createdAt: quotation.createdAt,
+    updatedAt: quotation.updatedAt,
+    createdSource: quotation.createdSource,
+    inspectionRequestStatus: quotation.inspectionRequestStatus,
+  }));
   return { quotations, nextCursor: snapshot.size > size ? docs.at(-1)?.id ?? null : null };
 }
 
@@ -2379,31 +2395,54 @@ export async function getBusinessQuotationPdf(
   | { ok: true; pdfBytes: Buffer; fileName: string }
   | { ok: false; status: number; error: string }
 > {
-  const quotation = await getBusinessQuotationById(businessId, quotationId);
-  if (!quotation) {
+  const quotationSnap = await adminDb.collection(QUOTATION_COLLECTION).doc(quotationId).get();
+  if (!quotationSnap.exists || quotationSnap.get("businessId") !== businessId) {
     return { ok: false, status: 404, error: "Quotation not found." };
   }
+  const quotationData = quotationSnap.data() ?? {};
+  const quotation = mapQuotationDoc(quotationSnap.id, quotationData);
+  const code = quotation.quotationCode?.trim() || "quotation";
+  const fileName = `${code}.pdf`.replace(/[^a-z0-9.\-]+/gi, "-");
 
-  const businessBranding = await loadQuotationBusinessBranding(businessId);
-  const payUrl = await resolveQuotationPayUrl(businessId, quotation);
-  let inspectionRequestCode: string | null = null;
-  const requestId = quotation.inspectionRequestId?.trim();
-  if (requestId) {
+  // Quotation PDFs are generated and stored when the quotation is created or
+  // edited. Serving that artifact avoids repeating PDF layout/render work on
+  // every preview and download, while the tenant check above remains in force.
+  if (typeof quotationData.pdfUrl === "string" && quotationData.pdfUrl.trim()) {
     try {
-      const requestSnap = await adminDb
-        .collection(REQUESTS_COLLECTION)
-        .doc(requestId)
-        .get();
-      if (requestSnap.exists) {
-        const requestData = requestSnap.data() ?? {};
-        inspectionRequestCode =
-          typeof requestData.requestCode === "string"
-            ? requestData.requestCode
-            : null;
+      const path = quotationPdfObjectPath(
+        businessId,
+        quotation.inspectionRequestId,
+        quotationId,
+      );
+      const [storedPdf] = await adminStorage.bucket().file(path).download();
+      if (storedPdf.subarray(0, 5).toString("ascii") === "%PDF-") {
+        return { ok: true, pdfBytes: storedPdf, fileName };
       }
-    } catch (error) {
-      console.error("[quotation] request lookup failed:", error);
+    } catch {
+      // Legacy/missing objects fall back to generating the PDF below.
     }
+  }
+
+  const requestId = quotation.inspectionRequestId?.trim();
+  const [businessBranding, payUrl, requestSnap] = await Promise.all([
+    loadQuotationBusinessBranding(businessId),
+    resolveQuotationPayUrl(businessId, quotation),
+    requestId
+      ? adminDb
+          .collection(REQUESTS_COLLECTION)
+          .doc(requestId)
+          .get()
+          .catch((error) => {
+            console.error("[quotation] request lookup failed:", error);
+            return null;
+          })
+      : Promise.resolve(null),
+  ]);
+  let inspectionRequestCode: string | null = null;
+  if (requestSnap?.exists) {
+    const requestData = requestSnap.data() ?? {};
+    inspectionRequestCode =
+      typeof requestData.requestCode === "string" ? requestData.requestCode : null;
   }
 
   try {
@@ -2432,12 +2471,7 @@ export async function getBusinessQuotationPdf(
       };
     }
 
-    const code = quotation.quotationCode?.trim() || "quotation";
-    return {
-      ok: true,
-      pdfBytes,
-      fileName: `${code}.pdf`.replace(/[^a-z0-9.\-]+/gi, "-"),
-    };
+    return { ok: true, pdfBytes, fileName };
   } catch (error) {
     console.error("[quotation] PDF generation failed:", error);
     return {

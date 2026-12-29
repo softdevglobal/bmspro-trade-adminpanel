@@ -85,6 +85,35 @@ export type QuotationDetail = {
   inspectionRequestStatus?: InspectionRequestStatus | null;
 };
 
+/** Fields needed to render a board row before loading the full quote preview. */
+export type QuotationListSummary = Pick<
+  QuotationDetail,
+  | "id"
+  | "quotationCode"
+  | "businessId"
+  | "inspectionRequestId"
+  | "serviceTitle"
+  | "serviceDescription"
+  | "customer"
+  | "address"
+  | "finalPriceAud"
+  | "status"
+  | "customerDecision"
+  | "bookingId"
+  | "bookingCode"
+  | "bookingStatus"
+  | "bookingStatusAt"
+  | "invoiceId"
+  | "invoiceCode"
+  | "invoiceStatus"
+  | "invoicePdfUrl"
+  | "createdBy"
+  | "createdAt"
+  | "updatedAt"
+  | "createdSource"
+  | "inspectionRequestStatus"
+>;
+
 export type CreateQuotationInput = {
   inspectionRequestId: string;
   serviceDescription?: string | null;

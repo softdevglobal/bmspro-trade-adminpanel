@@ -55,7 +55,7 @@ import {
   fetchAdminQuotationPdfBytes,
 } from "@/lib/pdf/fetch-admin-document-pdf";
 import { pdfBytesToObjectUrl, printPdfBytes } from "@/lib/pdf/print-pdf";
-import type { QuotationDetail } from "@/lib/quotations/types";
+import type { QuotationDetail, QuotationListSummary } from "@/lib/quotations/types";
 import { displayBookingCode, displayQuotationCode } from "@/lib/reference-codes";
 import { useRegisterRightDrawer } from "@/lib/ui/right-drawer-slot";
 import { useOpenFromViewParam } from "@/lib/ui/use-view-param";
@@ -106,6 +106,28 @@ const QUOTATION_TABS: { id: QuotationFilter; label: string }[] = [
   { id: "cancelled", label: "Cancelled" },
   { id: "all", label: "All" },
 ];
+const QUOTATION_SUMMARY_PAGE_SIZE = 25;
+
+function quotationFromListSummary(summary: QuotationListSummary): QuotationDetail {
+  return {
+    ...summary,
+    lineItems: [],
+    subtotalAud: summary.finalPriceAud,
+    balanceDueAud: summary.finalPriceAud,
+    notes: null,
+    paymentInstructions: null,
+    termsAndConditions: null,
+    discountAud: 0,
+    gstPricing: "exclusive",
+    depositRequest: null,
+    depositPayment: null,
+    validUntil: null,
+    imageUrls: [],
+    pdfUrl: null,
+    cancelledFromStatus: null,
+    customerDecisionAt: null,
+  };
+}
 
 function isCompletedQuotation(quotation: QuotationDetail): boolean {
   return quotationHasInvoice(quotation);
@@ -624,6 +646,8 @@ function QuotationPreviewDrawer({
   onCancelQuotation,
   onUndoCancel,
   timeZone,
+  isLoading,
+  loadError,
 }: {
   quotation: QuotationDetail | null;
   previewMode: QuotationPreviewMode;
@@ -635,13 +659,15 @@ function QuotationPreviewDrawer({
   onCancelQuotation: (quotation: QuotationDetail) => void;
   onUndoCancel: (quotation: QuotationDetail) => void;
   timeZone?: string | null;
+  isLoading: boolean;
+  loadError: string | null;
 }) {
-  const open = quotation !== null;
+  const open = quotation !== null || isLoading || loadError !== null;
   useRegisterRightDrawer(open, "lg");
 
   return (
     <AnimatePresence>
-      {open && quotation ? (
+      {open ? (
         <motion.div
           key="quotation-overlay"
           initial={{ opacity: 0 }}
@@ -654,7 +680,7 @@ function QuotationPreviewDrawer({
             key="quotation-drawer"
             role="dialog"
             aria-modal="true"
-            aria-label={`Quotation preview: ${displayQuotationCode(quotation)}`}
+            aria-label={quotation ? `Quotation preview: ${displayQuotationCode(quotation)}` : "Quotation preview"}
             initial={{ x: "100%" }}
             animate={{ x: 0 }}
             exit={{ x: "100%" }}
@@ -662,18 +688,27 @@ function QuotationPreviewDrawer({
             onClick={(e) => e.stopPropagation()}
             className="absolute inset-y-0 right-0 flex h-full w-[calc(100%-1.25rem)] max-w-full flex-col overflow-hidden rounded-l-2xl border border-y-0 border-r-0 border-l border-outline-variant bg-surface-container-lowest shadow-2xl will-change-transform sm:w-full sm:max-w-[720px] sm:rounded-none sm:border-y-0 sm:border-r-0"
           >
-            <QuotationPreviewContent
-              quotation={quotation}
-              previewMode={previewMode}
-              linkedInspection={linkedInspection}
-              onClose={onClose}
-              onPreviewModeChange={onPreviewModeChange}
-              onBookingCreated={onBookingCreated}
-              onQuotationDecided={onQuotationDecided}
-              onCancelQuotation={onCancelQuotation}
-              onUndoCancel={onUndoCancel}
-              timeZone={timeZone}
-            />
+            {quotation ? (
+              <QuotationPreviewContent
+                quotation={quotation}
+                previewMode={previewMode}
+                linkedInspection={linkedInspection}
+                onClose={onClose}
+                onPreviewModeChange={onPreviewModeChange}
+                onBookingCreated={onBookingCreated}
+                onQuotationDecided={onQuotationDecided}
+                onCancelQuotation={onCancelQuotation}
+                onUndoCancel={onUndoCancel}
+                timeZone={timeZone}
+              />
+            ) : (
+              <div
+                className="flex flex-1 items-center justify-center p-8 text-sm text-on-surface-variant"
+                role={loadError ? "alert" : "status"}
+              >
+                {loadError ?? (isLoading ? "Loading quotation…" : "Could not load quotation.")}
+              </div>
+            )}
           </motion.aside>
         </motion.div>
       ) : null}
@@ -1566,8 +1601,14 @@ export function QuotationsBoard() {
   const { bookings } = useBookings();
   const [quotations, setQuotations] = useState<QuotationDetail[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedDetail, setSelectedDetail] = useState<QuotationDetail | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
   const [previewMode, setPreviewMode] =
     useState<QuotationPreviewMode>("review");
   const [filter, setFilter] = useState<QuotationFilter>("pending");
@@ -1581,35 +1622,56 @@ export function QuotationsBoard() {
   const [deleting, setDeleting] = useState(false);
   const timeZone = profile?.timezone;
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (after: string | null = null, append = false) => {
     if (!user) {
-      setLoading(false);
+      if (!append) setLoading(false);
       return;
     }
 
-    setLoading(true);
-    setError(null);
+    if (append) {
+      setLoadingMore(true);
+      setLoadMoreError(null);
+    } else {
+      setLoading(true);
+      setError(null);
+    }
     try {
       const token = await user.getIdToken();
-      const response = await fetch("/api/quotations", {
+      const params = new URLSearchParams({
+        view: "summary",
+        limit: String(QUOTATION_SUMMARY_PAGE_SIZE),
+      });
+      if (after) params.set("cursor", after);
+      const response = await fetch(`/api/quotations?${params.toString()}`, {
         headers: { Authorization: `Bearer ${token}` },
         cache: "no-store",
       });
       const data = (await response.json()) as {
         ok?: boolean;
         error?: string;
-        quotations?: QuotationDetail[];
+        quotations?: QuotationListSummary[];
+        nextCursor?: string | null;
       };
       if (!response.ok || !data.ok) {
         throw new Error(data.error ?? "Could not load quotations.");
       }
-      setQuotations(data.quotations ?? []);
+      const page = (data.quotations ?? []).map(quotationFromListSummary);
+      if (append) {
+        setQuotations((current) => {
+          const existing = new Set(current.map((quotation) => quotation.id));
+          return [...current, ...page.filter((quotation) => !existing.has(quotation.id))];
+        });
+      } else {
+        setQuotations(page);
+      }
+      setNextCursor(data.nextCursor ?? null);
     } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Could not load quotations.",
-      );
+      const message = err instanceof Error ? err.message : "Could not load quotations.";
+      if (append) setLoadMoreError(message);
+      else setError(message);
     } finally {
-      setLoading(false);
+      if (append) setLoadingMore(false);
+      else setLoading(false);
     }
   }, [user]);
 
@@ -1619,6 +1681,40 @@ export function QuotationsBoard() {
     });
     return () => cancelAnimationFrame(frame);
   }, [load]);
+
+  useEffect(() => {
+    if (!selectedId || !user) {
+      setSelectedDetail(null);
+      setDetailLoading(false);
+      setDetailError(null);
+      return;
+    }
+    let active = true;
+    setSelectedDetail(null);
+    setDetailLoading(true);
+    setDetailError(null);
+    void (async () => {
+      const token = await user.getIdToken();
+      const response = await fetch(`/api/quotations?quotationId=${encodeURIComponent(selectedId)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const data = (await response.json()) as {
+        ok?: boolean;
+        error?: string;
+        quotation?: QuotationDetail;
+      };
+      if (!response.ok || !data.ok || !data.quotation) {
+        throw new Error(data.error ?? "Could not load quotation.");
+      }
+      if (active) setSelectedDetail(data.quotation);
+    })().catch((err: unknown) => {
+      if (active) setDetailError(err instanceof Error ? err.message : "Could not load quotation.");
+    }).finally(() => {
+      if (active) setDetailLoading(false);
+    });
+    return () => { active = false; };
+  }, [selectedId, user]);
 
   useEffect(() => {
     if (!modulesReady) return;
@@ -1649,13 +1745,7 @@ export function QuotationsBoard() {
     [quotations, bookingById, requestById],
   );
 
-  const selected = useMemo(
-    () =>
-      boardQuotations.find((quotation) => quotation.id === selectedId) ??
-      quotations.find((quotation) => quotation.id === selectedId) ??
-      null,
-    [boardQuotations, quotations, selectedId],
-  );
+  const selected = selectedDetail?.id === selectedId ? selectedDetail : null;
 
   const counts = useMemo(
     () => ({
@@ -1746,22 +1836,35 @@ export function QuotationsBoard() {
         };
       }),
     );
+    setSelectedDetail((prev) => prev && prev.inspectionRequestId === request.id
+      ? {
+          ...prev,
+          bookingId: request.bookingId,
+          bookingCode: request.bookingCode,
+          bookingStatus: request.bookingStatus,
+          inspectionRequestStatus: request.status,
+        }
+      : prev);
     setPreviewMode("review");
   }
 
   function handleQuotationDecided(decision: "accepted" | "rejected") {
     if (!selectedId) return;
+    const decidedAt = Date.now();
     setQuotations((prev) =>
       prev.map((quotation) =>
         quotation.id === selectedId
           ? {
               ...quotation,
               customerDecision: decision,
-              customerDecisionAt: Date.now(),
+              customerDecisionAt: decidedAt,
             }
           : quotation,
       ),
     );
+    setSelectedDetail((prev) => prev?.id === selectedId
+      ? { ...prev, customerDecision: decision, customerDecisionAt: decidedAt }
+      : prev);
   }
 
   async function confirmCancelQuotation() {
@@ -1791,6 +1894,7 @@ export function QuotationsBoard() {
           entry.id === data.quotation!.id ? data.quotation! : entry,
         ),
       );
+      setSelectedDetail((current) => current?.id === data.quotation!.id ? data.quotation! : current);
       setPreviewMode("review");
       setFilter("cancelled");
       setCancelTarget(null);
@@ -1831,6 +1935,7 @@ export function QuotationsBoard() {
           entry.id === data.quotation!.id ? data.quotation! : entry,
         ),
       );
+      setSelectedDetail((current) => current?.id === data.quotation!.id ? data.quotation! : current);
       setFilter(data.quotation.status);
       setPreviewMode("review");
     } catch (restoreError) {
@@ -1884,6 +1989,8 @@ export function QuotationsBoard() {
 
   function handleClosePreview() {
     setSelectedId(null);
+    setSelectedDetail(null);
+    setDetailError(null);
     setPreviewMode("review");
   }
 
@@ -1964,6 +2071,11 @@ export function QuotationsBoard() {
           {counts.pending} pending · {counts.completed} completed · tap a card
           to open the side preview
         </p>
+        {nextCursor ? (
+          <p className="font-body text-[11px] text-on-surface-variant">
+            Showing {quotations.length} loaded quotations; load older quotations for the remaining records.
+          </p>
+        ) : null}
         <div className="flex shrink-0 items-center gap-2">
           <Link
             href="/dashboard/quotations/new?fromRequests=1"
@@ -2086,6 +2198,24 @@ export function QuotationsBoard() {
         </section>
       )}
 
+      {loadMoreError ? (
+        <p role="alert" className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">
+          {loadMoreError}
+        </p>
+      ) : null}
+      {nextCursor ? (
+        <div className="mt-4 flex justify-center">
+          <button
+            type="button"
+            className="rounded-lg border border-outline-variant/40 px-4 py-2 text-sm font-semibold hover:bg-surface-container disabled:opacity-50"
+            disabled={loadingMore}
+            onClick={() => void load(nextCursor, true)}
+          >
+            {loadingMore ? "Loading older quotations…" : "Load older quotations"}
+          </button>
+        </div>
+      ) : null}
+
       <QuotationPreviewDrawer
         quotation={selected}
         previewMode={previewMode}
@@ -2097,6 +2227,8 @@ export function QuotationsBoard() {
         onCancelQuotation={setCancelTarget}
         onUndoCancel={(quotation) => void handleUndoCancel(quotation)}
         timeZone={timeZone}
+        isLoading={Boolean(selectedId) && (detailLoading || !selected)}
+        loadError={detailError}
       />
       <CancelQuotationConfirmModal
         quotation={cancelTarget}
