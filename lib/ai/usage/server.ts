@@ -1,12 +1,12 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
-import { summarizeUsage, usagePeriod, type UsageEvent } from "./calculation";
+import { serviceMsInPeriod, summarizeUsage, usagePeriod, type UsageEvent } from "./calculation";
 import { AI_USAGE_COLLECTION } from "./collections";
-import { releaseCallHold } from "./holds";
 import { getAiPackageAccount, initializeOnboardingAiPackage } from "./package-server";
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./packages";
+import { getAiAllowanceBudget } from "../package-access";
 
 export { AI_USAGE_COLLECTION } from "./collections";
 
@@ -20,12 +20,45 @@ export function setUsageEvent(tx: Transaction, db: Firestore, businessId: string
   tx.create(usageEventRef(db, businessId, event), { ...event, recordedAt: Date.now() });
 }
 
-export async function createMeteredVoiceLog(db: Firestore, businessId: string, logRef: DocumentReference, record: Record<string, unknown>, usage: UsageEvent | null, callId?: string) {
+export async function createMeteredVoiceLog(db: Firestore, businessId: string, logRef: DocumentReference, record: Record<string, unknown>, usage: UsageEvent | null, reservationId?: string) {
+  const baseline = usage ? await getAiAllowanceBudget(db, businessId) : null;
   return db.runTransaction(async tx => {
-    if ((await tx.get(logRef)).exists) return false;
-    const releaseHold = callId ? await releaseCallHold(tx, db, businessId, callId) : () => {};
-    releaseHold();
-    if (usage) setUsageEvent(tx, db, businessId, usage);
+    const logSnap = await tx.get(logRef);
+    if (logSnap.exists) return false;
+    const reservationRef = reservationId
+      ? db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("allowance_reservations").doc(reservationId)
+      : null;
+    const reservationSnap = reservationRef ? await tx.get(reservationRef) : null;
+    const reservation = reservationSnap?.data();
+    const balanceRef = reservation?.state === "reserved"
+      ? db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("allowance_periods").doc(String(reservation.periodStart))
+      : null;
+    const balanceSnap = balanceRef ? await tx.get(balanceRef) : null;
+    if (reservation?.state === "reserved" && (!balanceRef || !balanceSnap?.exists)) {
+      throw new Error("AI allowance balance is unavailable for the active call reservation.");
+    }
+    const legacyBalanceRef = usage && baseline && reservation?.state !== "reserved"
+      ? db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("allowance_periods").doc(String(baseline.period.start))
+      : null;
+    const legacyBalanceSnap = legacyBalanceRef ? await tx.get(legacyBalanceRef) : null;
+    const reservedMs = reservation?.state === "reserved" ? Math.max(0, Number(reservation.reservedMs ?? 0)) : 0;
+    const actualMs = usage ? Math.min(reservedMs || usage.serviceMs, Math.max(0, usage.serviceMs)) : 0;
+    if (usage) {
+      const adjusted = actualMs === usage.serviceMs ? usage : { ...usage, serviceMs: actualMs, endedAt: Math.min(usage.endedAt, usage.startedAt + actualMs) };
+      setUsageEvent(tx, db, businessId, adjusted);
+    }
+    if (reservation?.state === "reserved" && reservationRef && balanceRef && balanceSnap) {
+      tx.set(balanceRef, { usedMs: Number(balanceSnap.get("usedMs") ?? 0) + actualMs,
+        reservedMs: Math.max(0, Number(balanceSnap.get("reservedMs") ?? 0) - reservedMs),
+        revision: Number(balanceSnap.get("revision") ?? 0) + 1, updatedAt: Date.now() }, { merge: true });
+      tx.update(reservationRef, { state: "settled", actualMs, settledAt: Date.now() });
+    } else if (usage && baseline && reservation?.state !== "settled") {
+      const contribution = serviceMsInPeriod(usage, baseline.period);
+      tx.set(legacyBalanceRef!, { periodStart: baseline.period.start, periodEnd: baseline.period.end,
+        allowanceMs: baseline.allowanceMs, usedMs: Math.max(Number(legacyBalanceSnap?.get("usedMs") ?? 0), baseline.usedMs) + contribution,
+        reservedMs: Number(legacyBalanceSnap?.get("reservedMs") ?? 0), revision: Number(legacyBalanceSnap?.get("revision") ?? 0) + 1,
+        updatedAt: Date.now() }, { merge: true });
+    }
     tx.create(logRef, record);
     return true;
   });

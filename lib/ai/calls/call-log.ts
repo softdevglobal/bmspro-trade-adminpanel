@@ -47,7 +47,7 @@ export async function saveCallLog(binding: VoiceBusiness, input: CallLogInput): 
       receivedAt: FieldValue.serverTimestamp(),
       // Firestore's TTL policy on expireAt deletes the log after the retention period.
       expireAt: Timestamp.fromMillis(endedAt.getTime() + callLogRetentionDays() * 86_400_000),
-    }, voiceUsage(input), input.callId);
+    }, voiceUsage(input), input.allowanceReservationId);
   } catch (error) {
     if ((error as { code?: number })?.code === 6) created = false;
     else throw error;

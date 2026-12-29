@@ -4,6 +4,7 @@ import {
   createStandaloneQuotation,
   getBusinessQuotationById,
   listBusinessQuotations,
+  listBusinessQuotationSummaries,
   listQuotationsForInspection,
   listQuotationsForMember,
 } from "@/lib/quotations/server";
@@ -319,6 +320,20 @@ export async function GET(request: Request) {
     const scopeOwn = url.searchParams.get("scope") === "own";
     const restrictToOwn =
       auth.restrictToOwnQuotations || scopeOwn;
+    if (url.searchParams.get("view") === "summary") {
+      const rawLimit = url.searchParams.get("limit");
+      const limit = rawLimit === null ? 25 : Number(rawLimit);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+        return NextResponse.json({ ok: false, error: "limit must be an integer from 1 to 100." }, { status: 400 });
+      }
+      const page = await timer.time("data", () => listBusinessQuotationSummaries(
+        auth.businessId,
+        restrictToOwn ? auth.uid : undefined,
+        url.searchParams.get("cursor"),
+        limit,
+      ));
+      return NextResponse.json({ ok: true, ...page }, { headers: timer.headers() });
+    }
     const quotations = await timer.time("data", () => restrictToOwn
       ? listQuotationsForMember(auth.businessId, auth.uid)
       : listBusinessQuotations(auth.businessId));

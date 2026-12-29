@@ -17,7 +17,7 @@ import {
 } from "@/lib/expenses/rules";
 import {
   businessContextFromDoc,
-  listBusinessExpenses,
+  listBusinessExpensesForPeriod,
   loadExpenseBusiness,
   mapExpenseDoc,
   type ExpenseBusinessContext,
@@ -48,11 +48,8 @@ export async function buildExpenseReport(
   businessId: string,
   period: ExpenseReportPeriod,
 ): Promise<{ summary: ExpenseReportSummary; expenses: ExpenseRecord[]; csv: string }> {
-  const all = await listBusinessExpenses(businessId);
-  const expenses = all.filter(
-    (expense) => expense.date != null && expense.date >= period.start && expense.date <= period.end,
-  );
-  return { summary: summarizeExpenses(all, period), expenses, csv: expensesCsv(expenses) };
+  const expenses = await listBusinessExpensesForPeriod(businessId, period.start, period.end);
+  return { summary: summarizeExpenses(expenses, period), expenses, csv: expensesCsv(expenses) };
 }
 
 export async function listStoredExpenseReports(businessId: string): Promise<StoredExpenseReport[]> {
@@ -98,14 +95,13 @@ export async function runDueExpenseReports(
   const due = reportsDueOn(todayIso, business.settings);
   if (!due.length) return 0;
 
-  let all: ExpenseRecord[] | null = null;
   let created = 0;
   for (const period of due) {
     const id = reportId(business.businessId, period);
     const ref = adminDb.collection(EXPENSE_REPORT_COLLECTION).doc(id);
     if ((await ref.get()).exists) continue;
-    all ??= await listBusinessExpenses(business.businessId);
-    const summary = summarizeExpenses(all, period);
+    const inPeriod = await listBusinessExpensesForPeriod(business.businessId, period.start, period.end);
+    const summary = summarizeExpenses(inPeriod, period);
     if (summary.count === 0) continue; // nothing submitted: no report to send
     try {
       // create() fails if another run already made this report.
@@ -122,9 +118,6 @@ export async function runDueExpenseReports(
     } catch {
       continue;
     }
-    const inPeriod = all.filter(
-      (expense) => expense.date != null && expense.date >= period.start && expense.date <= period.end,
-    );
     const emailedTo = await sendExpenseReport({
       business,
       reportId: id,

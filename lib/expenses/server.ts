@@ -266,6 +266,21 @@ export async function listBusinessExpenses(businessId: string): Promise<ExpenseR
   return snapshot.docs.map((doc) => mapExpenseDoc(doc.id, doc.data())).sort(sortNewestFirst);
 }
 
+/** Loads only expenses inside the requested report window. */
+export async function listBusinessExpensesForPeriod(
+  businessId: string,
+  start: string,
+  end: string,
+): Promise<ExpenseRecord[]> {
+  const snapshot = await adminDb.collection(EXPENSE_COLLECTION)
+    .where("businessId", "==", businessId)
+    .where("date", ">=", start)
+    .where("date", "<=", end)
+    .orderBy("date", "asc")
+    .get();
+  return snapshot.docs.map((doc) => mapExpenseDoc(doc.id, doc.data()));
+}
+
 export async function getExpense(actor: ExpenseActor, id: string): Promise<ExpenseRecord | null> {
   if (!id || id.includes("/")) return null;
   const snap = await adminDb.collection(EXPENSE_COLLECTION).doc(id).get();

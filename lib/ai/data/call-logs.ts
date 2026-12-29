@@ -21,6 +21,7 @@ export const callLogInput = z.object({
   setupMs: z.number().int().min(0).max(600_000).nullable(),
   endReason: z.string().trim().min(1).max(120),
   callerNumber: z.string().regex(/^\d{6,15}$/).nullable(),
+  allowanceReservationId: z.string().uuid().optional(),
   callbackAttemptId: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   ownerScheduledCall: z.literal(true).optional(),
   quotationFollowUpCall: z.literal(true).optional(),
