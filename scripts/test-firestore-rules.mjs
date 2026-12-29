@@ -64,6 +64,14 @@ await testEnv.clearFirestore();
 await testEnv.withSecurityRulesDisabled(async (context) => {
   const db = context.firestore();
 
+  // The rules match each owner and staff session against its user record, and a
+  // platform admin against an active super_admins record.
+  for (const [uid, claims] of [["owner-a", ownerA], ["owner-b", ownerB], ["staff-a", staffA]]) {
+    await setDoc(doc(db, "users", uid), { role: claims.role, businessId: claims.businessId });
+  }
+  await setDoc(doc(db, "super_admins", "root"), { isActive: true });
+  await setDoc(doc(db, "super_admins", "suspension-platform-admin"), { isActive: true });
+
   await setDoc(doc(db, "businesses", BUSINESS_A), {
     ownerUid: "owner-a",
     isActive: true,
@@ -224,6 +232,10 @@ await expect(
 );
 
 console.log("\nprivilege escalation via own user document");
+// These start from an account that has no user record yet.
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  await deleteDoc(doc(context.firestore(), "users", "staff-a"));
+});
 await expect(
   "cannot self-create a user document carrying a role",
   assertFails(
@@ -257,6 +269,10 @@ await expect(
   "cannot read another user's document",
   assertFails(getDoc(doc(asStaffA, "users", "owner-b"))),
 );
+
+await testEnv.withSecurityRulesDisabled(async (context) => {
+  await setDoc(doc(context.firestore(), "users", "staff-a"), { role: staffA.role, businessId: staffA.businessId });
+});
 
 console.log("\nusers edit their own profile details only");
 await testEnv.withSecurityRulesDisabled(async (context) => {
@@ -526,7 +542,7 @@ for (const [role, collection, claims, targetCollection, targetId] of accountCase
   const uid = `suspension-${role.replaceAll(" ", "-")}`;
   const db = testEnv.authenticatedContext(uid, claims).firestore();
   const activeProfile = {
-    role: claims.role ?? "customer", status: "active",
+    role: claims.role ?? "customer", status: "active", isActive: true,
     ...(claims.businessId ? { businessId: claims.businessId } : {}),
     ...(collection === "customers" ? { registeredBusinessId: BUSINESS_A } : {}),
   };
