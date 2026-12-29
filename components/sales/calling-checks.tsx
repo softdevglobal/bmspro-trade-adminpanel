@@ -23,10 +23,11 @@ export function CallingChecks({ lead, api, onMessage, onChanged }: { lead: Lead;
   const [result, setResult] = useState<(typeof DNCR_CHOICES)[number]["value"]>("not_registered"), [reference, setReference] = useState("");
   const [busy, setBusy] = useState(false), [confirmStop, setConfirmStop] = useState(false);
 
-  const load = useCallback(async () => {
-    try { setError(""); setReadiness(await api.leads(`/${lead.id}/call-readiness`)); }
-    catch (caught) { setError(caught instanceof Error ? caught.message : "Could not load the calling checks."); }
-  }, [api, lead.id]);
+  // State is set only when the request answers, never while the effect itself is running.
+  const load = useCallback(() => api.leads(`/${lead.id}/call-readiness`)
+    .then((body: CallReadiness) => { setReadiness(body); setError(""); })
+    .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : "Could not load the calling checks.")),
+  [api, lead.id]);
 
   useEffect(() => { void load(); }, [load, lead.version]);
 
