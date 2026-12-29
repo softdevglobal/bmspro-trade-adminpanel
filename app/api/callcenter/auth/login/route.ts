@@ -27,6 +27,7 @@ import {
   resolveCallCenterAgentProfile,
   syncCallCenterUserDoc,
 } from "@/lib/callcenter/agent-access";
+import { superAdminProfileAllowed } from "@/lib/auth/access-state";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
 import { NextResponse } from "next/server";
 
@@ -96,7 +97,7 @@ async function isSuperAdminAccount(
     return true;
   }
   const snap = await adminDb.collection("super_admins").doc(decoded.uid).get();
-  return snap.exists && snap.data()?.isActive !== false;
+  return snap.exists && superAdminProfileAllowed(snap.data());
 }
 
 /**

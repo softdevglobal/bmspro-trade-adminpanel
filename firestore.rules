@@ -19,8 +19,10 @@ service cloud.firestore {
     function businessAccessible(businessId) {
       let path = /databases/$(database)/documents/businesses/$(businessId);
       return businessId is string && businessId != '' && exists(path)
-        && get(path).data.get('isActive', true) != false
-        && get(path).data.get('status', '') != 'suspended';
+        && get(path).data.get('isActive', false) == true
+        && get(path).data.get('disabled', false) != true
+        && get(path).data.get('suspended', false) != true
+        && !(get(path).data.get('status', '') in ['inactive', 'disabled', 'pending_review', 'suspended']);
     }
 
     function businessAccessIfPresent(businessId) {
@@ -53,7 +55,12 @@ service cloud.firestore {
         && (
           request.auth.token.superAdmin == true
           || request.auth.token.role == 'super_admin'
-        );
+        )
+        && exists(/databases/$(database)/documents/super_admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('isActive', false) == true
+        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('disabled', false) != true
+        && get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('suspended', false) != true
+        && !(get(/databases/$(database)/documents/super_admins/$(request.auth.uid)).data.get('status', '') in ['inactive', 'disabled', 'suspended']);
     }
 
     function isBusinessOwner() {
@@ -62,7 +69,11 @@ service cloud.firestore {
         && (
           request.auth.token.role == 'owner'
           || request.auth.token.role == 'admin'
-        );
+        )
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('businessId', '') == request.auth.token.businessId
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', '') in
+          ['owner', 'admin', 'business_owner', 'salon_owner'];
     }
 
     function signedInUserDocExists() {
@@ -90,7 +101,9 @@ service cloud.firestore {
     }
 
     function ownsBusiness(businessId) {
-      return isBusinessOwner() && request.auth.token.businessId == businessId;
+      return isBusinessOwner()
+        && request.auth.token.businessId == businessId
+        && userOwnsBusiness(businessId);
     }
 
     function belongsToBusiness(businessId) {
@@ -124,7 +137,10 @@ service cloud.firestore {
     function isBusinessStaff() {
       return isSignedIn()
         && request.auth.token.businessId is string
-        && request.auth.token.role == 'staff';
+        && request.auth.token.role == 'staff'
+        && signedInUserDocExists()
+        && userDocData().businessId == request.auth.token.businessId
+        && userDocData().role in ['staff', 'salon_staff'];
     }
 
     function ownsStaffInspection() {

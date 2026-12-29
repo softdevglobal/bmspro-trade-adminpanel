@@ -3,6 +3,7 @@ import {
   resolveAuditIdentityForUid,
 } from "@/lib/audit/action-logs";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
+import { assertBusinessActive } from "@/lib/onboarding/business-status";
 import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 
@@ -24,6 +25,16 @@ async function requireStaffUser(request: Request) {
     if (!businessId || role !== "staff") {
       return { ok: false as const, status: 403, error: "Staff access required." };
     }
+
+    const profile = await adminDb.collection("users").doc(decoded.uid).get();
+    const data = profile.data();
+    if (!profile.exists || data?.businessId !== businessId || data?.role !== "staff" ||
+        data?.disabled === true || data?.suspended === true || data?.isActive === false ||
+        ["inactive", "disabled", "suspended"].includes(String(data?.status ?? ""))) {
+      return { ok: false as const, status: 403, error: "Staff access is unavailable." };
+    }
+    const businessDenied = await assertBusinessActive(businessId);
+    if (businessDenied) return { ok: false as const, status: businessDenied.status, error: businessDenied.error };
 
     return {
       ok: true as const,
