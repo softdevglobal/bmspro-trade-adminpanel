@@ -1,3 +1,4 @@
+import { countReads } from "@/lib/server-timing";
 import "server-only";
 
 import { logAuditEvent } from "@/lib/audit/server";
@@ -35,11 +36,16 @@ export async function getBusinessAccessState(businessId: string): Promise<
   | { ok: false; reason: "not_found" }
 > {
   const snap = await adminDb.collection("businesses").doc(businessId).get();
-  if (!snap.exists) {
+  return accessState(snap.exists ? snap.data() ?? {} : null);
+}
+
+function accessState(data: Record<string, unknown> | null):
+  | { ok: true; status: TenantStatus; isActive: boolean; businessName: string }
+  | { ok: false; reason: "not_found" } {
+  if (!data) {
     return { ok: false, reason: "not_found" };
   }
 
-  const data = snap.data() ?? {};
   const rawStatus = data.status;
   const unavailable = data.disabled === true || data.suspended === true ||
     rawStatus === "inactive" || rawStatus === "disabled" || rawStatus === "suspended";
@@ -62,6 +68,16 @@ export async function assertBusinessActive(
   businessId: string,
 ): Promise<BusinessAccessDenied | null> {
   const state = await getBusinessAccessState(businessId);
+  countReads(1);
+  return deniedFor(state);
+}
+
+/** The same rule as assertBusinessActive, for a business record already read in this request. */
+export function businessAccessDenied(data: Record<string, unknown> | null): BusinessAccessDenied | null {
+  return deniedFor(accessState(data));
+}
+
+function deniedFor(state: ReturnType<typeof accessState>): BusinessAccessDenied | null {
   if (!state.ok) {
     return {
       ok: false,

@@ -67,6 +67,14 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
     where: (field: string, op: string, value: unknown) => query(collection, [...filters, [field, op, value]], order, max),
     orderBy: (field: string, direction?: "asc" | "desc") => query(collection, filters, { field, desc: direction === "desc" }, max),
     limit: (n: number) => query(collection, filters, order, n),
+    aggregate(spec: Record<string, { aggregateType: string; _field?: string }>) {
+      const all = query(collection, filters, order, max);
+      return { async get() {
+        const { docs } = await all.get();
+        return { data: () => Object.fromEntries(Object.entries(spec).map(([key, { aggregateType, _field }]) => [key,
+          aggregateType === "count" ? docs.length : docs.reduce((sum, doc) => sum + Number(doc.data()[_field!] ?? 0), 0)])) };
+      } };
+    },
     count() {
       const all = query(collection, filters, order, max);
       return { async get() { const { docs } = await all.get(); return { data: () => ({ count: docs.length }) }; } };
@@ -113,11 +121,13 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
       };
     },
     collection: collectionRef,
+    getAll: (...refs: Ref[]) => Promise.all(refs.map(target => target.get())),
     runTransaction<T>(run: (tx: unknown) => Promise<T>): Promise<T> {
       const result = queue.then(async () => {
         const writes: (() => void)[] = [];
         const tx = {
-          get: async (target: Ref) => snapshot(target.collectionName, target.id),
+          // A transaction can read one document or a whole query.
+          get: async (target: Ref) => target.id === undefined ? (target as unknown as { get(): Promise<unknown> }).get() : snapshot(target.collectionName, target.id),
           create: (target: Ref, data: Row) => {
             assert.ok(!table(target.collectionName).has(target.id), "create of an existing document");
             writes.push(() => write(target.collectionName, target.id, data));
@@ -139,7 +149,7 @@ export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {
     },
   };
   for (const id of aiPackage) {
-    table("businesses").set(id, {});
+    table("businesses").set(id, { isActive: true });
     table("ai_usage_accounts").set(id, { packageEnrollment: { package: { id: "test-ai", minutes }, period: { start: 0, end: Number.MAX_SAFE_INTEGER } } });
   }
   return { db: db as unknown as Firestore, table };

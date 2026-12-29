@@ -1,4 +1,4 @@
-import { verifyAccountIdToken } from "@/lib/auth/account-access";
+import { verifyAccountWithBusiness } from "@/lib/auth/account-access";
 /**
  * Server-side CRUD and auth for the services system.
  *
@@ -32,7 +32,7 @@ import {
   type ServiceTemplateInput,
   type UpdateBusinessServiceInput,
 } from "@/lib/onboarding/services/types";
-import { assertBusinessActive } from "@/lib/onboarding/business-status";
+import { businessAccessDenied } from "@/lib/onboarding/business-status";
 import { requireSuperAdmin } from "@/lib/onboarding/server";
 import { FieldValue, type DocumentSnapshot } from "firebase-admin/firestore";
 import { randomUUID } from "crypto";
@@ -62,7 +62,7 @@ export type SessionAuth =
 async function verifyBearerToken(
   req: Request,
 ): Promise<
-  | { ok: true; uid: string; email: string | undefined; claims: Record<string, unknown> }
+  | { ok: true; uid: string; email: string | undefined; claims: Record<string, unknown>; business: Awaited<ReturnType<typeof verifyAccountWithBusiness>>["business"] }
   | AuthError
 > {
   const authHeader = req.headers.get("authorization") ?? "";
@@ -72,9 +72,10 @@ async function verifyBearerToken(
   }
 
   try {
-    const decoded = await verifyAccountIdToken(match[1]);
+    const { decoded, business } = await verifyAccountWithBusiness(match[1]);
     return {
       ok: true,
+      business,
       uid: decoded.uid,
       email: decoded.email,
       claims: decoded as unknown as Record<string, unknown>,
@@ -88,6 +89,15 @@ async function verifyBearerToken(
 export async function requireBusinessOwner(
   req: Request,
 ): Promise<BusinessOwnerAuth | AuthError> {
+  const auth = await requireBusinessOwnerWithBusiness(req);
+  if (!auth.ok) return auth;
+  return { ok: true, uid: auth.uid, email: auth.email, businessId: auth.businessId };
+}
+
+/** As requireBusinessOwner, also returning the business record so the route need not read it again. */
+export async function requireBusinessOwnerWithBusiness(
+  req: Request,
+): Promise<(BusinessOwnerAuth & { business: Record<string, unknown> }) | AuthError> {
   const token = await verifyBearerToken(req);
   if (!token.ok) return token;
 
@@ -102,9 +112,10 @@ export async function requireBusinessOwner(
     return { ok: false, status: 403, error: "Business owner access required." };
   }
 
-  const accessDenied = await assertBusinessActive(businessId);
-  if (accessDenied) {
-    return accessDenied;
+  const business = token.business?.exists ? token.business.data() ?? {} : null;
+  const accessDenied = businessAccessDenied(business);
+  if (accessDenied || !business) {
+    return accessDenied ?? { ok: false, status: 404, error: "Business not found." };
   }
 
   return {
@@ -112,6 +123,7 @@ export async function requireBusinessOwner(
     uid: token.uid,
     email: token.email,
     businessId,
+    business,
   };
 }
 

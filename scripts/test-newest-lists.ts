@@ -48,4 +48,12 @@ test("lists return the newest records, not any records", async (t) => {
     const rows = await listCustomerNotificationsFor(["a"], { unreadOnly: false, limit: 10, sinceDays: 30 });
     assert.deepEqual(rows.map((row) => row.id), newest("customer_notifications", 80, 10));
   });
+  await t.test("quotations keep both their inspection and invoice details", async () => {
+    await fake.db.collection("requests").doc("r1").set({ status: "awaiting_decision" });
+    await fake.db.collection("quotations").doc("q1").set({ businessId: "q", inspectionRequestId: "r1", createdAt: Timestamp.now() });
+    await fake.db.collection("invoices").doc("q1").set({ businessId: "q", status: "paid", invoiceCode: "INV-1" });
+    const { listBusinessQuotations } = await import("../lib/quotations/server");
+    const [row] = await listBusinessQuotations("q");
+    assert.deepEqual([row.inspectionRequestStatus, row.invoiceStatus, row.invoiceCode], ["awaiting_decision", "paid", "INV-1"]);
+  });
 });

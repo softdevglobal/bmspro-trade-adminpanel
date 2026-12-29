@@ -15,17 +15,17 @@ const state = { docs: new Map<string, Record<string, unknown>>(), reads: 0, writ
 (globalThis as typeof globalThis & { __didMappingTest: typeof state }).__didMappingTest = state;
 const sources: Record<string, string> = {
   "lib/firebase/admin": `
-    const snap=ref=>({exists:globalThis.__didMappingTest.docs.has(ref.key), data:()=>globalThis.__didMappingTest.docs.get(ref.key)});
+    const snap=ref=>({exists:globalThis.__didMappingTest.docs.has(ref.key), data:()=>globalThis.__didMappingTest.docs.get(ref.key), get:field=>globalThis.__didMappingTest.docs.get(ref.key)?.[field]});
     export const adminDb={
       collection(name){const collection={
         doc(id){return {key:name+':'+id, async get(){globalThis.__didMappingTest.reads++;return snap(this);},
           // AI usage events of this business: none.
-          collection(){const none={where:()=>none,orderBy:()=>none,limit:()=>none,get:async()=>({size:0,docs:[]})};return none;}};},
+          collection(){const none={where:()=>none,orderBy:()=>none,limit:()=>none,get:async()=>({size:0,docs:[]}),aggregate:()=>({get:async()=>({data:()=>({ms:0,events:0})})})};const parent=this.key;return {...none,doc:child=>({key:parent+"/"+child,async get(){return snap(this);}})};}};},
         select(){return collection;},
         where(field,operator,value){return {select(){return this;},async get(){const result=await collection.get();return {docs:result.docs.filter(doc=>doc.data()[field]===value)};}};},
         async get(){const s=globalThis.__didMappingTest;s.reads++;return {docs:[...s.docs].filter(([key])=>key.startsWith(name+':')).map(([key,data])=>({id:key.slice(name.length+1),data:()=>data}))};}
       };return collection;},
-      async runTransaction(run){return run({async get(ref){return snap(ref);},async getAll(...refs){globalThis.__didMappingTest.reads+=refs.length;return refs.map(snap);},update(ref,value){this.set(ref,value,{merge:true});},set(ref,value,options){const s=globalThis.__didMappingTest;s.docs.set(ref.key,options?.merge?{...s.docs.get(ref.key),...value}:value);s.writes++;}});}
+      async runTransaction(run){return run({async get(ref){return ref.key===undefined?ref.get():snap(ref);},async getAll(...refs){globalThis.__didMappingTest.reads+=refs.length;return refs.map(snap);},update(ref,value){this.set(ref,value,{merge:true});},set(ref,value,options){const s=globalThis.__didMappingTest;s.docs.set(ref.key,options?.merge?{...s.docs.get(ref.key),...value}:value);s.writes++;}});}
     };`,
   "lib/onboarding/business-status": `export const isTenantAccessAllowed=(status,active)=>active!==false && status!=='suspended';`,
   "lib/onboarding/server": `
@@ -314,7 +314,7 @@ test("authenticated discovery reads dashboard assignments and distinguishes disa
   process.env.AI_VOICE_DIRECT_ENABLED = "true";
   process.env.AI_VOICE_BRIDGE_SECRET = "test-discovery-secret-000000000000000000";
   const discover = (token = process.env.AI_VOICE_BRIDGE_SECRET!) => POST(new Request("http://localhost/api/ai/voice", {
-    method: "POST", headers: { Authorization: `Bearer ${token}`, "X-BMSPro-DID": input.did },
+    method: "POST", headers: { Authorization: `Bearer ${token}`, "X-BMSPro-DID": input.did, "X-BMSPro-Call-Id": "11111111-1111-4111-8111-111111111111" },
   }));
   try {
     const readsBefore = state.reads;
@@ -326,6 +326,7 @@ test("authenticated discovery reads dashboard assignments and distinguishes disa
     assert.equal(active.headers.get("Cache-Control"), "no-store");
     assert.deepEqual(await active.json(), {
       matched: true, brand: "trade", did: input.did, businessId: "business-b", aiEnabled: true,
+      allowanceReservationId: "11111111-1111-4111-8111-111111111111", maxAiServiceMs: 600_000,
       profile: { businessName: "Business B", timezone: "Australia/Melbourne", agentName: "Sophie", agentVoice: "aura-2-asteria-en" },
       forwardingExtension: "3202",
     });

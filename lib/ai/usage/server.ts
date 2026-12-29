@@ -1,7 +1,8 @@
 import "server-only";
 import { createHash } from "node:crypto";
 import type { DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
-import { serviceMsInPeriod, summarizeUsage, usagePeriod, type UsageEvent } from "./calculation";
+import { serviceMsInPeriod, summaryFromTotals, usagePeriod, type UsageEvent } from "./calculation";
+import { recentUsage, usageTotals } from "./totals";
 import { AI_USAGE_COLLECTION } from "./collections";
 import { getAiPackageAccount, initializeOnboardingAiPackage } from "./package-server";
 import { offerType } from "@/lib/subscription-plans/offers";
@@ -75,13 +76,11 @@ export async function getBusinessUsage(db: Firestore, businessId: string, busine
     ? null : settings.packageEnrollment;
   const period = enrollment?.period ?? usagePeriod(business, now);
   const account = db.collection(AI_USAGE_COLLECTION).doc(businessId);
-  // Single-field index; completed calls crossing the boundary are clipped by the calculator.
-  const rows = await account.collection("events").where("endedAt", ">=", period.start).orderBy("endedAt").limit(10_001).get();
-  // Never display a partial balance as an accurate one.
-  if (rows.size > 10_000) throw new Error("Usage period exceeds reporting limit");
+  const events = account.collection("events");
+  const [totals, recent] = await Promise.all([usageTotals(events, period), recentUsage(events, period)]);
   const override = validAiMinutes(settings.allowanceMinutes) ? settings.allowanceMinutes : null;
   const allowance = override ?? ((settings.sandboxBilling || settings.liveBilling) && enrollment && now >= enrollment.period.end ? 0 : enrollment?.package.minutes ?? null);
-  return { ...summarizeUsage(businessId, String(business.businessName ?? business.name ?? businessId), period, allowance, rows.docs.map(doc => doc.data() as UsageEvent)),
+  return { ...summaryFromTotals(businessId, String(business.businessName ?? business.name ?? businessId), period, allowance, { ...totals, recent }),
     package: enrollment?.package ?? null, pendingPackage: enrollment?.pending ?? null, adminOverrideMinutes: override,
     allowanceSource: override !== null ? "admin_override" as const : enrollment ? "package" as const : "not_configured" as const };
 }
