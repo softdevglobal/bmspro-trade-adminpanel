@@ -7,8 +7,19 @@ export function accountProfileAllowed(profile: Profile): boolean {
 }
 
 export function businessProfileAllowed(profile: Profile): boolean {
-  return !!profile && profile.isActive !== false && profile.disabled !== true && profile.suspended !== true &&
+  return !!profile && profile.isActive === true && profile.disabled !== true && profile.suspended !== true &&
+    !["inactive", "disabled", "pending_review", "suspended"].includes(String(profile.status ?? ""));
+}
+
+export function superAdminProfileAllowed(profile: Profile): boolean {
+  return !!profile && profile.isActive === true && profile.disabled !== true && profile.suspended !== true &&
     !["inactive", "disabled", "suspended"].includes(String(profile.status ?? ""));
+}
+
+function canonicalBusinessRole(value: unknown): string | null {
+  if (value === "business_owner" || value === "salon_owner") return "owner";
+  if (value === "salon_staff") return "staff";
+  return typeof value === "string" ? value : null;
 }
 
 /** Recheck database state for stale tokens; a missing linked tenant fails closed. */
@@ -18,6 +29,18 @@ export async function assertAccountAccess(
 ) {
   if (claims.role === "pending_owner" || profiles.some(profile => !accountProfileAllowed(profile)))
     throw new Error("Account access is unavailable.");
+
+  const [user, customer] = profiles;
+  const claimRole = canonicalBusinessRole(claims.role);
+  if (["owner", "admin", "staff"].includes(claimRole ?? "")) {
+    if (!user || canonicalBusinessRole(user.role) !== claimRole ||
+        typeof claims.businessId !== "string" || user.businessId !== claims.businessId) {
+      throw new Error("Current business membership does not match this session.");
+    }
+  } else if (claimRole === "customer" && !customer) {
+    throw new Error("Current customer membership is unavailable.");
+  }
+
   const ids = new Set<unknown>([claims.businessId]);
   for (const profile of profiles) { ids.add(profile?.businessId); ids.add(profile?.registeredBusinessId); }
   for (const id of ids) {

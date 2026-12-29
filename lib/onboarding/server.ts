@@ -3,6 +3,7 @@ import { resolveAppBaseUrl } from "@/lib/config/base-url";
 import { getStorageBucketName } from "@/lib/firebase/admin";
 import { trustedStorageObject } from "@/lib/security/file-types";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
+import { superAdminProfileAllowed } from "@/lib/auth/access-state";
 import "server-only";
 import { agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { inaccessibleInitialPassword, issueActivationLink } from "@/lib/auth/activation";
@@ -124,7 +125,7 @@ export async function requireSuperAdmin(req: Request): Promise<
         .collection("super_admins")
         .doc(decoded.uid)
         .get();
-      if (!snap.exists || snap.data()?.isActive === false) {
+      if (!snap.exists || !superAdminProfileAllowed(snap.data())) {
         return { ok: false, status: 403, error: "Super admin access required." };
       }
     }
@@ -879,7 +880,7 @@ export async function resolveAuditLogAccess(
       .collection("super_admins")
       .doc(decoded.uid)
       .get();
-    if (superSnap.exists && superSnap.data()?.isActive !== false) {
+    if (superSnap.exists && superAdminProfileAllowed(superSnap.data())) {
       return { ok: true, scope: "platform", uid: decoded.uid, email: decoded.email };
     }
 

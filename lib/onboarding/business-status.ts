@@ -21,9 +21,8 @@ export function isTenantAccessAllowed(
   status: unknown,
   isActive: unknown,
 ): boolean {
-  if (isActive === false) return false;
-  if (status === "suspended") return false;
-  return true;
+  return isActive === true &&
+    !["inactive", "disabled", "pending_review", "suspended"].includes(String(status ?? ""));
 }
 
 export async function getBusinessAccessState(businessId: string): Promise<
@@ -41,12 +40,12 @@ export async function getBusinessAccessState(businessId: string): Promise<
   }
 
   const data = snap.data() ?? {};
-  const status =
-    data.status === "suspended" ||
-    data.status === "pending_review" ||
-    data.status === "active"
-      ? data.status
-      : "active";
+  const rawStatus = data.status;
+  const unavailable = data.disabled === true || data.suspended === true ||
+    rawStatus === "inactive" || rawStatus === "disabled" || rawStatus === "suspended";
+  const status: TenantStatus = unavailable
+    ? "suspended"
+    : rawStatus === "pending_review" ? "pending_review" : "active";
 
   return {
     ok: true,

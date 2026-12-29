@@ -1,5 +1,5 @@
 import {ownerVisitsEnabled} from "@/lib/ai/owner-call/owner-visits";
-import { createOwnerUsageSession } from "@/lib/ai/usage/owner-session";
+import { createOwnerUsageSession, releaseOwnerUsageSession } from "@/lib/ai/usage/owner-session";
 import { adminDb } from "@/lib/firebase/admin";
 import {ownerScheduledCallsEnabled} from "@/lib/ai/owner-call/owner-scheduled-calls";
 import {ownerEmailAutomationEnabled} from "@/lib/ai/owner-call/owner-email-questions";
@@ -99,6 +99,7 @@ async function readOffer(request: Request) {
 }
 
 export async function POST(request: Request) {
+  let pendingUsageSession: { businessId: string; id: string } | null = null;
   try {
     const auth = await requireOwnerBriefing(request);
     if (!auth.ok) return error(auth.error, auth.status);
@@ -202,6 +203,8 @@ export async function POST(request: Request) {
       sdp: offer, session, safetyIdentifier: createHash("sha256").update(`${auth.businessId}:${auth.uid}`).digest("hex"),
       ...(deepgram ? { origin: pageOrigin(request), voice: auth.agentVoice, agentName: auth.agentName } : {}),
     });
+    const usageSessionId = await createOwnerUsageSession(adminDb, auth.businessId, auth.uid, chatMode ? "chat" : "voice");
+    pendingUsageSession = { businessId: auth.businessId, id: usageSessionId };
     const response = await fetch(bridge, {
       method: "POST",
       headers: {
@@ -214,6 +217,8 @@ export async function POST(request: Request) {
     });
     if (deepgram) {
       if (!response.ok) {
+        await releaseOwnerUsageSession(adminDb, auth.businessId, usageSessionId);
+        pendingUsageSession = null;
         // Never log or expose the upstream body: it may contain proxy diagnostics or credentials.
         console.error("[owner-voice] Deepgram bridge rejected session", { status: response.status });
         const reason = response.status === 400 || response.status === 415
@@ -229,11 +234,17 @@ export async function POST(request: Request) {
           response.status === 429 ? 429 : 502);
       }
       const ticket = await response.json();
-      if (typeof ticket.token !== "string" || !/^[a-f0-9]{64}$/.test(ticket.token)) return error("The bridge returned an invalid audio session.", 502);
-      const usageSessionId = await createOwnerUsageSession(adminDb, auth.businessId, auth.uid, "voice");
+      if (typeof ticket.token !== "string" || !/^[a-f0-9]{64}$/.test(ticket.token)) {
+        await releaseOwnerUsageSession(adminDb, auth.businessId, usageSessionId);
+        pendingUsageSession = null;
+        return error("The bridge returned an invalid audio session.", 502);
+      }
+      pendingUsageSession = null;
       return Response.json({ provider: "deepgram", url: publicAudio, token: ticket.token }, { headers: { "Cache-Control": "no-store", "X-Sophie-Usage-Session": usageSessionId } });
     }
     if (!response.ok || response.headers.get("content-type")?.split(";")[0] !== "application/sdp") {
+      await releaseOwnerUsageSession(adminDb, auth.businessId, usageSessionId);
+      pendingUsageSession = null;
       const bridgeError = response.headers.get("x-bms-voice-error");
       const knownError = ["bridge_authorization", "instructions_limit", "tool_whitelist", "realtime_rejected"].includes(bridgeError ?? "") ? bridgeError : null;
       console.error("[owner-voice] Voice bridge connection rejected", { status: response.status, code: knownError });
@@ -245,11 +256,12 @@ export async function POST(request: Request) {
       return error("Your assistant could not start a session through the voice bridge.", 502);
     }
     const sdp = await response.text();
-    const usageSessionId = await createOwnerUsageSession(adminDb, auth.businessId, auth.uid, chatMode ? "chat" : "voice");
+    pendingUsageSession = null;
     return new Response(sdp, {
       headers: { "Content-Type": "application/sdp", "Cache-Control": "no-store", "X-Sophie-Usage-Session": usageSessionId },
     });
   } catch {
+    if (pendingUsageSession) await releaseOwnerUsageSession(adminDb, pendingUsageSession.businessId, pendingUsageSession.id).catch(() => {});
     return error("The assistant voice is temporarily unavailable.", 503);
   }
 }

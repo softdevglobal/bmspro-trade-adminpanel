@@ -4,48 +4,84 @@ import { AI_USAGE_COLLECTION } from "./usage/collections";
 import { serviceMsInPeriod, timestampMs, type UsageEvent } from "./usage/calculation";
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./usage/packages";
+import { releaseExpiredAiAllowances } from "./usage/allowance-ledger";
 
 /** Reads the same enrollment as AI usage. A software tier, manual minutes
  * override or enabled voice permission is not itself an AI subscription. */
-export async function hasActiveAiPackage(db: Firestore, businessId: string, now = Date.now()): Promise<boolean> {
+export async function getAiAllowanceBudget(db: Firestore, businessId: string, now = Date.now()): Promise<{
+  period: { start: number; end: number; basis: "ai_package" };
+  allowanceMs: number;
+  usedMs: number;
+} | null> {
   const [businessDoc, accountDoc] = await Promise.all([
     db.collection("businesses").doc(businessId).get(), db.collection(AI_USAGE_COLLECTION).doc(businessId).get(),
   ]);
   const business = businessDoc.data();
-  if (!business || business.isActive === false) return false;
+  if (!business || business.isActive === false) return null;
   const account = accountDoc.data();
-  if (process.env.NODE_ENV === "production" && account?.sandboxBilling && !account?.liveBilling) return false;
-  if (account?.cancellation?.subscriptionId && [account?.sandboxBilling?.subscriptionId, account?.liveBilling?.subscriptionId].includes(account.cancellation.subscriptionId) && account?.cancellation?.effectiveAt <= now) return false;
+  if (process.env.NODE_ENV === "production" && account?.sandboxBilling && !account?.liveBilling) return null;
+  if (account?.cancellation?.subscriptionId && [account?.sandboxBilling?.subscriptionId, account?.liveBilling?.subscriptionId].includes(account.cancellation.subscriptionId) && account?.cancellation?.effectiveAt <= now) return null;
   const enrollment = account?.packageEnrollment;
   let period: { start: number; end: number };
   let minutes: number;
   if (enrollment) {
     if (typeof enrollment.package?.id !== "string" || !validAiMinutes(enrollment.package?.minutes) ||
         !Number.isFinite(enrollment.period?.start) || !Number.isFinite(enrollment.period?.end) ||
-        enrollment.period.start > now || enrollment.period.end <= now) return false;
+        enrollment.period.start > now || enrollment.period.end <= now) return null;
     period = enrollment.period;
     minutes = enrollment.package.minutes;
   } else {
   // A paid/in-trial AI onboarding plan can precede its first usage read.
   // A pending checkout, expired base period or software-only plan cannot qualify.
   const plan = business.plan;
-  if (!plan || typeof plan !== "object" || offerType(plan) !== "ai_agent") return false;
+  if (!plan || typeof plan !== "object" || offerType(plan) !== "ai_agent") return null;
   const paid = business.billing_status === "active";
   const trial = business.billing_status === "trialing" || business.accountStatus === "active_trial";
   const start = timestampMs(trial ? business.trial_start : business.subscriptionPeriodStart);
   const end = timestampMs(trial ? business.trial_end : business.subscriptionPeriodEnd);
-    if (!((paid || trial) && start !== null && start <= now && end !== null && end > now) || !validAiMinutes(plan.aiMinutes)) return false;
+    if (!((paid || trial) && start !== null && start <= now && end !== null && end > now) || !validAiMinutes(plan.aiMinutes)) return null;
     period = { start, end };
     minutes = plan.aiMinutes;
   }
   if (validAiMinutes(account?.allowanceMinutes)) minutes = account.allowanceMinutes;
-  if (minutes === 0) return false;
+  if (minutes === 0) return null;
+  const periodRef = db.collection(AI_USAGE_COLLECTION).doc(businessId)
+    .collection("allowance_periods").doc(String(period.start));
+  const savedBalance = await periodRef.get();
+  if (savedBalance.exists && savedBalance.get("periodEnd") === period.end) {
+    return { period: { ...period, basis: "ai_package" }, allowanceMs: minutes * 60_000,
+      usedMs: Math.max(0, Number(savedBalance.get("usedMs") ?? 0)) };
+  }
   const rows = await db.collection(AI_USAGE_COLLECTION).doc(businessId).collection("events")
     .where("endedAt", ">=", period.start).orderBy("endedAt").limit(10_001).get();
-  if (rows.size > 10_000) return false;
+  if (rows.size > 10_000) return null;
   const usedMs = rows.docs.reduce((sum, doc) => sum + serviceMsInPeriod(doc.data() as UsageEvent,
     { ...period, basis: "ai_package" }), 0);
-  return usedMs < minutes * 60_000;
+  await db.runTransaction(async tx => {
+    const current = await tx.get(periodRef);
+    if (current.exists && current.get("periodEnd") === period.end) return;
+    tx.set(periodRef, { periodStart: period.start, periodEnd: period.end, allowanceMs: minutes * 60_000,
+      usedMs: Math.max(usedMs, Number(current.get("usedMs") ?? 0)), reservedMs: Number(current.get("reservedMs") ?? 0),
+      revision: Number(current.get("revision") ?? 0) + 1, updatedAt: now, initializedFromEventHistoryAt: now }, { merge: true });
+  });
+  return { period: { ...period, basis: "ai_package" }, allowanceMs: minutes * 60_000, usedMs };
+}
+
+export async function hasActiveAiPackage(db: Firestore, businessId: string, now = Date.now(), reservationId?: string | null): Promise<boolean> {
+  const budget = await getAiAllowanceBudget(db, businessId, now);
+  if (!budget) return false;
+  if (reservationId && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reservationId)) {
+    const reservation = await db.collection(AI_USAGE_COLLECTION).doc(businessId)
+      .collection("allowance_reservations").doc(reservationId).get();
+    const row = reservation.data();
+    if (row?.businessId === businessId && row.state === "reserved" && row.periodStart === budget.period.start && Number(row.expiresAt) > now) return true;
+  }
+  await releaseExpiredAiAllowances(db, businessId, budget.period.start, now);
+  const ledger = await db.collection(AI_USAGE_COLLECTION).doc(businessId)
+    .collection("allowance_periods").doc(String(budget.period.start)).get();
+  const usedMs = Math.max(budget.usedMs, Math.max(0, Number(ledger.get("usedMs") ?? 0)));
+  const reservedMs = Math.max(0, Number(ledger.get("reservedMs") ?? 0));
+  return usedMs + reservedMs < budget.allowanceMs;
 }
 
 export async function aiCancellationEffective(db: Firestore, businessId: string, now = Date.now()) {
