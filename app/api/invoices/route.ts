@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { logAuditEvent } from "@/lib/audit/server";
 import { actorRoleFromClaim } from "@/lib/audit/types";
@@ -83,7 +84,8 @@ async function requireInvoiceAuthor(request: Request) {
 }
 
 export async function GET(request: Request) {
-  const auth = await requireInvoiceAuthor(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireInvoiceAuthor(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -111,8 +113,8 @@ export async function GET(request: Request) {
       return NextResponse.json({ ok: true, invoice });
     }
 
-    const invoices = await listBusinessInvoices(auth.businessId);
-    return NextResponse.json({ ok: true, invoices });
+    const invoices = await timer.time("data", () => listBusinessInvoices(auth.businessId));
+    return NextResponse.json({ ok: true, invoices }, { headers: timer.headers() });
   } catch (error) {
     console.error("[invoices] list failed:", error);
     return NextResponse.json(

@@ -5,6 +5,7 @@
  * POST — Create a service from a template or custom checklist data.
  */
 
+import { serverTimer } from "@/lib/server-timing";
 import { logAuditEvent } from "@/lib/audit/server";
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import {
@@ -18,7 +19,8 @@ export const runtime = "nodejs";
 
 /** Returns all services scoped to the caller's businessId. */
 export async function GET(request: Request) {
-  const auth = await requireBusinessMember(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireBusinessMember(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -26,12 +28,12 @@ export async function GET(request: Request) {
     );
   }
 
-  const result = await listBusinessServices(auth.businessId);
+  const result = await timer.time("data", () => listBusinessServices(auth.businessId));
   if (!result.ok) {
     return NextResponse.json(result, { status: 500 });
   }
 
-  return NextResponse.json({ ok: true, services: result.services });
+  return NextResponse.json({ ok: true, services: result.services }, { headers: timer.headers() });
 }
 
 /** Creates a new business service (template-based or fully custom). */

@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { validateCustomerForm } from "@/lib/customer/form";
 import { createBusinessCustomer } from "@/lib/customer/manage";
 import { listBusinessCustomers } from "@/lib/customer/server";
@@ -9,7 +10,8 @@ import { NextResponse } from "next/server";
 export const runtime = "nodejs";
 
 export async function GET(request: Request) {
-  const auth = await requireBusinessMember(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireBusinessMember(request));
   if (!auth.ok) {
     return NextResponse.json(
       { ok: false, error: auth.error },
@@ -18,8 +20,8 @@ export async function GET(request: Request) {
   }
 
   try {
-    const customers = await listBusinessCustomers(auth.businessId);
-    return NextResponse.json({ ok: true, customers });
+    const customers = await timer.time("data", () => listBusinessCustomers(auth.businessId));
+    return NextResponse.json({ ok: true, customers }, { headers: timer.headers() });
   } catch (error) {
     console.error("[customers] list failed:", error);
     return NextResponse.json(

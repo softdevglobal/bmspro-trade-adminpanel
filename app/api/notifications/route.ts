@@ -1,3 +1,4 @@
+import { serverTimer } from "@/lib/server-timing";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import {
   deleteAllNotifications,
@@ -29,12 +30,13 @@ async function requireBusinessOwner(request: Request) {
 }
 
 export async function GET(request: Request) {
-  const auth = await requireBusinessOwner(request);
+  const timer = serverTimer();
+  const auth = await timer.time("auth", () => requireBusinessOwner(request));
   if (!auth.ok) {
     return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
   }
-  const notifications = await listBusinessNotifications(auth.businessId);
-  return NextResponse.json({ ok: true, notifications });
+  const notifications = await timer.time("data", () => listBusinessNotifications(auth.businessId));
+  return NextResponse.json({ ok: true, notifications }, { headers: timer.headers() });
 }
 
 /** Mark all as read (PATCH) so the unread badge clears when the panel opens. */
