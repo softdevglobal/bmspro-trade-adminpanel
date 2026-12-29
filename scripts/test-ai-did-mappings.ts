@@ -10,6 +10,7 @@ import { Timestamp } from "firebase-admin/firestore";
 import { didMappingInput, assertMappingVersion } from "../lib/ai/data/did-mapping-types";
 import { authenticateVoiceBridge } from "../lib/ai/config";
 
+const aiPackage = { packageEnrollment: { package: { id: "test-ai", minutes: 100 }, period: { start: 0, end: Number.MAX_SAFE_INTEGER } } };
 const state = { docs: new Map<string, Record<string, unknown>>(), reads: 0, writes: 0, audit: [] as unknown[] };
 (globalThis as typeof globalThis & { __didMappingTest: typeof state }).__didMappingTest = state;
 const sources: Record<string, string> = {
@@ -17,7 +18,9 @@ const sources: Record<string, string> = {
     const snap=ref=>({exists:globalThis.__didMappingTest.docs.has(ref.key), data:()=>globalThis.__didMappingTest.docs.get(ref.key)});
     export const adminDb={
       collection(name){const collection={
-        doc(id){return {key:name+':'+id, async get(){globalThis.__didMappingTest.reads++;return snap(this);}};},
+        doc(id){return {key:name+':'+id, async get(){globalThis.__didMappingTest.reads++;return snap(this);},
+          // AI usage events of this business: none.
+          collection(){const none={where:()=>none,orderBy:()=>none,limit:()=>none,get:async()=>({size:0,docs:[]})};return none;}};},
         select(){return collection;},
         where(field,operator,value){return {select(){return this;},async get(){const result=await collection.get();return {docs:result.docs.filter(doc=>doc.data()[field]===value)};}};},
         async get(){const s=globalThis.__didMappingTest;s.reads++;return {docs:[...s.docs].filter(([key])=>key.startsWith(name+':')).map(([key,data])=>({id:key.slice(name.length+1),data:()=>data}))};}
@@ -214,6 +217,7 @@ test("only the business owner can opt in to Sophie voice features", async () => 
   const { requireOwnerBriefing } = await import("../lib/ai/owner-call/auth");
   state.docs.set("businesses:sophie-permissions-business", { ownerUid: "owner-a", isActive: true });
   state.docs.set("users:owner-a", { role: "owner", businessId: "sophie-permissions-business", isActive: true });
+  state.docs.set("ai_usage_accounts:sophie-permissions-business", aiPackage);
   const ownerRequest = new Request("http://localhost", { headers: { Authorization: "Bearer owner-a" } });
   const grant = (uid: string, enabled: boolean) => PATCH(new Request("http://localhost", {
     method: "PATCH", headers: { Authorization: "Bearer " + uid }, body: JSON.stringify({ sophieTalkEnabled: enabled }),
@@ -317,11 +321,12 @@ test("authenticated discovery reads dashboard assignments and distinguishes disa
     assert.equal((await discover("wrong")).status, 401);
     assert.equal(state.reads, readsBefore);
     state.docs.set(`ai_did_mappings:${input.did}`, { ...mapping, businessId: "business-b", forwardingExtension: "3202" });
+    state.docs.set("ai_usage_accounts:business-b", aiPackage);
     const active = await discover();
     assert.equal(active.headers.get("Cache-Control"), "no-store");
     assert.deepEqual(await active.json(), {
-      matched: true, brand: "trade", did: input.did, businessId: "business-b",
-      profile: { businessName: "Business B", timezone: "Australia/Melbourne" },
+      matched: true, brand: "trade", did: input.did, businessId: "business-b", aiEnabled: true,
+      profile: { businessName: "Business B", timezone: "Australia/Melbourne", agentName: "Sophie", agentVoice: "aura-2-asteria-en" },
       forwardingExtension: "3202",
     });
     state.docs.set("businesses:business-b", { isActive: false, status: "suspended" });

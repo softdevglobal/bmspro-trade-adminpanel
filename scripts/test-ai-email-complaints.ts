@@ -104,7 +104,7 @@ const newCase = (overrides: Row = {}) => ({
 });
 
 test("the same email always gives the same case; it's listed for the owner, then closed by them", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const first = await openComplaintCase(db, newCase(), NOW);
   const again = await openComplaintCase(db, newCase(), NOW + 1000);
   assert.deepEqual([first.created, again.created, first.id === again.id, first.id === caseIdFor(BIZ, ID)], [true, false, true, true]);
@@ -124,7 +124,7 @@ test("the same email always gives the same case; it's listed for the owner, then
 });
 
 test("a resolved or closed case moves to the Complaints tab list, newest first, and only for its own business", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const a = await openComplaintCase(db, newCase({ triageId: "a".repeat(40) }), NOW);
   const b = await openComplaintCase(db, newCase({ triageId: "b".repeat(40), type: "quality" as const }), NOW);
   await openComplaintCase(db, newCase({ triageId: "c".repeat(40), businessId: "business-b" }), NOW);
@@ -162,7 +162,7 @@ test("suggestions: a case and the acknowledgement; for danger, only the owner an
 const ENV = { AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_COMPLAINTS_ENABLED: "true", AI_EMAIL_AUTO_REPLY_ENABLED: "true", AI_EMAIL_AUTO_ENABLED: "true" };
 
 function setup(options: { actions?: EmailAction[]; jobs?: ComplaintJob[]; triage?: Row; result?: Row; env?: Record<string, string> } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set(ID, {
     businessId: BIZ, connectionId: "conn-a", messageId: "conn-a_m1", threadId: "t1", status: "owner_done", precheck: "none",
     identity: "verified_sender", hasOtherRecipients: false, neverReply: false, customerName: "Priya Shah", subject: "Late tech",

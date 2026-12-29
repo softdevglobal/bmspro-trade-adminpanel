@@ -81,7 +81,7 @@ const ENV = { AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIA
 const OPEN_JOB = { id: "j1", code: "J-1042", status: "ongoing", date: NOON };
 
 function setup(options: { triage?: Row; records?: Records | null } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set(ID, {
     businessId: BIZ, connectionId: "conn-a", messageId: "conn-a_m1", threadId: "t1", status: "owner_done", precheck: "none",
     identity: "verified_sender", hasOtherRecipients: false, neverReply: false, subject: "Where's my tech?",
@@ -163,7 +163,7 @@ function outbox(table: ReturnType<typeof fakeFirestore>["table"], id: string, bo
 }
 
 test("only the owner's own words are learnt, once, and only the two lines are kept", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   outbox(table, "o1", "Hi Priya,\n\nThe gate part is $842 and Sam will fit it Tuesday.\n\nCheers\nDan");
   outbox(table, "agent", "Hi Priya,\n\nCheers", { origin: "agent" });
   outbox(table, "doc", "Hi Priya,\n\nCheers", { kind: "document" });
@@ -182,7 +182,7 @@ test("only the owner's own words are learnt, once, and only the two lines are ke
 });
 
 test("after enough emails the usual style is suggested, never applied; “Not now” waits for more", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   for (let n = 0; n < STYLE_SAMPLES_NEEDED - 1; n++) outbox(table, `o${n}`, "Hi Priya,\n\nSee you then.\n\nCheers\nDan");
   for (let n = 0; n < STYLE_SAMPLES_NEEDED - 1; n++) await learnFromSentEmail(db, BIZ, `o${n}`, NOON);
   assert.equal(await styleSuggestion(db, BIZ, DEFAULT_STYLE), null, "not enough yet");

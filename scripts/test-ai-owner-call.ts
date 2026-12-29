@@ -21,14 +21,18 @@ const fixtures: Record<string, string> = {
     const query = filters => ({
       where: (field, op, value) => query([...filters, [field, op, value]]),
       orderBy: (field, direction) => query([...filters, ["orderBy", field, direction]]),
+      limit: () => query(filters),
+      get: async () => ({ size: 0, docs: [] }),
       count: () => ({ get: async () => ({ data: () => ({ count: globalThis.__countQuery(filters) }) }) }),
     });
     const ref = (collection, id) => ({
-      get: async () => ({ data: () => collection === "users"
+      get: async () => ({ data: () => collection === "ai_usage_accounts"
+        ? { packageEnrollment: { package: { id: "test-ai", minutes: 1000 }, period: { start: 0, end: Number.MAX_SAFE_INTEGER } } }
+        : collection === "users"
         ? (globalThis.__aiOwnerProfileOverride === undefined ? { role:"owner",businessId:"business-a",isActive:true } : globalThis.__aiOwnerProfileOverride)
         : ({ ownerUid: "owner-a", isActive: true, sophieTalkEnabled: true,
           sophieAgentName: globalThis.__aiOwnerBusinessAgentName }) }),
-      collection: name => ({ doc: childId => ref(collection + "/" + id + "/" + name, childId) }),
+      collection: name => ({ ...query([]), doc: childId => ref(collection + "/" + id + "/" + name, childId) }),
       create: async record => {
         if (globalThis.__ownerUsageFails) throw new Error("Usage store unavailable");
         (globalThis.__ownerUsageSessions ??= []).push({ path: collection + "/" + id, record });

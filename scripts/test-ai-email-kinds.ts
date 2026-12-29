@@ -40,7 +40,7 @@ test("type names become safe slugs", () => {
 });
 
 test("an owner's type: named, described, with actions from the fixed list", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const added = await addCouncil(db);
   assert.ok(added.ok);
   assert.deepEqual([added.created, added.kind.kind, added.kind.label, added.kind.actions], [true, "custom:council_letters", "Council letters", COUNCIL]);
@@ -52,7 +52,7 @@ test("an owner's type: named, described, with actions from the fixed list", asyn
 });
 
 test("bad types are refused", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const refused = async (overrides: Parameters<typeof addCouncil>[1]) => {
     const result = await addCouncil(db, overrides);
     return result.ok ? null : result.status;
@@ -68,7 +68,7 @@ test("bad types are refused", async () => {
 });
 
 test(`at most ${MAX_CUSTOM_KINDS} types; a removed one frees a place and stops being used`, async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   for (let n = 0; n < MAX_CUSTOM_KINDS; n++) assert.ok((await addCouncil(db, { name: `Type ${n}` })).ok);
   const full = await addCouncil(db, { name: "One more" });
   assert.deepEqual(full.ok ? null : full.status, 409);
@@ -83,7 +83,7 @@ test(`at most ${MAX_CUSTOM_KINDS} types; a removed one frees a place and stops b
 const EMPTY_EXTRACTED = { customerName: "", phone: "", address: "", suburb: "", service: "", preferredTimes: [], supplierName: "", billAmount: "", billDueDate: "", billReference: "", importantDate: "" };
 
 function pipeline(answer: Partial<EmailTriageResult>) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("email_messages").set("conn-a_m1", {
     businessId: BIZ, connectionId: "conn-a", providerMessageId: "m1", threadId: "t1", folder: "inbox",
     fromName: "City Council", fromAddress: "permits@council.example", to: "jobs@business.example", cc: "", subject: "Permit renewal",
@@ -151,7 +151,7 @@ function groupRows(table: ReturnType<typeof fakeFirestore>["table"], count: numb
 }
 
 test("“How should I handle these?”: one decision for each email in the group", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   await addCouncil(db);
   groupRows(table, 3);
   table("ai_email_triage").set(ID(3), { ...table("ai_email_triage").get(ID(3))!, status: "owner_done", decisionId: ID(3) });
@@ -165,7 +165,7 @@ test("“How should I handle these?”: one decision for each email in the group
 });
 
 test("a group answer is checked like any other", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   groupRows(table, 2);
   const { kinds, defaults } = await kindChoices(db, BIZ);
   const run = (input: Partial<Parameters<typeof decideGroup>[1]>) =>

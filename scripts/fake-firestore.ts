@@ -27,7 +27,8 @@ function deepMerge(target: Row, patch: Row): Row {
   return out;
 }
 
-export function fakeFirestore() {
+/** `aiPackage` lists businesses that start with an active AI package, as the live rule now requires. */
+export function fakeFirestore({ aiPackage = [] as string[], minutes = 1000 } = {}) {
   const tables = new Map<string, Map<string, Row>>();
   const versions = new Map<string, number>();
   const table = (name: string) => {
@@ -137,5 +138,9 @@ export function fakeFirestore() {
       return result;
     },
   };
+  for (const id of aiPackage) {
+    table("businesses").set(id, {});
+    table("ai_usage_accounts").set(id, { packageEnrollment: { package: { id: "test-ai", minutes }, period: { start: 0, end: Number.MAX_SAFE_INTEGER } } });
+  }
   return { db: db as unknown as Firestore, table };
 }

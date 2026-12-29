@@ -175,7 +175,7 @@ test("STOP and “person” are read only as the first words", () => {
 });
 
 test("STOP counts only in a conversation Sophie replied in", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const input = { businessId: BIZ, connectionId: "conn-a", threadId: "t1", senderKey: senderKey(BIZ, "priya@customer.example"), text: "STOP" };
   assert.equal(await applyReplyCommand(db, input, NOON), null);
   table("ai_email_reply_threads").set(replyThreadId(BIZ, "conn-a", "t1"), { businessId: BIZ, replyCount: 1 });
@@ -191,7 +191,7 @@ const REPLY: EmailAction = { kind: "reply", template: "request_received" };
 const ENV = { AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_AUTO_ENABLED: "true", AI_EMAIL_AUTO_REPLY_ENABLED: "true" };
 
 function setup(options: { decision?: Row; env?: Record<string, string>; messages?: Row[]; sendResult?: Awaited<ReturnType<NonNullable<Awaited<ReturnType<ActionDeps["replyMailbox"]>>>["send"]>> } = {}) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set(ID, {
     businessId: BIZ, connectionId: "conn-a", messageId: "conn-a_m1", threadId: "t1", status: "owner_done", precheck: "none",
     identity: "verified_sender", customerName: "Priya Shah", neverReply: false, subject: "Intercom not working",

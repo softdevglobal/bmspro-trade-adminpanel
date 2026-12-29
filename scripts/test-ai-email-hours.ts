@@ -115,7 +115,7 @@ const ID = "a".repeat(40);
 const ENV = { AI_AGENT_ENABLED: "true", AI_AGENT_DRY_RUN: "false", AI_EMAIL_TRIAGE_ENABLED: "true", AI_EMAIL_AUTO_ENABLED: "true", AI_EMAIL_AUTO_REPLY_ENABLED: "true" };
 
 function setup(options: { actions: EmailAction[]; triage?: Row; decision?: Row; hours?: Partial<Awaited<ReturnType<ActionDeps["businessHours"]>>>; resend?: Awaited<ReturnType<ActionDeps["resendDocument"]>>; sentAt?: number; env?: Record<string, string> }) {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set(ID, {
     businessId: "business-a", connectionId: "conn-a", messageId: "conn-a_m1", threadId: "t1", status: "owner_done", precheck: "none",
     identity: "none", neverReply: false, subject: "Open today?", hoursAsk: { kind: "today" }, hoursAsksMore: false, ...options.triage,
@@ -303,7 +303,7 @@ test("the visit line reaches the reply only for a verified customer writing alon
 
 test("a safety email keeps pushing every 15 minutes, up to 8 times, until the owner answers", async () => {
   const { scanSafetyAcknowledgements, SAFETY_MAX_PUSHES } = await import("../lib/ai/email/safety");
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   table("ai_email_triage").set("safe1", { businessId: "business-a", safety: true, status: "new", pushedAt: Timestamp.fromMillis(at(9)) });
   table("ai_email_triage").set("answered", { businessId: "business-a", safety: true, status: "owner_done", pushedAt: Timestamp.fromMillis(at(9)) });
   table("ai_email_triage").set("ordinary", { businessId: "business-a", safety: false, status: "new", pushedAt: Timestamp.fromMillis(at(9)) });

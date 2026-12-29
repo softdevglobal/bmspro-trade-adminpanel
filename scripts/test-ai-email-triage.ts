@@ -195,7 +195,7 @@ test("settings default to off, and 'on' without a date counts as off", () => {
 });
 
 test("switching on stamps the cutoff once; off and on again starts a new one", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const first = await updateEmailSettings(db, "business-a", { enabled: true }, "owner-a", ENABLED_AT);
   assert.deepEqual([first.enabled, first.enabledAt, first.paused, first.pausedAt], [true, ENABLED_AT, false, null]);
   assert.equal((await updateEmailSettings(db, "business-a", { summaryHour: 8 }, "owner-a", ENABLED_AT)).summaryHour, 8);
@@ -221,7 +221,7 @@ test("with the platform switches off the cutoff is null and no settings are read
   const untouchable = { collection: () => assert.fail("must not read") } as unknown as Firestore;
   assert.equal(await emailTriageCutoff(untouchable, "business-a", {}), null);
 
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   await updateEmailSettings(db, "business-a", { enabled: true }, "owner-a", ENABLED_AT);
   assert.equal(await emailTriageCutoff(db, "business-a", ON), ENABLED_AT);
   assert.equal(await emailTriageCutoff(db, "business-b", ON), null);
@@ -241,7 +241,7 @@ test("only new Inbox mail at or after the cutoff is sortable", () => {
 });
 
 test("T01: switched on with 5 years of mail already there, only mail after the switch makes events", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const history = Array.from({ length: 5 * 365 }, (_, day) => mail(`old-${day}`, ENABLED_AT - (day + 1) * DAY));
   const queued = await queueReceivedMail(db, {
     businessId: "business-a",
@@ -262,7 +262,7 @@ test("T01: switched on with 5 years of mail already there, only mail after the s
 });
 
 test("T02: the same message synced twice makes one event", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   // An Outlook id has characters a Firestore id can't hold; the stored message's id is hashed.
   const outlookId = "AAMkAGI2/THU+=";
   const input = { businessId: "business-a", connectionId: "conn-a", messages: [mail(outlookId, ENABLED_AT + 1)], cutoff: ENABLED_AT };
@@ -273,7 +273,7 @@ test("T02: the same message synced twice makes one event", async () => {
 
 test("one failed event write doesn't stop the others", async (t) => {
   t.mock.method(console, "error", () => undefined);
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const flaky = {
     collection: (name: string) => {
       const collection = db.collection(name);
@@ -523,7 +523,7 @@ test("sender values: addresses, domains and masks", () => {
 });
 
 test("lists are stored hashed per business, with a masked address and the owner's label", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const added = await addSender(db, "business-a", { list: "private", value: "Wife@Gmail.com", label: " Wife " }, "owner-a", ENABLED_AT);
   assert.ok(added.ok);
   const key = senderKey("business-a", "wife@gmail.com");
@@ -541,7 +541,7 @@ test("lists are stored hashed per business, with a masked address and the owner'
 });
 
 test("adding refuses domains on the private list, shared mail domains and bad folder names", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const refused = async (input: Parameters<typeof addSender>[2]) => {
     const result = await addSender(db, "business-a", input, "owner-a");
     assert.equal(result.ok, false);
@@ -555,7 +555,7 @@ test("adding refuses domains on the private list, shared mail domains and bad fo
 });
 
 test("lookups: private, blocked address over blocked domain, and never another business's list", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   await addSender(db, "business-a", { list: "private", value: "wife@gmail.com" }, "owner-a");
   await addSender(db, "business-a", { list: "blocked", value: "@spam.example", folder: "Spam offers" }, "owner-a");
   await addSender(db, "business-a", { list: "blocked", value: "boss@spam.example", folder: "Watch" }, "owner-a");
@@ -568,7 +568,7 @@ test("lookups: private, blocked address over blocked domain, and never another b
 });
 
 test("removing checks the business and the key", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const added = await addSender(db, "business-a", { list: "private", value: "wife@gmail.com" }, "owner-a");
   assert.ok(added.ok);
   assert.equal(await removeSender(db, "business-b", "private", added.entry.key), false);
@@ -579,7 +579,7 @@ test("removing checks the business and the key", async () => {
 });
 
 test("each list holds at most 200 senders", async () => {
-  const { db } = fakeFirestore();
+  const { db } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   for (let i = 0; i < MAX_SENDERS_PER_LIST; i++) {
     assert.ok((await addSender(db, "business-a", { list: "blocked", value: `s${i}@spam.example` }, "owner-a", ENABLED_AT + i)).ok);
   }
@@ -594,7 +594,7 @@ test("each list holds at most 200 senders", async () => {
 });
 
 test("recent Inbox mail another job saved first is queued once; old mail never is", async () => {
-  const { db, table } = fakeFirestore();
+  const { db, table } = fakeFirestore({ aiPackage: ["business-a", "business-b"] });
   const now = Date.parse("2026-12-04T05:00:00Z");
   const row = (minutesAgo: number, extra: Record<string, unknown> = {}) => ({ businessId: "b1", connectionId: "c1", folder: "inbox", sentAt: Timestamp.fromMillis(now - minutesAgo * 60_000), ...extra });
   table("email_messages").set("c1_new", row(5));
