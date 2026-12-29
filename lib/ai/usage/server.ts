@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import type { DocumentReference, Firestore, Transaction } from "firebase-admin/firestore";
 import { summarizeUsage, usagePeriod, type UsageEvent } from "./calculation";
 import { AI_USAGE_COLLECTION } from "./collections";
+import { releaseCallHold } from "./holds";
 import { getAiPackageAccount, initializeOnboardingAiPackage } from "./package-server";
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./packages";
@@ -19,9 +20,11 @@ export function setUsageEvent(tx: Transaction, db: Firestore, businessId: string
   tx.create(usageEventRef(db, businessId, event), { ...event, recordedAt: Date.now() });
 }
 
-export async function createMeteredVoiceLog(db: Firestore, businessId: string, logRef: DocumentReference, record: Record<string, unknown>, usage: UsageEvent | null) {
+export async function createMeteredVoiceLog(db: Firestore, businessId: string, logRef: DocumentReference, record: Record<string, unknown>, usage: UsageEvent | null, callId?: string) {
   return db.runTransaction(async tx => {
     if ((await tx.get(logRef)).exists) return false;
+    const releaseHold = callId ? await releaseCallHold(tx, db, businessId, callId) : () => {};
+    releaseHold();
     if (usage) setUsageEvent(tx, db, businessId, usage);
     tx.create(logRef, record);
     return true;

@@ -1,6 +1,6 @@
 import { authenticateVoiceBridgeCredential } from "@/lib/ai/config";
 import { agentName, agentVoice } from "@/lib/ai/agent-identity";
-import { hasActiveAiPackage } from "@/lib/ai/package-access";
+import { hasActiveAiPackage, holdAiCall } from "@/lib/ai/package-access";
 import { adminDb } from "@/lib/firebase/admin";
 
 export const runtime = "nodejs";
@@ -25,7 +25,11 @@ export async function POST(request: Request) {
     const timing = `trade;dur=${Math.round(performance.now() - started)}, did;dur=${Math.round(performance.now() - lookupStarted)}`;
     if (route.state === "disabled") return json({ error: "This Trade number or business is disabled." }, 403);
     if (route.state === "unmapped") return json({ matched: false, did: auth.did });
-    const aiEnabled = await hasActiveAiPackage(adminDb, route.binding.businessId);
+    // A bridge that names the call gets minutes held for it. An older bridge is checked as before.
+    const callId = request.headers.get("x-bmspro-call-id") ?? "";
+    const aiEnabled = /^[A-Za-z0-9-]{8,64}$/.test(callId)
+      ? await holdAiCall(adminDb, route.binding.businessId, callId)
+      : await hasActiveAiPackage(adminDb, route.binding.businessId);
     const { businessName, timezone } = route.business;
     const profile = typeof businessName === "string" && businessName.trim()
       ? { businessName, timezone: timezone || "Australia/Melbourne",
