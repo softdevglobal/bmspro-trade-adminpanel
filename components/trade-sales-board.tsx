@@ -11,6 +11,7 @@ import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
 import { LeadFormModal } from "./sales/lead-form-modal";
 import { ScheduledCalls } from "./sales/scheduled-calls";
 import { SalesCallHistory } from "./sales/call-history";
+import { OffersPanel } from "./sales/offers-panel";
 import { ALL_STAGES, Icon, STAGE_LABELS, StagePill, formatDateTime, isAutomaticCallbackTask, primaryButtonClass, secondaryButtonClass, useSalesApi, type AgentSettings, type DueTask, type Lead } from "./sales/sales-shared";
 import { TradeSalesSyncPanel } from "./trade-sales-sync-panel";
 
@@ -68,7 +69,7 @@ export function TradeSalesBoard() {
   const anyNumber = agent?.anyNumber === true;
   const [dueTasks, setDueTasks] = useState<DueTask[]>([]), [agentError, setAgentError] = useState(""), [agentBusy, setAgentBusy] = useState(false), [agentLoadedAt, setAgentLoadedAt] = useState(0);
   const [tab, setTab] = useState<Tab>("all"), [search, setSearch] = useState("");
-  const [salesView, setSalesView] = useState<"leads" | "scheduled" | "history">("leads");
+  const [salesView, setSalesView] = useState<"leads" | "scheduled" | "history" | "offers">("leads");
   const [confirm, setConfirm] = useState<Confirm | null>(null), [confirmBusy, setConfirmBusy] = useState(false);
 
   const load = useCallback(async (after?: string) => {
@@ -214,14 +215,14 @@ export function TradeSalesBoard() {
     {error ? <div role="alert" className="mb-4 flex flex-wrap items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 font-body text-[13px] text-rose-700">{error}<button type="button" className="font-semibold underline" disabled={loading} onClick={() => void load()}>Try again</button></div> : null}
 
     <div role="tablist" aria-label="Sales sections" className="mb-5 flex gap-1 rounded-xl border border-outline-variant/60 bg-surface-container-low p-1">
-      {([{ id: "leads", label: "Leads", icon: "groups" }, { id: "scheduled", label: "Scheduled calls", icon: "event" }, { id: "history", label: "Recordings & responses", icon: "graphic_eq" }] as const).map(item => <button
+      {([{ id: "leads", label: "Leads", icon: "groups" }, { id: "scheduled", label: "Scheduled calls", icon: "event" }, { id: "history", label: "Recordings & responses", icon: "graphic_eq" }, { id: "offers", label: "Offers", icon: "sell" }] as const).map(item => <button
         key={item.id} id={`sales-tab-${item.id}`} type="button" role="tab" aria-selected={salesView === item.id} aria-controls={`sales-panel-${item.id}`} tabIndex={salesView === item.id ? 0 : -1}
         onClick={() => setSalesView(item.id)}
         onKeyDown={event => {
           if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
           event.preventDefault();
-          const views = ["leads", "scheduled", "history"] as const;
-          const next = event.key === "Home" ? views[0] : event.key === "End" ? views[2] : views[(views.indexOf(salesView) + (event.key === "ArrowRight" ? 1 : 2)) % views.length];
+          const views = ["leads", "scheduled", "history", "offers"] as const;
+          const next = event.key === "Home" ? views[0] : event.key === "End" ? views[3] : views[(views.indexOf(salesView) + (event.key === "ArrowRight" ? 1 : 3)) % views.length];
           setSalesView(next); document.getElementById(`sales-tab-${next}`)?.focus();
         }}
         className={`inline-flex flex-1 items-center justify-center gap-2 rounded-lg px-4 py-3 font-body text-[13px] font-bold transition-colors focus-visible:outline-2 focus-visible:outline-primary ${salesView === item.id ? "bg-primary text-on-primary shadow-sm" : "text-on-surface-variant hover:bg-surface-container-lowest hover:text-on-surface"}`}>
@@ -234,6 +235,9 @@ export function TradeSalesBoard() {
     </div> : null}
     {salesView === "scheduled" ? <div id="sales-panel-scheduled" role="tabpanel" aria-labelledby="sales-tab-scheduled" tabIndex={0}>
       <ScheduledCalls api={api} revision={loadedAt} onOpen={inspect} />
+    </div> : null}
+    {salesView === "offers" ? <div id="sales-panel-offers" role="tabpanel" aria-labelledby="sales-tab-offers" tabIndex={0}>
+      <OffersPanel />
     </div> : null}
 
     {salesView === "leads" ? <div id="sales-panel-leads" role="tabpanel" aria-labelledby="sales-tab-leads" tabIndex={0}>

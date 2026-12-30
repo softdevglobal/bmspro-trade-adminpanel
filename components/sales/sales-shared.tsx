@@ -9,6 +9,18 @@ import { formatClockTime } from "@/lib/inspection/types";
 
 export type LeadInput = { businessName: string; contactName: string; email: string; phone: string; tradeType: string; location: string; timezone: string; source: string; notes: string; nextAction: string; nextActionAt: string };
 export type Lead = LeadInput & { id: string; version: number; createdAt: string; updatedAt: string; stage: string; nextActionTimezone?: string; nextActionTaskId?: string; pendingCallPlanId?: string | null };
+export type LeadEvidenceStatus = "CONFIRMED" | "INFERRED" | "UNKNOWN" | "DISPUTED";
+export type LeadEvidence = {
+  need_id: string;
+  status: LeadEvidenceStatus;
+  source: "call" | "staff" | "company_record" | "public_business_info" | "other";
+  conversation_id: string | null;
+  timestamp: string;
+  confirmed_by: "prospect" | "staff" | null;
+  pain: string;
+  approved_demo_id: string | null;
+};
+export type LeadBrief = { leadId: string; version: number; leadEvidence: LeadEvidence | null };
 export type CallType = "intro" | "qualification" | "demo_booking" | "demo_followup" | "trial_checkin" | "payment_nudge" | "callback" | "winback";
 export type ConversationStyle = "direct" | "consultative";
 export type CallPlan = {
@@ -106,7 +118,7 @@ export const ACTIVITY_LABELS: Record<string, string> = {
   "call_plan.created": "Call plan saved for review", "call_plan.approved": "Call approved", "call_plan.cancelled": "Call plan cancelled",
   "call_plan.deleted": "Call plan deleted", "call_plan.dialled": "Call dialled", "call_plan.stopped": "Call stopped by a safety check",
   "call_plan.outcome_set": "Unknown call result set by a super admin",
-  "qualification.saved": "Answers saved on a call", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
+  "qualification.saved": "Answers saved on a call", "lead.brief.updated": "Lead need updated", "call.outcome": "Call outcome saved", "follow_up.scheduled": "Follow-up booked on a call",
   "contact.suppressed": "Asked not to be called again", "task.reminder": "Follow-up became due", "task.done": "Follow-up marked done",
   "task.reminder_email": "Follow-up reminder emailed to the Sales team",
   "product_event": "Trade account update", "product_event.superseded": "Earlier unmatched account update settled",
@@ -267,7 +279,8 @@ export function useSalesApi() {
   const links = useCallback((path: string, options?: RequestInit) => call(`/api/sales/links${path}`, options), [call]);
   const pilot = useCallback((path: string, options?: RequestInit) => call(`/api/sales/pilot/${path}`, options), [call]);
   const demoSlots = useCallback((path = "", options?: RequestInit) => call(`/api/sales/demo-slots${path}`, options), [call]);
-  return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot }), [leads, callPlans, agent, links, demoSlots, pilot]);
+  const offers = useCallback((path = "", options?: RequestInit) => call(`/api/sales/offers${path ? `/${path}` : ""}`, options), [call]);
+  return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot, offers }), [leads, callPlans, agent, links, demoSlots, pilot, offers]);
 }
 export type SalesApi = ReturnType<typeof useSalesApi>;
 
