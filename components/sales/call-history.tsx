@@ -5,9 +5,11 @@ import { useAuth } from "@/lib/auth/auth-context";
 import { Icon, OutcomePill, Pager, pageSlice, responseAppearance, responseDescription, PlanStatePill, formatDateTime, secondaryButtonClass, type CallPlan, type Lead, type SalesApi } from "./sales-shared";
 
 type Entry = { lead: Lead; plan: CallPlan };
+export type CoachingTranscriptSeed = { sourceRef: string; excerpt: string; truncated: boolean };
 const HISTORY_PAGE_SIZE = 10;
 type SavedTranscript = {turns:{speaker:"caller"|"sophie";atMs:number;text:string}[];savedAt:string;endedAt:string};
-function CustomerTranscript({entry}:{entry:Entry}) {
+const COACHING_EXCERPT_MAX = 10000;
+function CustomerTranscript({entry,onCoach}:{entry:Entry;onCoach:(seed:CoachingTranscriptSeed)=>void}) {
   const {user} = useAuth();
   const [transcript,setTranscript] = useState<SavedTranscript|null>(null), [busy,setBusy] = useState(false), [error,setError] = useState("");
   const [loaded,setLoaded] = useState(false), [showAll,setShowAll] = useState(false);
@@ -23,11 +25,24 @@ function CustomerTranscript({entry}:{entry:Entry}) {
     finally{setBusy(false);}
   }
   const turns=transcript?.turns.filter(turn=>showAll||turn.speaker==="caller")??[];
+  function useInCoaching() {
+    if (!transcript) return;
+    const fullExcerpt = transcript.turns.map(turn => {
+      const minute = Math.floor(turn.atMs / 60000), second = String(Math.floor(turn.atMs / 1000) % 60).padStart(2, "0");
+      return `${turn.speaker === "caller" ? "Customer" : "Tinara"} [${minute}:${second}]: ${turn.text}`;
+    }).join("\n");
+    const truncationNote = "\n[Transcript shortened; review full call.]";
+    const truncated = fullExcerpt.length > COACHING_EXCERPT_MAX;
+    const excerpt = truncated ? `${fullExcerpt.slice(0, COACHING_EXCERPT_MAX - truncationNote.length)}${truncationNote}` : fullExcerpt;
+    onCoach({ sourceRef: entry.plan.id, excerpt, truncated });
+  }
   return <div className="mt-3 rounded-lg border border-outline-variant/60 p-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h4 className="text-sm font-semibold">Customer response transcript</h4><button type="button" className={secondaryButtonClass} disabled={busy} onClick={()=>void load()}>{busy?"Loading transcript…":loaded?"Refresh transcript":"View transcript"}</button></div>
     {error&&<p role="alert" className="mt-2 text-sm text-error">{error}</p>}
     {loaded&&!transcript&&<p className="mt-2 text-sm text-on-surface-variant">No transcript has been saved for this call yet. If the call just ended, refresh shortly. Otherwise check the Voice Bridge log for “Sales transcript” to confirm delivery. Older calls may only have a recording.</p>}
-    {transcript&&<><label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={showAll} onChange={event=>setShowAll(event.target.checked)}/>Include Tinara’s conversation</label><p className="mt-2 text-xs text-on-surface-variant">Recognised speech may contain errors. Saved {formatDateTime(transcript.savedAt)}.</p>{turns.length?<ol className="mt-3 max-h-80 space-y-3 overflow-y-auto">{turns.map((turn,index)=><li key={`${turn.atMs}:${index}`} className="text-sm"><p className="text-xs font-semibold text-on-surface-variant">{turn.speaker==="caller"?"Customer":"Tinara"} · {Math.floor(turn.atMs/60000)}:{String(Math.floor(turn.atMs/1000)%60).padStart(2,"0")}</p><p className="mt-1 whitespace-pre-wrap break-words">{turn.text}</p></li>)}</ol>:<p className="mt-2 text-sm text-on-surface-variant">No customer speech was captured.</p>}</>}
+    {transcript&&<><label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={showAll} onChange={event=>setShowAll(event.target.checked)}/>Include Tinara’s conversation</label><p className="mt-2 text-xs text-on-surface-variant">Recognised speech may contain errors. Saved {formatDateTime(transcript.savedAt)}.</p>{turns.length?<ol className="mt-3 max-h-80 space-y-3 overflow-y-auto">{turns.map((turn,index)=><li key={`${turn.atMs}:${index}`} className="text-sm"><p className="text-xs font-semibold text-on-surface-variant">{turn.speaker==="caller"?"Customer":"Tinara"} · {Math.floor(turn.atMs/60000)}:{String(Math.floor(turn.atMs/1000)%60).padStart(2,"0")}</p><p className="mt-1 whitespace-pre-wrap break-words">{turn.text}</p></li>)}</ol>:<p className="mt-2 text-sm text-on-surface-variant">No customer speech was captured.</p>}
+      {transcript.turns.length > 0 && <div className="mt-3 border-t border-outline-variant/60 pt-3"><button type="button" className={secondaryButtonClass} onClick={useInCoaching}><Icon name="school" />Use transcript in Coaching</button><p className="mt-2 text-xs text-on-surface-variant">Opens an unsaved draft with both sides of the conversation. Review for speech errors and remove identifying details before saving.{transcript.turns.map(turn=>turn.text).join("\n").length > COACHING_EXCERPT_MAX ? " The draft will be shortened to 10,000 characters." : ""}</p></div>}
+    </>}
   </div>;
 }
 function Recording({ entry }: { entry: Entry }) {
@@ -60,7 +75,7 @@ function Recording({ entry }: { entry: Entry }) {
   </div>;
 }
 
-export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revision:number; onOpen:(lead:Lead)=>void }) {
+export function SalesCallHistory({ api, revision, onOpen, onCoach }: { api:SalesApi; revision:number; onOpen:(lead:Lead)=>void; onCoach:(seed:CoachingTranscriptSeed)=>void }) {
   const [entries, setEntries] = useState<Entry[]>([]), [loading, setLoading] = useState(true), [error, setError] = useState("");
   const [refresh, setRefresh] = useState(0), [search, setSearch] = useState(""), [page, setPage] = useState(1);
   useEffect(() => {
@@ -101,7 +116,7 @@ export function SalesCallHistory({ api, revision, onOpen }: { api:SalesApi; revi
       <div className="flex flex-wrap items-center justify-between gap-2"><div><h3 className="font-semibold">{entry.lead.businessName}</h3><p className="text-xs text-on-surface-variant">{entry.lead.contactName} · {entry.lead.phone}</p></div><div className="flex items-center gap-2"><PlanStatePill state={entry.plan.state} /><button type="button" className={secondaryButtonClass} onClick={()=>onOpen(entry.lead)}>Open lead</button></div></div>
       <p className="mt-2 text-xs text-on-surface-variant">{entry.plan.resultCode === 'INBOUND_CALLBACK' ? 'Customer called back' : 'Scheduled'}: {formatDateTime(entry.plan.dueAt, entry.plan.timezone)} ({entry.plan.timezone})</p>
       <div className={`mt-3 rounded-lg border p-4 text-sm ${responseAppearance(entry.plan.callResult?.outcome).panel}`}><div className="flex flex-wrap items-center justify-between gap-2"><h4 className="font-semibold">Customer response</h4><OutcomePill outcome={entry.plan.callResult?.outcome} /></div>{entry.plan.callResult ? <><p className="mt-3 text-xs text-on-surface-variant">{responseDescription(entry.plan.callResult.outcome)}</p><p className="mt-2 whitespace-pre-wrap">{entry.plan.callResult.summary || "No response summary recorded."}</p><p className="mt-2 text-xs text-on-surface-variant">Saved {formatDateTime(entry.plan.callResult.at)}</p></> : null}</div>
-      {entry.plan.dialled && <CustomerTranscript entry={entry} />}
+      {entry.plan.dialled && <CustomerTranscript entry={entry} onCoach={onCoach} />}
       {entry.plan.resultCode === 'INBOUND_CALLBACK' ? <p className="mt-3 text-xs text-on-surface-variant">Inbound recording is unavailable.</p> : entry.plan.state === "ANSWERED" ? <Recording entry={entry} /> : <p className="mt-3 text-xs text-on-surface-variant">{entry.plan.state === "DIAL_REQUESTED" ? "Call is still being placed." : "No verified answered-call recording available."}</p>}
     </li>)}</ul><Pager page={page} total={visible.length} size={HISTORY_PAGE_SIZE} onPage={setPage} /></>}
   </section>;

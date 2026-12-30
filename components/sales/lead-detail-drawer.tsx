@@ -4,6 +4,7 @@ import { motion } from "framer-motion";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { HandoffCard } from "./handoff-card";
+import { LeadBriefCard } from "./lead-brief-card";
 import { MemoryCard } from "./memory-card";
 import {
   ACTIVITY_LABELS, BY_LABELS, EVENT_LABELS, OUTCOME_LABELS, OutcomePill, RESPONSE_OPTIONS, responseDescription, PLAN_STATE_LABELS, STAGE_LABELS, STAFF_STAGES,
@@ -258,6 +259,8 @@ export function LeadDetailDrawer({ lead, api, now, anyNumber = false, callingWin
           {lead.notes ? <div className="mt-4"><p className={labelClass}>Internal notes</p><p className="mt-1 whitespace-pre-wrap font-body text-[13px] text-on-surface-variant">{lead.notes}</p></div> : null}
           <p className="mt-4 font-body text-[11px] text-on-surface-variant">Added {formatDateTime(lead.createdAt)} · updated {formatDateTime(lead.updatedAt)}</p>
         </section>
+
+        <LeadBriefCard leadId={lead.id} api={api} onSaved={() => onLeadChanged()} />
 
         <section className={sectionClass} aria-labelledby="lead-stage-title">
           <h3 id="lead-stage-title" className={sectionTitleClass}><Icon name="flag" className="text-[18px] text-primary" />Stage</h3>
