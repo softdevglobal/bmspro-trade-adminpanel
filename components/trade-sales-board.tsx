@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { SALES_FOLLOW_UPS_CHANGED } from "@/lib/sales/use-due-follow-ups";
 import { DemoTimesPanel } from "./sales/demo-times-panel";
+import { HolidaysPanel } from "./sales/holidays-panel";
 import { BlockedContactsPanel } from "./sales/blocked-contacts-panel";
 import { PilotControlsPanel } from "./sales/pilot-controls-panel";
 import { LeadDetailDrawer } from "./sales/lead-detail-drawer";
@@ -188,7 +189,7 @@ export function TradeSalesBoard() {
       <ul aria-label="Why calls may be on hold" className="mb-4 flex flex-wrap gap-2 font-body text-[12px] text-on-surface-variant">
         {[
           { ok: agent.releaseHold === false, text: agent.releaseHold ? "Release hold on: no calls" : "Release hold off" },
-          { ok: true, text: "Sales calls: any time, 24 hours" },
+          { ok: true, text: agent.callingWindow === "standard" ? "Sales calls: weekdays 9am to 8pm, Saturday 9am to 5pm" : "Sales calls: weekdays 9am to 5pm" },
           { ok: Boolean(agent.holidayYearsConfirmed?.length), text: agent.holidayYearsConfirmed?.length ? `Holiday dates confirmed: ${agent.holidayYearsConfirmed.join(", ")}` : "Holiday dates: none confirmed" },
           { ok: agent.campaignConfigured === true, text: agent.campaignConfigured ? "Campaign details set" : "Campaign details missing" },
           { ok: agent.recordingMode === "on", text: agent.recordingMode === "on" ? "Recording on (approved)" : "Recording off" },
@@ -202,6 +203,7 @@ export function TradeSalesBoard() {
     )}
 
     <DemoTimesPanel api={api} agent={agent} onMessage={setMessage} />
+    <HolidaysPanel api={api} onMessage={setMessage} onChanged={() => void loadAgent()} />
     <BlockedContactsPanel api={api} revision={loadedAt} onMessage={setMessage} onChanged={() => load()} />
     <PilotControlsPanel api={api} onMessage={setMessage} onChanged={() => void loadAgent()} />
 

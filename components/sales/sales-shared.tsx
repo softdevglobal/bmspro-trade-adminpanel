@@ -280,7 +280,8 @@ export function useSalesApi() {
   const pilot = useCallback((path: string, options?: RequestInit) => call(`/api/sales/pilot/${path}`, options), [call]);
   const demoSlots = useCallback((path = "", options?: RequestInit) => call(`/api/sales/demo-slots${path}`, options), [call]);
   const offers = useCallback((path = "", options?: RequestInit) => call(`/api/sales/offers${path ? `/${path}` : ""}`, options), [call]);
-  return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot, offers }), [leads, callPlans, agent, links, demoSlots, pilot, offers]);
+  const holidays = useCallback((path = "", options?: RequestInit) => call(`/api/sales/holidays${path}`, options), [call]);
+  return useMemo(() => ({ leads, callPlans, agent, links, demoSlots, pilot, offers, holidays }), [leads, callPlans, agent, links, demoSlots, pilot, offers, holidays]);
 }
 export type SalesApi = ReturnType<typeof useSalesApi>;
 
