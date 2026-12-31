@@ -163,6 +163,11 @@ const DASHBOARD_PAGES: Record<string, DashboardPageMeta> = {
       "Review records businesses sent to CarePlus. Retry a delivery if it failed.",
     icon: "health_and_safety",
   },
+  "/dashboard/care-catalogue": {
+    title: "Care catalogues",
+    subtitle: "Official NDIS price lists by version: import, check, approve and look up a service date.",
+    icon: "price_check",
+  },
   "/dashboard/careplus-records": {
     title: "CarePlus",
     subtitle:

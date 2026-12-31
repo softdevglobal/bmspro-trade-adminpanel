@@ -1,0 +1,510 @@
+import "server-only";
+
+import { FieldPath, FieldValue, type DocumentData } from "firebase-admin/firestore";
+import { z } from "zod";
+
+import { logAuditEvent } from "@/lib/audit/server";
+import {
+  CATALOGUE_FILE_MAX_BYTES,
+  CATALOGUE_ROW_MAX,
+  NDIS_CATALOGUE_SCHEMA_VERSION,
+  NDIS_ITEM_FLAGS,
+  NDIS_PRICE_REGIONS,
+  NDIS_UNITS,
+  importNdisCatalogueCsv,
+  verifyCatalogueReadback,
+  type CatalogueRow,
+  type NdisItemFlag,
+  type NdisPriceRegion,
+  type NdisUnit,
+} from "@/lib/care-funding/catalogue-import";
+import {
+  CATALOGUE_SCHEMES,
+  CATALOGUE_STATES,
+  KNOWN_SCHEDULE_CHANGES,
+  closeBlocker,
+  discardBlocker,
+  isCatalogueDate,
+  publishBlocker,
+  resolveCatalogueRow,
+  resolveCatalogueVersion,
+  retireBlocker,
+  validateBlocker,
+  type CatalogueActorStamp,
+  type CatalogueHoldCode,
+  type CatalogueScheme,
+  type CatalogueState,
+  type CatalogueVersion,
+} from "@/lib/care-funding/catalogue-versions";
+import { CLAIM_TEMPLATES } from "@/lib/care-funding/claim-templates";
+import {
+  CODE_NAMESPACES,
+  CODE_NAMESPACE_LABELS,
+  EXTERNAL_CODE_NAMESPACES,
+  INTERNAL_CLAIM_TYPES,
+  INTERNAL_CLAIM_TYPE_LABELS,
+  INTERNAL_SERVICES,
+  KNOWN_AWARDS,
+  codeNamespaceIssue,
+} from "@/lib/care-funding/code-types";
+import { adminDb } from "@/lib/firebase/admin";
+
+/**
+ * Care funding catalogue store (upgrade R01, C02). National source data, not
+ * tenant data: only platform super admins import, check and publish, and only
+ * through the server. Rows are written once at import and never updated.
+ */
+export const CARE_CATALOGUE_VERSIONS_COLLECTION = "care_catalogue_versions";
+const ROWS_SUBCOLLECTION = "rows";
+const BATCH_SIZE = 400;
+
+export type CareFundingAdmin = { uid: string; email: string | null };
+
+export class CareFundingError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+    readonly code: CatalogueHoldCode | null = null,
+    readonly issues: string[] = [],
+  ) {
+    super(message);
+    this.name = "CareFundingError";
+  }
+}
+
+function versionsRef() {
+  return adminDb.collection(CARE_CATALOGUE_VERSIONS_COLLECTION);
+}
+
+// ---------------------------------------------------------------------------
+// Mapping
+// ---------------------------------------------------------------------------
+
+const text = (value: unknown, fallback = ""): string => (typeof value === "string" ? value : fallback);
+const textOrNull = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+const count = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) ? value : 0);
+
+function counts(value: unknown): Record<string, number> {
+  if (!value || typeof value !== "object") return {};
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([, v]) => typeof v === "number")) as Record<string, number>;
+}
+
+function stamp(value: unknown): CatalogueActorStamp | null {
+  if (!value || typeof value !== "object") return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.at !== "number" || typeof data.by !== "string") return null;
+  return { at: data.at, by: data.by, email: textOrNull(data.email) };
+}
+
+export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVersion {
+  const scheme = (CATALOGUE_SCHEMES as readonly string[]).includes(data.scheme) ? (data.scheme as CatalogueScheme) : "ndis";
+  const status = (CATALOGUE_STATES as readonly string[]).includes(data.status) ? (data.status as CatalogueState) : "DRAFT";
+  const validation = stamp(data.validation);
+  const approval = stamp(data.approval);
+  const closed = stamp(data.closed);
+  const retired = stamp(data.retired);
+  return {
+    id,
+    scheme,
+    label: text(data.label, id),
+    sourceUrl: text(data.sourceUrl),
+    sourceFileName: text(data.sourceFileName),
+    sourceSha256: text(data.sourceSha256),
+    sourceWorkbookSha256: textOrNull(data.sourceWorkbookSha256),
+    schemaVersion: text(data.schemaVersion),
+    importedAt: count(data.importedAt),
+    importedBy: text(data.importedBy),
+    importedByEmail: textOrNull(data.importedByEmail),
+    effectiveFrom: text(data.effectiveFrom),
+    effectiveTo: textOrNull(data.effectiveTo),
+    status,
+    rowCount: count(data.rowCount),
+    sheetCounts: counts(data.sheetCounts),
+    headers: Array.isArray(data.headers) ? data.headers.map((header: unknown) => text(header)) : [],
+    digest: text(data.digest),
+    errorRowCount: count(data.errorRowCount),
+    quarantinedCount: count(data.quarantinedCount),
+    warningCount: count(data.warningCount),
+    blankLines: count(data.blankLines),
+    expectedRowCount: count(data.expectedRowCount),
+    expectedSheetCounts: data.expectedSheetCounts ? counts(data.expectedSheetCounts) : null,
+    note: text(data.note),
+    validation: validation ? { ...validation, digest: text(data.validation.digest), rowCount: count(data.validation.rowCount) } : null,
+    approval: approval ? { ...approval, digest: text(data.approval.digest), note: text(data.approval.note) } : null,
+    closed: closed ? { ...closed, reason: text(data.closed.reason) } : null,
+    retired: retired ? { ...retired, reason: text(data.retired.reason) } : null,
+    history: Array.isArray(data.history)
+      ? data.history.flatMap((entry: unknown) => {
+        const base = stamp(entry);
+        if (!base) return [];
+        const item = entry as Record<string, unknown>;
+        return [{ ...base, action: text(item.action), note: text(item.note) }];
+      }).slice(-50)
+      : [],
+  };
+}
+
+function mapRow(id: string, data: DocumentData): CatalogueRow {
+  const prices = {} as Record<NdisPriceRegion, number | null>;
+  for (const region of NDIS_PRICE_REGIONS) {
+    const value = data.prices?.[region];
+    prices[region] = typeof value === "number" ? value : null;
+  }
+  const flags = {} as Record<NdisItemFlag, boolean | null>;
+  for (const flag of NDIS_ITEM_FLAGS) {
+    const value = data.flags?.[flag];
+    flags[flag] = typeof value === "boolean" ? value : null;
+  }
+  const strings = (value: unknown) => (Array.isArray(value) ? value.map((item) => text(item)) : []);
+  return {
+    id,
+    line: count(data.line),
+    sheet: text(data.sheet),
+    sourceRow: count(data.sourceRow),
+    code: text(data.code),
+    name: text(data.name),
+    group: textOrNull(data.group),
+    groupName: textOrNull(data.groupName),
+    category: textOrNull(data.category),
+    categoryName: textOrNull(data.categoryName),
+    unit: (NDIS_UNITS as readonly string[]).includes(data.unit) ? (data.unit as NdisUnit) : null,
+    quote: typeof data.quote === "boolean" ? data.quote : null,
+    startDate: textOrNull(data.startDate),
+    endDate: textOrNull(data.endDate),
+    prices,
+    flags,
+    sourceType: textOrNull(data.sourceType),
+    cells: strings(data.cells),
+    issues: strings(data.issues),
+    warnings: strings(data.warnings),
+    quarantined: data.quarantined === true,
+    hash: text(data.hash),
+  };
+}
+
+function rowDoc(row: CatalogueRow): Record<string, unknown> {
+  const { id: _id, ...rest } = row;
+  void _id;
+  return rest;
+}
+
+function historyEntry(admin: CareFundingAdmin, action: string, note = "") {
+  return { at: Date.now(), by: admin.uid, email: admin.email, action, note };
+}
+
+async function audit(admin: CareFundingAdmin, version: Pick<CatalogueVersion, "id" | "label">, action: string, summary: string, metadata: Record<string, unknown> = {}) {
+  await logAuditEvent({
+    businessId: null,
+    category: "integration",
+    action,
+    actor: { uid: admin.uid, role: "super_admin", name: null, email: admin.email },
+    source: "admin_panel",
+    summary,
+    targetId: version.id,
+    targetLabel: version.label,
+    metadata,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Reads
+// ---------------------------------------------------------------------------
+
+export async function listCatalogueVersions(): Promise<CatalogueVersion[]> {
+  const snap = await versionsRef().get();
+  return snap.docs
+    .map((doc) => mapCatalogueVersion(doc.id, doc.data()))
+    .sort((a, b) => b.importedAt - a.importedAt);
+}
+
+async function getVersion(id: string): Promise<CatalogueVersion> {
+  const snap = await versionsRef().doc(id).get();
+  if (!snap.exists) throw new CareFundingError(404, "Catalogue version not found.");
+  return mapCatalogueVersion(snap.id, snap.data() ?? {});
+}
+
+async function readAllRows(id: string): Promise<CatalogueRow[]> {
+  const snap = await versionsRef().doc(id).collection(ROWS_SUBCOLLECTION).get();
+  return snap.docs.map((doc) => mapRow(doc.id, doc.data()));
+}
+
+const ROW_PAGE_MAX = 100;
+
+/** One page of rows, in id order, or the rows whose item number starts with `query`. */
+export async function listCatalogueRows(id: string, options: { cursor?: string | null; limit?: number; query?: string | null }) {
+  const version = await getVersion(id);
+  const limit = Math.min(Math.max(Math.trunc(options.limit ?? 50), 1), ROW_PAGE_MAX);
+  const rows = versionsRef().doc(id).collection(ROWS_SUBCOLLECTION);
+  const query = options.query?.trim() ?? "";
+  if (query) {
+    const snap = await rows.where("code", ">=", query).where("code", "<", `${query}\uf8ff`).orderBy("code").limit(limit).get();
+    return { version, rows: snap.docs.map((doc) => mapRow(doc.id, doc.data())), nextCursor: null };
+  }
+  let page = rows.orderBy(FieldPath.documentId()).limit(limit);
+  if (options.cursor) page = page.startAfter(options.cursor);
+  const snap = await page.get();
+  const mapped = snap.docs.map((doc) => mapRow(doc.id, doc.data()));
+  return { version, rows: mapped, nextCursor: mapped.length === limit ? mapped[mapped.length - 1].id : null };
+}
+
+/** Which published version and row apply to a service on this local date. */
+export async function resolveCatalogueServiceDate(input: { scheme: CatalogueScheme; serviceDate: string; code?: string | null }) {
+  const versions = await listCatalogueVersions();
+  const resolved = resolveCatalogueVersion(versions, input.scheme, input.serviceDate);
+  if (!resolved.ok) return resolved;
+  const code = input.code?.trim();
+  if (!code) return { ok: true as const, version: resolved.version, row: null };
+  const namespace = input.scheme === "ndis" ? "ndis_support_item" : "sah_code";
+  const issue = codeNamespaceIssue(namespace, code);
+  if (issue) return { ok: false as const, code: "PRICE_CATALOGUE_MISMATCH" as const, message: issue };
+  const snap = await versionsRef().doc(resolved.version.id).collection(ROWS_SUBCOLLECTION).where("code", "==", code).get();
+  const row = resolveCatalogueRow(resolved.version, snap.docs.map((doc) => mapRow(doc.id, doc.data())), code, input.serviceDate);
+  if (!row.ok) return row;
+  return { ok: true as const, version: row.version, row: row.row };
+}
+
+/** Everything the admin page shows beside the versions: fixed reference data. */
+export function catalogueReference() {
+  return {
+    knownChanges: KNOWN_SCHEDULE_CHANGES,
+    claimTemplateCount: CLAIM_TEMPLATES.length,
+    namespaces: CODE_NAMESPACES.map((namespace) => ({
+      namespace,
+      label: CODE_NAMESPACE_LABELS[namespace],
+      exported: EXTERNAL_CODE_NAMESPACES.includes(namespace),
+    })),
+    internalServices: INTERNAL_SERVICES,
+    claimTypes: INTERNAL_CLAIM_TYPES.map((value) => ({ value, label: INTERNAL_CLAIM_TYPE_LABELS[value] })),
+    awards: Object.entries(KNOWN_AWARDS).map(([code, label]) => ({ code, label })),
+    limits: { fileBytes: CATALOGUE_FILE_MAX_BYTES, rows: CATALOGUE_ROW_MAX },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Import
+// ---------------------------------------------------------------------------
+
+const SHA = z.string().trim().regex(/^[0-9a-fA-F]{64}$/, "Use the 64-character SHA-256.").transform((value) => value.toLowerCase());
+const DATE = z.string().refine(isCatalogueDate, "Use a real date (YYYY-MM-DD).");
+
+export const catalogueImportSchema = z.object({
+  scheme: z.enum(CATALOGUE_SCHEMES),
+  label: z.string().trim().min(3).max(120),
+  sourceUrl: z.string().trim().max(500).url().refine((value) => value.startsWith("https://"), "Use the official https source link."),
+  sourceFileName: z.string().trim().min(1).max(200),
+  fileBase64: z.string().min(4).max(Math.ceil(CATALOGUE_FILE_MAX_BYTES / 3) * 4 + 4).regex(/^[A-Za-z0-9+/]+={0,2}$/, "The file could not be read."),
+  expectedSha256: SHA,
+  sourceWorkbookSha256: SHA.nullable().optional(),
+  effectiveFrom: DATE,
+  effectiveTo: DATE.nullable().optional(),
+  expectedRowCount: z.number().int().min(1).max(CATALOGUE_ROW_MAX),
+  expectedSheetCounts: z.record(z.string().trim().min(1).max(120), z.number().int().min(0).max(CATALOGUE_ROW_MAX)).nullable().optional(),
+  note: z.string().trim().max(1000).optional(),
+}).strict().refine((value) => !value.effectiveTo || value.effectiveTo >= value.effectiveFrom, {
+  message: "The end date is before the start date.",
+  path: ["effectiveTo"],
+});
+
+export async function importCatalogueVersion(admin: CareFundingAdmin, body: unknown): Promise<CatalogueVersion> {
+  const parsed = catalogueImportSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new CareFundingError(400, "Check the import details.", null, parsed.error.issues.map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`));
+  }
+  const input = parsed.data;
+  if (input.scheme === "sah") {
+    throw new CareFundingError(409,
+      "There is no Support at Home importer yet: the official Services Australia eKit is needed first. Support at Home codes stay blocked.",
+      "SAH_REFERENCE_UNVERIFIED");
+  }
+  const bytes = new Uint8Array(Buffer.from(input.fileBase64, "base64"));
+  const result = importNdisCatalogueCsv(bytes, {
+    expectedSha256: input.expectedSha256,
+    expectedRowCount: input.expectedRowCount,
+    expectedSheetCounts: input.expectedSheetCounts ?? null,
+  });
+  if (!result.ok) throw new CareFundingError(400, "The file was not imported.", null, result.issues);
+
+  const id = `${input.scheme}-${result.sha256.slice(0, 16)}`;
+  const ref = versionsRef().doc(id);
+  const existing = await ref.get();
+  if (existing.exists) {
+    const version = mapCatalogueVersion(id, existing.data() ?? {});
+    throw new CareFundingError(409, `This exact file is already imported as "${version.label}" (${version.status.toLowerCase()}).`);
+  }
+
+  // Rows first, version last: a version only appears once all its rows exist.
+  for (let start = 0; start < result.rows.length; start += BATCH_SIZE) {
+    const batch = adminDb.batch();
+    for (const row of result.rows.slice(start, start + BATCH_SIZE)) {
+      batch.set(ref.collection(ROWS_SUBCOLLECTION).doc(row.id), rowDoc(row));
+    }
+    await batch.commit();
+  }
+  const now = Date.now();
+  const doc = {
+    scheme: input.scheme,
+    label: input.label,
+    sourceUrl: input.sourceUrl,
+    sourceFileName: input.sourceFileName,
+    sourceSha256: result.sha256,
+    sourceWorkbookSha256: input.sourceWorkbookSha256 ?? null,
+    schemaVersion: NDIS_CATALOGUE_SCHEMA_VERSION,
+    importedAt: now,
+    importedBy: admin.uid,
+    importedByEmail: admin.email,
+    effectiveFrom: input.effectiveFrom,
+    effectiveTo: input.effectiveTo ?? null,
+    status: "DRAFT" as const,
+    rowCount: result.rows.length,
+    sheetCounts: result.sheetCounts,
+    headers: result.headers,
+    digest: result.digest,
+    errorRowCount: result.errorRowCount,
+    quarantinedCount: result.quarantinedCount,
+    warningCount: result.warningCount,
+    blankLines: result.blankLines,
+    expectedRowCount: input.expectedRowCount,
+    expectedSheetCounts: input.expectedSheetCounts ?? null,
+    note: input.note ?? "",
+    validation: null,
+    approval: null,
+    closed: null,
+    retired: null,
+    history: [historyEntry(admin, "imported", input.note ?? "")],
+  };
+  try {
+    await ref.create(doc);
+  } catch {
+    throw new CareFundingError(409, "This exact file was imported at the same moment by someone else. Reload the page.");
+  }
+  const version = mapCatalogueVersion(id, doc);
+  await audit(admin, version, "care_catalogue.imported",
+    `Care catalogue imported: ${version.label} (${version.rowCount} rows, ${version.errorRowCount} with problems)`,
+    { scheme: version.scheme, rowCount: version.rowCount, sha256: version.sourceSha256.slice(0, 12) });
+  return version;
+}
+
+// ---------------------------------------------------------------------------
+// State changes
+// ---------------------------------------------------------------------------
+
+export async function validateCatalogueVersion(admin: CareFundingAdmin, id: string): Promise<CatalogueVersion> {
+  const version = await getVersion(id);
+  const blocker = validateBlocker(version);
+  if (blocker) throw new CareFundingError(409, blocker);
+  const readback = verifyCatalogueReadback(version, await readAllRows(id));
+  if (!readback.ok) throw new CareFundingError(409, "Readback failed. Discard this version and import the file again.", "PRICE_CATALOGUE_MISMATCH", readback.issues);
+
+  const ref = versionsRef().doc(id);
+  await adminDb.runTransaction(async (tx) => {
+    const current = mapCatalogueVersion(id, (await tx.get(ref)).data() ?? {});
+    if (current.status !== "DRAFT" || current.digest !== version.digest) {
+      throw new CareFundingError(409, "The version changed while it was being checked. Reload and try again.");
+    }
+    tx.update(ref, {
+      status: "VALIDATED",
+      validation: { at: Date.now(), by: admin.uid, email: admin.email, digest: version.digest, rowCount: version.rowCount },
+      history: FieldValue.arrayUnion(historyEntry(admin, "validated")),
+    });
+  });
+  const saved = await getVersion(id);
+  await audit(admin, saved, "care_catalogue.validated", `Care catalogue validated: ${saved.label}`, { digest: saved.digest.slice(0, 12) });
+  return saved;
+}
+
+export async function publishCatalogueVersion(admin: CareFundingAdmin, id: string, approval: { digest: string; note: string }): Promise<CatalogueVersion> {
+  const version = await getVersion(id);
+  // Readback again: the approval is for the exact rows stored right now.
+  const readback = verifyCatalogueReadback(version, await readAllRows(id));
+  if (!readback.ok) throw new CareFundingError(409, "Readback failed. The version cannot be published.", "PRICE_CATALOGUE_MISMATCH", readback.issues);
+
+  const ref = versionsRef().doc(id);
+  await adminDb.runTransaction(async (tx) => {
+    const current = mapCatalogueVersion(id, (await tx.get(ref)).data() ?? {});
+    const sameScheme = await tx.get(versionsRef().where("scheme", "==", current.scheme));
+    const others = sameScheme.docs.map((doc) => mapCatalogueVersion(doc.id, doc.data()));
+    const blocker = publishBlocker(current, others, approval);
+    if (blocker) throw new CareFundingError(409, blocker);
+    tx.update(ref, {
+      status: "PUBLISHED",
+      approval: { at: Date.now(), by: admin.uid, email: admin.email, digest: current.digest, note: approval.note.trim() },
+      history: FieldValue.arrayUnion(historyEntry(admin, "published", approval.note.trim())),
+    });
+  });
+  const saved = await getVersion(id);
+  await audit(admin, saved, "care_catalogue.published", `Care catalogue published: ${saved.label}`, {
+    effectiveFrom: saved.effectiveFrom, effectiveTo: saved.effectiveTo, digest: saved.digest.slice(0, 12),
+  });
+  return saved;
+}
+
+export async function closeCatalogueVersion(admin: CareFundingAdmin, id: string, input: { effectiveTo: string; reason: string }): Promise<CatalogueVersion> {
+  const ref = versionsRef().doc(id);
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new CareFundingError(404, "Catalogue version not found.");
+    const current = mapCatalogueVersion(id, snap.data() ?? {});
+    const blocker = closeBlocker(current, input.effectiveTo, input.reason);
+    if (blocker) throw new CareFundingError(409, blocker);
+    tx.update(ref, {
+      effectiveTo: input.effectiveTo,
+      closed: { at: Date.now(), by: admin.uid, email: admin.email, reason: input.reason.trim() },
+      history: FieldValue.arrayUnion(historyEntry(admin, `end date set to ${input.effectiveTo}`, input.reason.trim())),
+    });
+  });
+  const saved = await getVersion(id);
+  await audit(admin, saved, "care_catalogue.closed", `Care catalogue end date set: ${saved.label} ends ${input.effectiveTo}`);
+  return saved;
+}
+
+export async function retireCatalogueVersion(admin: CareFundingAdmin, id: string, reason: string): Promise<CatalogueVersion> {
+  const ref = versionsRef().doc(id);
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new CareFundingError(404, "Catalogue version not found.");
+    const current = mapCatalogueVersion(id, snap.data() ?? {});
+    const blocker = retireBlocker(current, reason);
+    if (blocker) throw new CareFundingError(409, blocker);
+    tx.update(ref, {
+      status: "RETIRED",
+      retired: { at: Date.now(), by: admin.uid, email: admin.email, reason: reason.trim() },
+      history: FieldValue.arrayUnion(historyEntry(admin, "retired", reason.trim())),
+    });
+  });
+  const saved = await getVersion(id);
+  await audit(admin, saved, "care_catalogue.retired", `Care catalogue retired: ${saved.label}`);
+  return saved;
+}
+
+export async function discardCatalogueVersion(admin: CareFundingAdmin, id: string): Promise<void> {
+  const ref = versionsRef().doc(id);
+  let version: CatalogueVersion | null = null;
+  await adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) throw new CareFundingError(404, "Catalogue version not found.");
+    version = mapCatalogueVersion(id, snap.data() ?? {});
+    const blocker = discardBlocker(version);
+    if (blocker) throw new CareFundingError(409, blocker);
+    tx.delete(ref);
+  });
+  // The version is gone first, so nothing can use these rows while they are removed.
+  const rows = await ref.collection(ROWS_SUBCOLLECTION).listDocuments();
+  for (let start = 0; start < rows.length; start += BATCH_SIZE) {
+    const batch = adminDb.batch();
+    for (const row of rows.slice(start, start + BATCH_SIZE)) batch.delete(row);
+    await batch.commit();
+  }
+  const discarded = version as CatalogueVersion | null;
+  if (discarded) await audit(admin, discarded, "care_catalogue.discarded", `Care catalogue draft discarded: ${discarded.label}`);
+}
+
+export function careFundingErrorResponse(error: unknown): { status: number; body: { ok: false; error: string; code?: string; issues?: string[] } } {
+  if (error instanceof CareFundingError) {
+    return {
+      status: error.status,
+      body: { ok: false, error: error.message, ...(error.code ? { code: error.code } : {}), ...(error.issues.length ? { issues: error.issues.slice(0, 50) } : {}) },
+    };
+  }
+  console.error("[care-catalogue] request failed:", error instanceof Error ? `${error.name}: ${error.message}` : "unknown");
+  return { status: 500, body: { ok: false, error: "The catalogue could not be updated. Try again." } };
+}
