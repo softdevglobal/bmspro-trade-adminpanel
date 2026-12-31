@@ -2,6 +2,7 @@
 
 import { CareplusCaptureShortcut } from "@/components/careplus-capture-shortcut";
 import { CustomerFormModal } from "@/components/customer-form-modal";
+import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import {
   consumeOpenCustomerForm,
   OPEN_CUSTOMER_FORM_EVENT,
@@ -48,9 +49,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 
 type CustomerSummary = {
   id: string;
+  registeredUid?: string;
   fullName: string;
   email: string;
   phone: string;
+  mobile?: string;
+  landline?: string;
+  phoneType?: CustomerProfile["phoneType"];
   requestCount: number;
   lastActivity: number;
   requests: InspectionRequestDetail[];
@@ -128,22 +133,28 @@ function buildCustomerSummaries(
   }
 
   for (const profile of registeredCustomers) {
-    const key = customerKeyFromContact(profile);
+    const key = profile.contactOnly ? `contact:${profile.uid}` : customerKeyFromContact(profile);
     const existing = map.get(key);
     const activity = profile.updatedAt ?? profile.createdAt ?? 0;
 
     if (!existing) {
       map.set(key, {
         id: key,
+        registeredUid: profile.uid,
         fullName: profile.fullName?.trim() || "Unknown customer",
         email: profile.email?.trim() || "",
         phone: profile.phone?.trim() || "",
+        mobile: profile.mobile || "",
+        landline: profile.landline || "",
+        phoneType: profile.phoneType,
         requestCount: 0,
         lastActivity: activity,
         requests: [],
       });
       continue;
     }
+
+    existing.registeredUid = profile.uid;
 
     if (!existing.fullName && profile.fullName) {
       existing.fullName = profile.fullName.trim();
@@ -154,6 +165,9 @@ function buildCustomerSummaries(
     if (!existing.phone && profile.phone) {
       existing.phone = profile.phone.trim();
     }
+    existing.mobile = profile.mobile || existing.mobile;
+    existing.landline = profile.landline || existing.landline;
+    existing.phoneType = profile.phoneType || existing.phoneType;
     if (activity > existing.lastActivity) {
       existing.lastActivity = activity;
     }
@@ -394,6 +408,11 @@ export function CustomersBoard() {
   >([]);
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedCustomerIds, setSelectedCustomerIds] = useState<Set<string>>(new Set());
+  const [deletingCustomers, setDeletingCustomers] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [deleteMessage, setDeleteMessage] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const loadInvoices = useCallback(async () => {
     if (!user) return;
@@ -527,10 +546,48 @@ export function CustomersBoard() {
   const selectedProfile = useMemo(
     () =>
       selected
-        ? registeredCustomers.find((c) => c.email.trim().toLowerCase() === selected.email.trim().toLowerCase()) ?? null
+        ? registeredCustomers.find((c) => selected.registeredUid ? c.uid === selected.registeredUid : Boolean(selected.email.trim()) && c.email.trim().toLowerCase() === selected.email.trim().toLowerCase()) ?? null
         : null,
     [selected, registeredCustomers],
   );
+
+  const savedCustomerIds = useMemo(() => registeredCustomers.map((customer) => customer.uid), [registeredCustomers]);
+
+  async function deleteSelectedCustomers() {
+    if (!user || selectedCustomerIds.size === 0 || deletingCustomers) return;
+    const count = selectedCustomerIds.size;
+    setDeletingCustomers(true);
+    setDeleteError(null);
+    setDeleteMessage(null);
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch("/api/customers", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ ids: [...selectedCustomerIds] }),
+      });
+      const payload = await response.json() as {
+        ok?: boolean;
+        error?: string;
+        deleted?: Array<{ uid: string; fullName: string }>;
+        failed?: Array<{ uid: string; error: string }>;
+      };
+      if (!response.ok || !payload.ok) throw new Error(payload.error ?? "Could not delete customers.");
+      const deletedIds = new Set((payload.deleted ?? []).map((item) => item.uid));
+      setRegisteredCustomers((current) => current.filter((customer) => !deletedIds.has(customer.uid)));
+      setSelectedCustomerIds((current) => new Set([...current].filter((id) => !deletedIds.has(id))));
+      if (selectedProfile && deletedIds.has(selectedProfile.uid)) setSelectedId(null);
+      window.dispatchEvent(new Event(CUSTOMERS_CHANGED_EVENT));
+      setDeleteMessage(`${deletedIds.size} customer${deletedIds.size === 1 ? "" : "s"} deleted.${payload.failed?.length ? ` ${payload.failed.length} could not be deleted; review the error and retry.` : ""}`);
+      if (payload.failed?.length) setDeleteError(payload.failed.slice(0, 3).map((item) => item.error).join(" "));
+      setDeleteDialogOpen(false);
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : "Could not delete customers.");
+      setDeleteDialogOpen(false);
+    } finally {
+      setDeletingCustomers(false);
+    }
+  }
 
   if (loading) {
     return (
@@ -569,6 +626,29 @@ export function CustomersBoard() {
               Add customer
             </button>
           </div>
+          {savedCustomerIds.length > 0 ? (
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedCustomerIds(new Set(savedCustomerIds))}
+                className="rounded-lg border border-outline-variant/60 px-3 py-2 font-body text-[12px] font-semibold text-on-surface hover:bg-surface-container"
+              >Select all saved ({savedCustomerIds.length})</button>
+              <button
+                type="button"
+                onClick={() => setSelectedCustomerIds(new Set())}
+                disabled={selectedCustomerIds.size === 0}
+                className="rounded-lg border border-outline-variant/60 px-3 py-2 font-body text-[12px] font-semibold text-on-surface disabled:opacity-50"
+              >Clear selection</button>
+              <button
+                type="button"
+                onClick={() => setDeleteDialogOpen(true)}
+                disabled={selectedCustomerIds.size === 0 || deletingCustomers}
+                className="rounded-lg bg-error px-3 py-2 font-body text-[12px] font-semibold text-on-error disabled:opacity-50"
+              >{deletingCustomers ? "Deleting…" : `Delete selected (${selectedCustomerIds.size})`}</button>
+            </div>
+          ) : null}
+          {deleteError ? <p role="alert" className="mb-2 rounded-lg bg-error-container px-3 py-2 font-body text-[12px] text-error">{deleteError}</p> : null}
+          {deleteMessage ? <p role="status" className="mb-2 rounded-lg bg-primary/10 px-3 py-2 font-body text-[12px] text-primary">{deleteMessage}</p> : null}
           <label className="sr-only" htmlFor="customer-search">
             Search customers
           </label>
@@ -612,6 +692,15 @@ export function CustomersBoard() {
                   customer={customer}
                   isPreviewOpen={selectedId === customer.id}
                   onOpen={() => setSelectedId(customer.id)}
+                  selected={customer.registeredUid ? selectedCustomerIds.has(customer.registeredUid) : false}
+                  onToggleSelection={customer.registeredUid ? () => {
+                    const uid = customer.registeredUid!;
+                    setSelectedCustomerIds((current) => {
+                      const next = new Set(current);
+                      if (next.has(uid)) next.delete(uid); else next.add(uid);
+                      return next;
+                    });
+                  } : undefined}
                 />
               </li>
             ))}
@@ -634,6 +723,17 @@ export function CustomersBoard() {
         }
       />
 
+      <DeleteConfirmModal
+        open={deleteDialogOpen}
+        title={`Delete ${selectedCustomerIds.size} customer${selectedCustomerIds.size === 1 ? "" : "s"}?`}
+        description="Saved contact records will be removed. Portal customers will lose account access. Requests, jobs, quotations, and invoices will keep their historical details."
+        confirmLabel={`Delete ${selectedCustomerIds.size} customer${selectedCustomerIds.size === 1 ? "" : "s"}`}
+        cancelLabel="Keep customers"
+        isLoading={deletingCustomers}
+        onCancel={() => { if (!deletingCustomers) setDeleteDialogOpen(false); }}
+        onConfirm={() => void deleteSelectedCustomers()}
+      />
+
       {activeTarget ? (
         <CustomerFormModal
           key={activeTarget.mode === "edit" ? activeTarget.customer.uid : "add"}
@@ -651,26 +751,33 @@ function CustomerRow({
   customer,
   isPreviewOpen,
   onOpen,
+  selected,
+  onToggleSelection,
 }: {
   customer: CustomerSummary;
   isPreviewOpen: boolean;
   onOpen: () => void;
+  selected: boolean;
+  onToggleSelection?: () => void;
 }) {
   const displayPhone = formatAuPhoneDisplay(customer.phone);
-  const contactLine =
-    [customer.email, displayPhone].filter(Boolean).join(" · ") ||
-    "No contact on file";
+  const phoneLabel = customer.mobile
+    ? `Mobile ${formatAuPhoneDisplay(customer.mobile)}`
+    : customer.landline
+      ? `Landline ${formatAuPhoneDisplay(customer.landline)}`
+      : displayPhone
+        ? `${customer.phoneType === "unverified" ? "Unverified" : customer.phoneType === "mobile" ? "Mobile" : customer.phoneType === "landline" ? "Landline" : "Phone"} ${displayPhone}`
+        : "";
+  const contactLine = [customer.email, phoneLabel].filter(Boolean).join(" · ") || "No contact on file";
 
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      className={`group flex w-full min-w-0 items-center gap-4 rounded-xl border bg-surface-container-lowest p-4 text-left shadow-sm transition-all sm:p-5 ${
+    <div className={`group flex w-full min-w-0 items-center gap-3 rounded-xl border bg-surface-container-lowest p-2 text-left shadow-sm transition-all sm:gap-4 sm:p-3 ${
         isPreviewOpen
           ? "border-primary/40 ring-2 ring-primary/15"
           : "border-outline-variant/60 hover:border-primary/30 hover:shadow-md"
-      }`}
-    >
+      }`}>
+      {onToggleSelection ? <input type="checkbox" aria-label={`Select ${customer.fullName}`} checked={selected} onChange={onToggleSelection} className="ml-2 h-4 w-4 shrink-0 accent-primary" /> : null}
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-4 p-2 text-left sm:p-2">
       <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary-container font-body text-[16px] font-bold text-on-primary">
         {(customer.fullName[0] ?? "?").toUpperCase()}
       </span>
@@ -701,7 +808,8 @@ function CustomerRow({
       >
         chevron_right
       </span>
-    </button>
+      </button>
+    </div>
   );
 }
 
@@ -777,8 +885,6 @@ function CustomerPreviewContent({
   const sortedRequests = [...customer.requests].sort(
     (a, b) => (b.updatedAt ?? b.createdAt ?? 0) - (a.updatedAt ?? a.createdAt ?? 0),
   );
-  const displayPhone = formatAuPhoneDisplay(customer.phone);
-
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-outline-variant/60 px-4 py-3 sm:px-5">
@@ -830,14 +936,11 @@ function CustomerPreviewContent({
                 {customer.email || "—"}
               </dd>
             </div>
-            <div className="rounded-xl border border-outline-variant/50 bg-surface-container-low px-3 py-2.5">
-              <dt className="font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">
-                Phone
-              </dt>
-              <dd className="mt-1 font-body text-[14px] font-medium text-on-surface">
-                {displayPhone || "—"}
-              </dd>
-            </div>
+            {customer.mobile ? <ContactPhoneCard label="Mobile" value={customer.mobile} /> : null}
+            {customer.landline ? <ContactPhoneCard label="Landline" value={customer.landline} /> : null}
+            {!customer.mobile && !customer.landline && customer.phone ? (
+              <ContactPhoneCard label={customer.phoneType === "unverified" ? "Unverified phone" : customer.phoneType === "mobile" ? "Mobile" : customer.phoneType === "landline" ? "Landline" : "Phone"} value={customer.phone} />
+            ) : null}
           </dl>
         </div>
 
@@ -993,6 +1096,15 @@ function CustomerPreviewContent({
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+function ContactPhoneCard({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-xl border border-outline-variant/50 bg-surface-container-low px-3 py-2.5">
+      <dt className="font-body text-[11px] font-bold uppercase tracking-wider text-on-surface-variant">{label}</dt>
+      <dd className="mt-1 font-body text-[14px] font-medium text-on-surface">{formatAuPhoneDisplay(value) || value || "—"}</dd>
     </div>
   );
 }

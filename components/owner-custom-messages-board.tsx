@@ -78,7 +78,9 @@ export function OwnerCustomMessagesBoard() {
   const businessName = business?.businessName?.trim() || null;
 
   const [customers, setCustomers] = useState<CustomerContact[]>([]);
+  const [excludedContacts, setExcludedContacts] = useState<Array<{ id: string; fullName: string; reason: string }>>([]);
   const [balance, setBalance] = useState<BusinessSmsBalance | null>(null);
+  const [bulkSendingEnabled, setBulkSendingEnabled] = useState(false);
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
 
@@ -114,11 +116,15 @@ export function OwnerCustomMessagesBoard() {
   const load = useCallback(async () => {
     const result = await authFetch<{
       customers: CustomerContact[];
+      excludedContacts?: Array<{ id: string; fullName: string; reason: string }>;
       balance: BusinessSmsBalance | null;
+      bulkSendingEnabled?: boolean;
     }>("/api/business/custom-messages");
     if (result.ok) {
       setCustomers(result.data.customers ?? []);
+      setExcludedContacts(result.data.excludedContacts ?? []);
       setBalance(result.data.balance ?? null);
+      setBulkSendingEnabled(result.data.bulkSendingEnabled === true);
       setListError(null);
     } else {
       setListError(result.error);
@@ -406,6 +412,12 @@ export function OwnerCustomMessagesBoard() {
         </div>
       </div>
 
+      <div className={`rounded-xl border px-4 py-3 font-body text-[13px] ${bulkSendingEnabled ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-950"}`}>
+        {bulkSendingEnabled
+          ? "Bulk sending is enabled. Only customers with recorded consent and no opt-out are available."
+          : "SMS campaigns are disabled until bulk sending is enabled by the business owner."}
+      </div>
+
       {/* Compose */}
       <div className="rounded-2xl border border-outline-variant bg-surface p-5 shadow-sm sm:p-6">
         <div className="mb-4 flex items-center gap-2">
@@ -549,6 +561,16 @@ export function OwnerCustomMessagesBoard() {
               </div>
             ) : null}
           </fieldset>
+
+          {excludedContacts.length > 0 ? (
+            <details className="rounded-lg border border-outline-variant/60 p-3 font-body text-[12px]">
+              <summary className="cursor-pointer font-semibold">{excludedContacts.length} contacts excluded from commercial SMS</summary>
+              <p className="mt-1">Record consent in the Customers page before selecting a customer. Opted-out contacts remain excluded.</p>
+              <ul className="mt-2 max-h-40 overflow-y-auto">
+                {excludedContacts.map((contact) => <li key={contact.id}>{contact.fullName}: {contact.reason}</li>)}
+              </ul>
+            </details>
+          ) : null}
 
           {listError ? (
             <p className="rounded-lg bg-error-container/60 px-3 py-2 font-body text-[13px] text-error">

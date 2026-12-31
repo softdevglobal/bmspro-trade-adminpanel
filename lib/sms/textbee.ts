@@ -243,7 +243,8 @@ export async function sendSms(input: SendSmsInput): Promise<boolean> {
     }
 
     console.log("[sms] sent OK", { to: recipient, businessId });
-    await recordSmsLog(logCtx, recipient, "sent", "delivered");
+    // A successful gateway response means queued/accepted, not confirmed delivery.
+    await recordSmsLog(logCtx, recipient, "sent", "accepted_by_gateway");
     return true;
   } catch (error) {
     if (businessId) await releaseSmsCredits(businessId, 1);
@@ -349,7 +350,7 @@ export async function sendBulkSms(
         { ...logBase, rawTo: phone },
         phone,
         "sent",
-        "delivered",
+        "accepted_by_gateway",
       );
     }
     return normalized.length;

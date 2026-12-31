@@ -28,9 +28,25 @@ function formFromCustomer(customer: CustomerProfile): CustomerFormInput {
     fullName: customer.fullName,
     email: customer.email,
     phone: customer.phone,
+    mobile: customer.mobile ?? "",
     company: customer.company ?? "",
     notes: customer.notes ?? "",
     address: customer.address ?? null,
+  };
+}
+
+function storedSmsConsentDetails(customer: CustomerProfile | null): { date: string; evidence: string } {
+  if (!customer) return { date: "", evidence: "" };
+  const evidence = customer.smsConsentEvidence?.trim() ?? "";
+  if (customer.smsConsentDate) return { date: customer.smsConsentDate, evidence };
+
+  // Older records stored a free-text value such as "2026/12/01 granted".
+  const legacy = evidence.match(/^(\d{4})[/-](\d{2})[/-](\d{2})(?:\s+(.*))?$/);
+  if (!legacy) return { date: "", evidence };
+  const legacyTail = (legacy[4] ?? "").trim();
+  return {
+    date: `${legacy[1]}-${legacy[2]}-${legacy[3]}`,
+    evidence: /^granted$/i.test(legacyTail) ? "" : legacyTail,
   };
 }
 
@@ -66,6 +82,9 @@ export function CustomerFormModal({
   const [step, setStep] = useState<Step>(1);
   const [form, setForm] = useState<CustomerFormInput>(() => (customer ? formFromCustomer(customer) : EMPTY_CUSTOMER_FORM));
   const [sendInvite, setSendInvite] = useState(true);
+  const [smsConsent, setSmsConsent] = useState<"unknown" | "granted" | "denied">(customer?.smsConsent ?? "unknown");
+  const [smsConsentDate, setSmsConsentDate] = useState(() => storedSmsConsentDetails(customer).date);
+  const [smsEvidence, setSmsEvidence] = useState(() => storedSmsConsentDetails(customer).evidence);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -75,7 +94,7 @@ export function CustomerFormModal({
   const inviteRef = useRef(sendInvite);
   const saveRef = useRef<() => Promise<string | null>>(async () => null);
 
-  const duplicate = findDuplicate(form, existing, customer?.uid ?? null);
+  const duplicate = customer?.contactOnly ? null : findDuplicate({ ...form, phone: "" }, existing, customer?.uid ?? null);
 
   useEffect(() => {
     function handleKeyDown(event: KeyboardEvent) {
@@ -97,7 +116,7 @@ export function CustomerFormModal({
   function problem(value: CustomerFormInput): string | null {
     const checked = validateCustomerForm(value);
     if (!checked.ok) return checked.error;
-    const found = findDuplicate(checked.value, existing, customer?.uid ?? null);
+    const found = customer?.contactOnly ? null : findDuplicate({ ...checked.value, phone: "", mobile: "" }, existing, customer?.uid ?? null);
     if (found) {
       return `${found.customer.fullName || "A customer"} already has this ${found.matchedOn}. Open that customer instead of adding a new one.`;
     }
@@ -124,6 +143,23 @@ export function CustomerFormModal({
       setErrorMessage(checked.error);
       return checked.error;
     }
+    const storedConsent = storedSmsConsentDetails(customer);
+    const consentChanged = isEdit && (
+      smsConsent !== (customer.smsConsent ?? "unknown") ||
+      (smsConsent === "granted" && (smsConsentDate !== storedConsent.date || smsEvidence.trim() !== storedConsent.evidence))
+    );
+    if (consentChanged && smsConsent === "granted") {
+      if (!smsConsentDate) {
+        const message = "Choose the date the customer agreed to commercial SMS.";
+        setErrorMessage(message);
+        return message;
+      }
+      if (smsEvidence.trim().length < 10) {
+        const message = "Describe how this customer agreed to commercial SMS.";
+        setErrorMessage(message);
+        return message;
+      }
+    }
     if (!user) return "Please sign in again.";
     setIsSubmitting(true);
     try {
@@ -138,6 +174,18 @@ export function CustomerFormModal({
         const message = typeof data.error === "string" ? data.error : "Could not save the customer.";
         setErrorMessage(message);
         return message;
+      }
+      if (consentChanged) {
+        const consentResponse = await fetch(`/api/customers/${customer.uid}/sms`, {
+          method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+          body: JSON.stringify({ status: smsConsent, consentDate: smsConsentDate, evidence: smsEvidence }),
+        });
+        if (!consentResponse.ok) {
+          const consentData = await consentResponse.json().catch(() => ({})) as { error?: string };
+          const message = consentData.error ?? "Customer saved, but SMS consent could not be updated.";
+          setErrorMessage(message);
+          return message;
+        }
       }
       window.dispatchEvent(new Event(CUSTOMERS_CHANGED_EVENT));
       onSaved(data.customer);
@@ -186,7 +234,7 @@ export function CustomerFormModal({
       if (action === "fill") {
         const missing = [
           !next.fullName.trim() ? "name" : null,
-          !next.phone.trim() ? "mobile" : null,
+          !next.phone.trim() && !next.mobile.trim() ? "phone or mobile" : null,
           !next.email.trim() ? "email" : null,
         ].filter(Boolean);
         return {
@@ -217,7 +265,8 @@ export function CustomerFormModal({
         const v = checked.ok ? checked.value : next;
         return {
           status: "REVIEW",
-          message: `Review step is open. Read back: name "${v.fullName}", mobile ${formatAuPhoneDisplay(v.phone) || v.phone}, ` +
+          message: `Review step is open. Read back: name "${v.fullName}", phone ${formatAuPhoneDisplay(v.phone) || v.phone || "not provided"}, ` +
+            `mobile ${formatAuPhoneDisplay(v.mobile) || v.mobile || "not provided"}, ` +
             `and SPELL the email letter by letter: ${v.email.split("").join(" ")}. ` +
             `Then ask: Should I ${isEdit ? "save these changes" : "add this customer"}? Call save only after a clear yes.`,
         };
@@ -240,7 +289,8 @@ export function CustomerFormModal({
   const reviewRows: { label: string; value: string }[] = [
     { label: "Name", value: form.fullName.trim() },
     { label: "Email", value: form.email.trim() },
-    { label: "Mobile", value: formatAuPhoneDisplay(form.phone) || form.phone.trim() },
+    { label: "Phone / landline", value: formatAuPhoneDisplay(form.phone) || form.phone.trim() },
+    { label: "Mobile", value: formatAuPhoneDisplay(form.mobile) || form.mobile.trim() },
     { label: "Notes", value: form.notes.trim() },
   ].filter((row) => row.value);
 
@@ -281,20 +331,24 @@ export function CustomerFormModal({
               </label>
               <div className="grid gap-4 sm:grid-cols-2">
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-body text-[13px] font-semibold text-on-surface">Mobile <span className="text-error">*</span></span>
-                  <input className={INPUT_CLASS} value={form.phone} onChange={(e) => patch({ phone: e.target.value })} placeholder="04xx xxx xxx" inputMode="tel" />
+                  <span className="font-body text-[13px] font-semibold text-on-surface">Phone / landline</span>
+                  <input className={INPUT_CLASS} value={form.phone} onChange={(e) => patch({ phone: e.target.value })} placeholder="03 xxxx xxxx" inputMode="tel" />
                 </label>
                 <label className="flex flex-col gap-1.5">
-                  <span className="font-body text-[13px] font-semibold text-on-surface">Email <span className="text-error">*</span></span>
+                  <span className="font-body text-[13px] font-semibold text-on-surface">Mobile for SMS (optional)</span>
+                  <input className={INPUT_CLASS} value={form.mobile} onChange={(e) => patch({ mobile: e.target.value })} placeholder="04xx xxx xxx" inputMode="tel" />
+                </label>
+                <label className="flex flex-col gap-1.5">
+                  <span className="font-body text-[13px] font-semibold text-on-surface">Email (optional if phone is provided)</span>
                   <input
                     className={INPUT_CLASS}
                     type="email"
                     value={form.email}
                     onChange={(e) => patch({ email: e.target.value })}
                     placeholder="name@example.com"
-                    disabled={isEdit}
+                    disabled={isEdit && !customer?.contactOnly}
                   />
-                  {isEdit && <span className="font-body text-[12px] text-on-surface-variant">The email is the customer&apos;s login and cannot be changed here.</span>}
+                  {isEdit && !customer?.contactOnly && <span className="font-body text-[12px] text-on-surface-variant">The email is the customer&apos;s login and cannot be changed here.</span>}
                 </label>
               </div>
               {duplicate && (
@@ -302,6 +356,27 @@ export function CustomerFormModal({
                   <strong>{duplicate.customer.fullName || "A customer"}</strong> already has this {duplicate.matchedOn}. Open them from the list instead of adding a new customer.
                 </div>
               )}
+              {isEdit ? (
+                <div className="rounded-xl border border-outline-variant/60 p-3">
+                  <label className="block font-body text-[13px] font-semibold">Commercial SMS consent
+                    <select className={INPUT_CLASS} value={smsConsent} onChange={(event) => setSmsConsent(event.target.value as typeof smsConsent)}>
+                      <option value="unknown">Unknown — do not send</option>
+                      <option value="granted">Granted</option>
+                      <option value="denied">Denied / opted out</option>
+                    </select>
+                  </label>
+                  {smsConsent === "granted" ? (
+                    <div className="mt-3 grid gap-3">
+                      <label className="block font-body text-[12px]">Date consent was given
+                        <input type="date" className={INPUT_CLASS} value={smsConsentDate} onChange={(event) => setSmsConsentDate(event.target.value)} />
+                      </label>
+                      <label className="block font-body text-[12px]">How did they agree?
+                        <input className={INPUT_CLASS} value={smsEvidence} onChange={(event) => setSmsEvidence(event.target.value)} placeholder="e.g. Customer confirmed by phone" />
+                      </label>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               <label className="flex flex-col gap-1.5">
                 <span className="font-body text-[13px] font-semibold text-on-surface">Notes <span className="font-normal text-on-surface-variant">(only you can see these)</span></span>
                 <textarea className={INPUT_CLASS} rows={3} value={form.notes} onChange={(e) => patch({ notes: e.target.value })} />
@@ -321,7 +396,7 @@ export function CustomerFormModal({
                   </div>
                 ))}
               </dl>
-              {!isEdit && (
+              {!isEdit && Boolean(form.email.trim()) && (
                 <label className="flex items-start gap-3 rounded-xl border border-outline-variant/60 bg-surface-container-lowest px-4 py-3">
                   <input type="checkbox" className="mt-1" checked={sendInvite} onChange={(e) => setSendInvite(e.target.checked)} />
                   <span className="font-body text-[14px] text-on-surface">

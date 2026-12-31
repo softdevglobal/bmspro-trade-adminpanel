@@ -17,6 +17,7 @@ import {
   type CustomerProfileInput,
 } from "@/lib/customer/types";
 import { sendCustomerWelcomeEmail } from "@/lib/email/templates";
+import { toAuLocalPhoneDigits } from "@/lib/phone/au-phone";
 import { FieldPath, FieldValue } from "firebase-admin/firestore";
 
 export type AuthedCustomer = {
@@ -121,11 +122,27 @@ function mapCustomerDoc(uid: string, data: Record<string, unknown>): CustomerPro
       ? data.registeredBusinessName
       : null;
 
+  const phone = typeof data.phone === "string" ? data.phone : "";
+  const mobile = typeof data.mobile === "string" ? data.mobile : "";
+  const landline = typeof data.landline === "string" ? data.landline : "";
+  const localPhone = toAuLocalPhoneDigits(phone);
+  const phoneType = mobile ? "mobile" : landline ? "landline" : !localPhone ? null : /^4\d{8}$/.test(localPhone) ? "mobile" : /^[2378]\d{8}$/.test(localPhone) ? "landline" : "unverified";
+
   return {
     uid,
+    contactOnly: data.contactOnly === true,
+    smsConsent: data.smsConsent === "granted" || data.smsConsent === "denied" ? data.smsConsent : "unknown",
+    smsConsentDate: typeof data.smsConsentDate === "string" ? data.smsConsentDate : null,
+    smsConsentEvidence: typeof data.smsConsentEvidence === "string" ? data.smsConsentEvidence : null,
+    smsSuppressed: data.smsSuppressed === true,
+    sourceSystem: typeof data.sourceSystem === "string" ? data.sourceSystem : null,
+    sourceId: typeof data.sourceId === "string" ? data.sourceId : null,
     email: typeof data.email === "string" ? data.email : "",
     fullName: typeof data.fullName === "string" ? data.fullName : "",
-    phone: typeof data.phone === "string" ? data.phone : "",
+    phone,
+    mobile,
+    landline,
+    phoneType,
     registeredBusinessId,
     registeredBookingSlug,
     registeredBusinessName,
@@ -405,7 +422,8 @@ export async function listBusinessCustomers(
 }
 
 export type CustomerListSummary = Pick<CustomerProfile,
-  "uid" | "fullName" | "email" | "phone" | "company" | "createdAt" | "updatedAt"
+  "uid" | "contactOnly" | "fullName" | "email" | "phone" | "mobile" | "landline" | "phoneType" |
+  "smsConsent" | "smsConsentDate" | "smsSuppressed" | "company" | "createdAt" | "updatedAt"
 >;
 
 /** Business-scoped customer directory page with only list-card fields. */
@@ -425,16 +443,26 @@ export async function listBusinessCustomerPage(
       throw new Error("Invalid customer cursor");
     query = query.startAfter(snap);
   }
-  const page = await query.select("registeredBusinessId", "fullName", "email", "phone", "company", "createdAt", "updatedAt")
+  const page = await query.select(
+    "registeredBusinessId", "contactOnly", "fullName", "email", "phone", "mobile", "landline", "company",
+    "smsConsent", "smsConsentDate", "smsSuppressed", "createdAt", "updatedAt",
+  )
     .limit(size + 1).get();
   const docs = page.docs.slice(0, size);
   const customers = docs.map((doc) => {
     const customer = mapCustomerDoc(doc.id, doc.data() ?? {});
     return {
       uid: customer.uid,
+      contactOnly: customer.contactOnly,
       fullName: customer.fullName,
       email: customer.email,
       phone: customer.phone,
+      mobile: customer.mobile,
+      landline: customer.landline,
+      phoneType: customer.phoneType,
+      smsConsent: customer.smsConsent,
+      smsConsentDate: customer.smsConsentDate,
+      smsSuppressed: customer.smsSuppressed,
       company: customer.company,
       createdAt: customer.createdAt,
       updatedAt: customer.updatedAt,
