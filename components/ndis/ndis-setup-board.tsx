@@ -584,6 +584,9 @@ export function NdisSetupBoard() {
               if (row.key === "medication" && (link.status === "linked" || link.status === "active")) {
                 return { label: "Request separate CarePlus review", onClick: () => void openCareplus() };
               }
+              if (row.key === "scheme:ndis" && row.nextStep !== "No action needed" && (link.status === "linked" || link.status === "active")) {
+                return { label: "Open CarePlus", onClick: () => void openCareplus() };
+              }
               return null;
             } : undefined}
           />

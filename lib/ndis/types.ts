@@ -1,3 +1,4 @@
+import type { CareSchemeSummary } from "@/lib/ndis/care-schemes";
 import { isNdisGroupCode, NDIS_GROUPS } from "@/lib/ndis/catalogue";
 
 /** Business type stays separate; this is the workspace path the owner chose. */
@@ -143,6 +144,11 @@ export type NdisSetupRecord = {
   step: NdisSetupStep;
   link: NdisLinkState;
   groupReviews: Record<string, NdisGroupReview>;
+  /**
+   * Funding schemes as CarePlus last reported them for the linked provider.
+   * null = never reported (not linked yet, or an older CarePlus).
+   */
+  careSchemes: CareSchemeSummary[] | null;
   revision: number;
   createdAt: number | null;
   updatedAt: number | null;

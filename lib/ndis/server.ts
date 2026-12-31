@@ -9,6 +9,7 @@ import { logAuditEvent } from "@/lib/audit/server";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { adminDb } from "@/lib/firebase/admin";
 import { CAREPLUS_INTEGRATIONS_COLLECTION } from "@/lib/integrations/careplus/constants";
+import { careSchemeState, parseCareSchemeSummaries } from "@/lib/ndis/care-schemes";
 import {
   NDIS_CATALOGUE_VERSION,
   getNdisGroup,
@@ -238,6 +239,7 @@ export function mapNdisSetup(businessId: string, data: DocumentData): NdisSetupR
     step: oneOf(NDIS_SETUP_STEPS, data.step, "path"),
     link: mapLink(data.link),
     groupReviews: reviews,
+    careSchemes: parseCareSchemeSummaries(data.careSchemes),
     revision: typeof data.revision === "number" ? data.revision : 1,
     createdAt: millis(data.createdAt),
     updatedAt: millis(data.updatedAt),
@@ -258,6 +260,7 @@ function emptySetup(businessId: string): NdisSetupRecord {
     step: "path",
     link: { ...EMPTY_LINK },
     groupReviews: {},
+    careSchemes: null,
     revision: 0,
     createdAt: null,
     updatedAt: null,
@@ -939,6 +942,7 @@ type LinkStatusResponse = {
   providerName?: string;
   providerStatus?: string;
   registrationGroups?: string[];
+  careSchemes?: unknown;
   disconnected?: boolean;
 };
 
@@ -1047,6 +1051,20 @@ export async function refreshCareplusLink(
         return { selections: selectionsToFirestore(next), history: pushHistory(historyEntry(actor.uid, "services.synced", { providerId, groups: codes })) };
       });
     }
+  }
+  // Scheme registration is recorded and checked in CarePlus; keep the latest copy.
+  const schemes = parseCareSchemeSummaries(remote.careSchemes);
+  if (schemes && JSON.stringify(schemes) !== JSON.stringify(setup.careSchemes)) {
+    setup = await mutateSetup(businessId, current => {
+      if (current.link.careplusProviderId !== providerId) throw new NdisError(409, "The CarePlus link changed.");
+      return {
+        careSchemes: schemes.map((row) => ({ ...row })),
+        history: pushHistory(historyEntry(actor.uid, "schemes.synced", {
+          providerId,
+          schemes: schemes.map((row) => `${row.scheme}:${careSchemeState(schemes, row.scheme).code}`),
+        })),
+      };
+    });
   }
 
   const blocked = async (reason: string) =>
@@ -1175,6 +1193,8 @@ export async function disconnectCareplus(actor: NdisActor): Promise<NdisSetupRec
   }
   const saved = await mutateSetup(actor.businessId, () => ({
     link: { ...EMPTY_LINK, status: "disconnected", reason: null },
+    // Scheme details belong to that CarePlus workspace; a new link reports its own.
+    careSchemes: null,
     step: "connect",
     history: pushHistory(historyEntry(actor.uid, "link.disconnected", { providerId: current.link.careplusProviderId })),
   }));
