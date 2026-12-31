@@ -155,6 +155,27 @@ describe("care catalogue store on the Firestore emulator", () => {
     await refused(server.priceCatalogueService({ ...check, funding: "private" }), 400, /price check details/);
   });
 
+  it("holds specialised claim types in the price check until the flag, the agreement and reviewed schedule rules allow them (R01 page 10)", async () => {
+    const check = {
+      serviceDate: "2026-12-31", itemCode: "01_020_0120_1_1", approvedGroup: "0120", funding: "plan_managed", region: "NATIONAL",
+      claimType: "STANDARD", agreedRate: "60", agreementRef: "SA-TEST-1", minutes: 60, registration: "registered_for_group",
+    };
+    const standard = await server.priceCatalogueService(check);
+    assert.equal(standard.ok && standard.evidence, "not_given", "a price check is never a claim");
+    const travel = await server.priceCatalogueService({ ...check, claimType: "PROVIDER_TRAVEL", agreementAllowsClaimType: true });
+    assert.equal(!travel.ok && travel.code, "CLAIM_REASON_NOT_ALLOWED");
+    assert.match(!travel.ok ? travel.message : "", /catalogue flag is N/);
+    const legacy = await server.priceCatalogueService({ ...check, claimType: "LEGACY_OTHER" });
+    assert.match(!legacy.ok ? legacy.message : "", /never falls back/);
+    await refused(server.priceCatalogueService({ ...check, agreementAllowsClaimType: "yes" }), 400, /price check details/);
+
+    const reference = server.catalogueReference();
+    assert.equal(reference.claimTypeChecks.length, 8);
+    assert.deepEqual(reference.claimRuleSets, [], "no schedule rules are reviewed yet");
+    assert.equal(reference.claimExceptionRoute, "Authorised finance operator");
+    assert.equal(reference.claimTypeChecks.find((item) => item.value === "PROVIDER_TRAVEL")?.flag, "Provider travel");
+  });
+
   it("publishes the January schedule only after December gets its end date", async () => {
     const draft = await server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { label: "January catalogue", effectiveFrom: "2027-01-01" }));
     jan = draft.id;

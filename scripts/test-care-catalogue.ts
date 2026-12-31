@@ -37,13 +37,26 @@ import {
   ndisRegistrationOnDate,
   parseRateCents,
   priceNdisService,
+  validateNdisClaimLines,
+  type NdisClaimLine,
+  type NdisClaimLineInput,
+  type NdisClaimLineResult,
   type NdisPricingInput,
   type NdisPricingResult,
 } from "@/lib/care-funding/pricing";
+import {
+  CLAIM_RULE_SETS,
+  CLAIM_TYPE_CHECKS,
+  claimRuleSetIssue,
+  parseClaimInstant,
+  type ClaimRuleSet,
+  type NdisClaimEvidence,
+} from "@/lib/care-funding/claim-rules";
 import type { CareSchemeSummary } from "@/lib/ndis/care-schemes";
 import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
 import { catalogueExportBlockers, externalClaimType, type ClaimTemplate } from "@/lib/care-funding/claim-templates";
 import {
+  INTERNAL_CLAIM_TYPES,
   INTERNAL_SERVICES,
   codeNamespaceIssue,
   externalCodeIssue,
@@ -1009,7 +1022,8 @@ describe("NDIS pricing engine (R01 page 9)", () => {
 
   it("checks the claim reason against the item flag; the flag is necessary, never sufficient", () => {
     const personal = { itemCode: "01_004_0107_1_1", approvedGroup: "0107", agreedRateCents: 6000 } as const;
-    held(price({ ...personal, claimType: "PROVIDER_TRAVEL" }), "CLAIM_REASON_NOT_ALLOWED", /allows "Provider travel", but its claim rules \(R01 page 10\)/);
+    held(price({ ...personal, claimType: "PROVIDER_TRAVEL" }), "CLAIM_REASON_NOT_ALLOWED", /reviewed service agreement that allows it/);
+    held(price({ ...personal, claimType: "PROVIDER_TRAVEL", agreement: { reviewed: true, allows: ["PROVIDER_TRAVEL"] } }), "PRICE_CATALOGUE_UNPUBLISHED", /No reviewed NDIS schedule rules cover 2026-12-15/);
     held(price({ ...personal, claimType: "NDIA_REQUESTED_REPORT" }), "CLAIM_REASON_NOT_ALLOWED", /catalogue flag is N\)/);
     held(price({ ...personal, claimType: "IRREGULAR_SIL" }), "CLAIM_REASON_NOT_ALLOWED", /catalogue flag is NA\)/);
     held(price({ claimType: "QUOTABLE" }), "CLAIM_REASON_NOT_ALLOWED", /not a quote item/);
@@ -1043,5 +1057,257 @@ describe("NDIS pricing engine (R01 page 9)", () => {
     assert.equal(parseRateCents("$64.59"), 6459);
     assert.equal(parseRateCents("1,234.5"), 123450);
     for (const bad of ["64.599", "-1", "", "abc", "$"]) assert.equal(parseRateCents(bad), null, bad);
+  });
+});
+
+describe("claim types and specialised billing (R01 page 10)", () => {
+  const p10 = importOk([
+    ...BASE,
+    { row: 9, code: "01_799_0107_1_1", name: "Provider travel, non-labour costs (test)", group: "0107", unit: "E", price: "1.00", flags: ["N", "Y", "N", "N", "N"], type: "Unit Price = $1" },
+    { row: 10, code: "15_622_0128_1_3", name: "Therapy (test)", group: "0128", unit: "H", price: "193.99", flags: ["Y", "Y", "Y", "Y", "N"] },
+    { row: 11, code: "01_801_0115_1_1", name: "Irregular SIL (test)", group: "0115", unit: "H", price: "70.00", flags: ["N", "N", "N", "N", "Y"] },
+  ]);
+  const version = published(p10, { id: "ndis-p10", label: "Dec catalogue" });
+  /** Made-up reviewed rules for the tests. The real ones come from the official Pricing Arrangements. */
+  const testRules: ClaimRuleSet = {
+    scheme: "ndis",
+    id: "Test schedule rules 2026-27",
+    effectiveFrom: "2026-07-01",
+    effectiveTo: "2026-12-31",
+    sourceUrl: "https://www.ndis.gov.au/providers/pricing-and-payments/pricing/pricing-arrangements",
+    sha256: "a".repeat(64),
+    reviewedOn: "2026-12-20",
+    reviewedBy: "Finance reviewer (test)",
+    rules: {
+      NON_FACE_TO_FACE: { clause: "T1", chargePercent: 100, limitPercent: 100, financeCriteria: ["Participant-specific work"] },
+      PROVIDER_TRAVEL: { clause: "T2", chargePercent: 100, limitPercent: 100, financeCriteria: ["Within the travel limit for the participant's location"] },
+      SHORT_NOTICE_CANCEL: { clause: "T3", chargePercent: 90, limitPercent: 100, financeCriteria: ["Notice shorter than the schedule's period", "Worker not given other work"] },
+      NDIA_REQUESTED_REPORT: { clause: "T4", chargePercent: 100, limitPercent: 100, financeCriteria: ["Report requested by the NDIA"] },
+      IRREGULAR_SIL: { clause: "T5", chargePercent: 100, limitPercent: 100, financeCriteria: ["Eligible exception"] },
+      QUOTABLE: { clause: "T6", chargePercent: 100, limitPercent: 100, financeCriteria: ["Advance permitted for this item"] },
+    },
+    authorisedRules: [{ id: "AUTH-1", clause: "T7", text: "Authorised by NDIA letter (test)", itemCodes: ["01_019_0120_1_1"] }],
+  };
+  const withRules = { versions: [version], rowsFor: () => p10.rows, claimRules: [testRules] };
+  const noRules = { versions: [version], rowsFor: () => p10.rows, claimRules: [] };
+  const registered = { status: "registered_for_group", reason: "Registered (test)." } as const;
+  const agreement = { reviewed: true, allows: ["NON_FACE_TO_FACE", "PROVIDER_TRAVEL", "SHORT_NOTICE_CANCEL"] } as const;
+  const now = "2026-12-20T12:00+11:00";
+  const window = (start: string, end: string, day = "2026-12-15") => ({ start: `${day}T${start}+11:00`, end: `${day}T${end}+11:00` });
+  const delivered = (over: Partial<NonNullable<NdisClaimEvidence["delivery"]>> = {}): NdisClaimEvidence => ({
+    delivery: { recordRef: "VIS-1", bookingRef: "BK-1", workerRef: "W-1", status: "delivered", window: window("09:00", "10:30"), ...over },
+  });
+  const claimLine = (over: Partial<NdisClaimLineInput> = {}): NdisClaimLineInput => ({
+    serviceDate: "2026-12-15", itemCode: "01_020_0120_1_1", approvedGroup: "0120", funding: "plan_managed", region: "NATIONAL",
+    claimType: "STANDARD", agreedRateCents: 6000, agreementRef: "SA-2026-001", minutes: 90, registration: registered,
+    agreement, evidence: delivered(), lineRef: "L-1", participantRef: "P-1", ...over,
+  });
+  type Cat = Parameters<typeof validateNdisClaimLines>[1];
+  const claim = (lines: NdisClaimLineInput[], cat: Cat = withRules, existing?: NdisClaimLine["keys"][]) => validateNdisClaimLines(lines, cat, { now, existing });
+  const one = (over: Partial<NdisClaimLineInput> = {}, cat: Cat = withRules) => claim([claimLine(over)], cat)[0];
+  const okLine = (result: NdisClaimLineResult) => {
+    assert.equal(result.ok, true, result.ok ? "" : `${result.code}: ${result.message}`);
+    return result as NdisClaimLine;
+  };
+  const heldLine = (result: NdisClaimLineResult, code: string, pattern: RegExp) => {
+    assert.equal(result.ok, false, "expected a hold");
+    if (result.ok) return;
+    assert.equal(result.code, code, result.message);
+    assert.match(result.message, pattern);
+    assert.equal(result.route, "finance", "every claim exception goes to finance");
+  };
+  const personal = { itemCode: "01_004_0107_1_1", approvedGroup: "0107" } as const;
+  const nonFaceToFace = (over: Partial<NonNullable<NdisClaimEvidence["nonFaceToFace"]>> = {}): NdisClaimEvidence => ({
+    nonFaceToFace: { workLogRef: "WL-1", workerRef: "W-1", window: window("13:00", "14:00"), participantSpecific: true, ...over },
+  });
+  const travel = (over: Partial<NonNullable<NdisClaimEvidence["travel"]>> = {}): NdisClaimEvidence => ({
+    travel: { travelLogRef: "TR-1", workerRef: "W-1", window: window("08:30", "09:00"), forServiceRef: "VIS-1", sharePercent: 100, ...over },
+  });
+  const cancellation = (over: Partial<NonNullable<NdisClaimEvidence["cancellation"]>> = {}): NdisClaimEvidence => ({
+    cancellation: { bookingRef: "BK-9", scheduled: window("09:00", "10:00"), noticeAt: "2026-12-14T13:00+11:00", noShow: false, proofRef: "MSG-1", hasDeliveredRecord: false, ...over },
+  });
+
+  it("a standard claim needs the delivered record: actual time on the service date, never more minutes, never a missed visit (CQA14)", () => {
+    const line = okLine(one());
+    assert.deepEqual([line.amountCents, line.evidence, line.claimRule, line.lineRef], [9000, "checked", null, "L-1"]);
+    assert.match(okLine(one({ minutes: 60 })).notes.join(" "), /Claims 60 of the 90 minutes/);
+    heldLine(one({ minutes: 120 }), "EVIDENCE_INCOMPLETE", /120 min is more than the 1 h 30 min/);
+    heldLine(one({ evidence: delivered({ status: "missed" }) }), "EVIDENCE_INCOMPLETE", /never claimed as delivered care/);
+    heldLine(one({ evidence: delivered({ window: { start: "2026-12-15T09:00Z", end: "2026-12-15T10:30Z" } }) }), "EVIDENCE_INCOMPLETE", /time zone offset/);
+    heldLine(one({ evidence: delivered({ window: window("09:00", "10:30", "2026-12-16") }) }), "EVIDENCE_INCOMPLETE", /starts on 2026-12-16 \(local\), not on the service date 2026-12-15/);
+    heldLine(one({ serviceDate: "2026-12-20", minutes: 60, evidence: delivered({ window: window("11:30", "12:30", "2026-12-20") }) }), "EVIDENCE_INCOMPLETE", /ends in the future/);
+    heldLine(one({ evidence: null }), "EVIDENCE_INCOMPLETE", /needs the delivered service record/);
+    heldLine(one({ evidence: { ...delivered(), ...cancellation() } }), "EVIDENCE_INCOMPLETE", /cancellation records.*One line, one claim type/);
+    heldLine(one({ agreement: { reviewed: false, allows: [] } }), "CLAIM_REASON_NOT_ALLOWED", /reviewed service agreement/);
+    heldLine(one({ lineRef: " " }), "EVIDENCE_INCOMPLETE", /line reference/);
+    heldLine(one({ participantRef: "" }), "EVIDENCE_INCOMPLETE", /participant reference/);
+    heldLine(one({ agreedRateCents: 7000 }), "RATE_OR_UNIT_INVALID", /above the National price limit/);
+
+    // Daylight saving starts 4 Oct 2026 at 2:00: 01:30 AEST to 03:30 AEDT is one real hour.
+    const dst = { serviceDate: "2026-10-04", evidence: delivered({ window: { start: "2026-10-04T01:30+10:00", end: "2026-10-04T03:30+11:00" } }) };
+    heldLine(one({ ...dst, minutes: 120 }), "EVIDENCE_INCOMPLETE", /120 min is more than the 1 h /);
+    assert.equal(okLine(one({ ...dst, minutes: 60 })).amountCents, 6000);
+    assert.throws(() => validateNdisClaimLines([claimLine()], withRules, { now: "2026-12-20 12:00" }), /check time/);
+  });
+
+  it("allows travel, cancellation and non-face-to-face only with the flag, a reviewed agreement, the schedule rules and valid records (CQA10)", () => {
+    const nf2f = okLine(one({ ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() }));
+    assert.deepEqual([nf2f.amountCents, nf2f.claimRule?.clause, nf2f.claimRule?.ruleSetId], [6000, "T1", "Test schedule rules 2026-27"]);
+    assert.match(nf2f.notes.join(" "), /finance confirms against "Test schedule rules 2026-27" \(T1\): Participant-specific work/);
+    heldLine(one({ ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace({ participantSpecific: false }) }), "CLAIM_REASON_NOT_ALLOWED", /General overhead is never claimed/);
+    heldLine(one({ claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() }), "CLAIM_REASON_NOT_ALLOWED", /does not allow "Non-face-to-face" \(its catalogue flag is N\)/);
+    heldLine(one({ ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace(), agreement: { reviewed: true, allows: [] } }), "CLAIM_REASON_NOT_ALLOWED", /agreement does not allow "Non-face-to-face"/);
+    heldLine(one({ ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() }, noRules), "PRICE_CATALOGUE_UNPUBLISHED", /No reviewed NDIS schedule rules cover 2026-12-15/);
+    const travelOnly = { ...testRules, rules: { PROVIDER_TRAVEL: testRules.rules.PROVIDER_TRAVEL } };
+    heldLine(one({ ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() }, { ...withRules, claimRules: [travelOnly] }), "CLAIM_REASON_NOT_ALLOWED", /have no rule for "Non-face-to-face"/);
+
+    const trip = okLine(one({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 30, evidence: travel() }));
+    assert.equal(trip.amountCents, 3000);
+    assert.match(trip.notes.join(" "), /Staff travel pay is separate/);
+    heldLine(one({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 30, evidence: travel({ sharePercent: 50 }) }), "EVIDENCE_INCOMPLETE", /50% share of the 30 min trip/);
+    assert.equal(okLine(one({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 15, evidence: travel({ sharePercent: 50 }) })).amountCents, 1500);
+    heldLine(one({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 30, evidence: travel({ sharePercent: 0 }) }), "EVIDENCE_INCOMPLETE", /share of the trip/);
+    const costs = { itemCode: "01_799_0107_1_1", approvedGroup: "0107", claimType: "PROVIDER_TRAVEL", minutes: null, quantity: "12.50", agreedRateCents: 100 } as const;
+    heldLine(one({ ...costs, evidence: travel() }), "EVIDENCE_INCOMPLETE", /receipts or the distance log/);
+    assert.equal(okLine(one({ ...costs, evidence: travel({ costEvidenceRefs: ["RC-1"] }) })).amountCents, 1250);
+
+    const cancel = okLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation() }));
+    assert.deepEqual([cancel.amountCents, cancel.rateCents, cancel.agreedRateCents], [5400, 5400, 6000]);
+    assert.equal(cancel.calculation, "1 h (60 min) × $54.00 (90% of the agreed $60.00) = $54.00");
+    assert.match(cancel.notes.join(" "), /Notice was given 20 h before the booked start/);
+    heldLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation({ hasDeliveredRecord: true }) }), "CLAIM_REASON_NOT_ALLOWED", /never also as a cancellation/);
+    heldLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation({ noticeAt: "2026-12-15T09:30+11:00" }) }), "EVIDENCE_INCOMPLETE", /no-show/);
+    assert.match(okLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation({ noticeAt: null, noShow: true }) })).notes.join(" "), /No-show/);
+    heldLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 90, evidence: cancellation() }), "EVIDENCE_INCOMPLETE", /more than the 1 h the booking shows/);
+    heldLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, agreedRateCents: 6459, evidence: cancellation() }), "RATE_OR_UNIT_INVALID", /90% of the agreed rate \$64\.59 is not a whole number of cents.*does not round/);
+    heldLine(one({ ...personal, claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation(), agreement: { reviewed: true, allows: ["PROVIDER_TRAVEL"] } }), "CLAIM_REASON_NOT_ALLOWED", /does not allow "Short notice cancellation"/);
+  });
+
+  it("reports, irregular SIL, quotes and authorised rules need their own records", () => {
+    const reportLine = (over: Partial<NonNullable<NdisClaimEvidence["report"]>> = {}) => one({
+      itemCode: "15_622_0128_1_3", approvedGroup: "0128", claimType: "NDIA_REQUESTED_REPORT", agreedRateCents: 19000, minutes: 60,
+      agreement: { reviewed: true, allows: [] },
+      evidence: { report: { requestRef: "NDIA-REQ-1", requestedOn: "2026-12-10", reportRef: "RPT-1", workLogRef: "WL-9", workerRef: "W-2", window: window("13:00", "14:00"), ...over } },
+    });
+    assert.equal(okLine(reportLine()).amountCents, 19000);
+    heldLine(reportLine({ requestedOn: "2026-12-16" }), "EVIDENCE_INCOMPLETE", /request date/);
+    heldLine(reportLine({ reportRef: "" }), "EVIDENCE_INCOMPLETE", /the report/);
+
+    const sil = (over: Partial<NonNullable<NdisClaimEvidence["irregularSil"]>> = {}) => one({
+      itemCode: "01_801_0115_1_1", approvedGroup: "0115", claimType: "IRREGULAR_SIL", agreedRateCents: 7000, minutes: 60,
+      evidence: { irregularSil: { settingRef: "SIL-1", exceptionRef: "EX-1", supportLogRef: "SL-1", workerRef: "W-3", window: window("10:00", "11:00"), ...over } },
+    });
+    const irregular = okLine(sil());
+    assert.deepEqual([irregular.amountCents, irregular.claimRule?.financeCriteria], [7000, ["Eligible exception"]]);
+    heldLine(sil({ exceptionRef: "" }), "EVIDENCE_INCOMPLETE", /exception evidence/);
+
+    const quote = (evidence: NonNullable<NdisClaimEvidence["quote"]>, cat: Cat = withRules) => one({
+      itemCode: "01_021_0120_1_1", claimType: "QUOTABLE", minutes: null, quantity: "2", agreedRateCents: 4500, quoteRef: "Q-77", evidence: { quote: evidence },
+    }, cat);
+    const deliveredQuote = okLine(quote({ basis: "delivered", evidenceRef: "DEL-5" }, noRules));
+    assert.deepEqual([deliveredQuote.amountCents, deliveredQuote.claimRule], [9000, null], "a delivered quote item needs no schedule rule");
+    heldLine(quote({ basis: "milestone", evidenceRef: "INV-2", milestoneRef: "M-1" }, noRules), "PRICE_CATALOGUE_UNPUBLISHED", /No reviewed NDIS schedule rules/);
+    heldLine(quote({ basis: "milestone", evidenceRef: "INV-2" }), "EVIDENCE_INCOMPLETE", /milestone the approved quote documents/);
+    assert.equal(okLine(quote({ basis: "milestone", evidenceRef: "INV-2", milestoneRef: "M-1" })).claimRule?.clause, "T6");
+    heldLine(one({ claimType: "QUOTABLE", evidence: { quote: { basis: "delivered", evidenceRef: "DEL-5" } } }), "CLAIM_REASON_NOT_ALLOWED", /not a quote item/);
+
+    const legacy = (ruleId: string, itemCode = "01_019_0120_1_1") => one({ itemCode, claimType: "LEGACY_OTHER", minutes: 60, evidence: { legacy: { ruleId, recordRef: "VIS-7" } } });
+    assert.deepEqual(okLine(legacy("AUTH-1")).claimRule?.financeCriteria, ["Authorised by NDIA letter (test)"]);
+    heldLine(legacy("AUTH-1", "01_020_0120_1_1"), "CLAIM_REASON_NOT_ALLOWED", /does not cover 01_020_0120_1_1/);
+    heldLine(legacy("AUTH-9"), "CLAIM_REASON_NOT_ALLOWED", /no authorised rule "AUTH-9"\. BMS never falls back/);
+    heldLine(legacy(""), "CLAIM_REASON_NOT_ALLOWED", /never falls back/);
+  });
+
+  it("never claims the same record, booking, trip share or worker time twice (no duplicate bundled or separate lines)", () => {
+    const dup = (results: NdisClaimLineResult[], pattern: RegExp) => results.forEach((result) => heldLine(result, "DUPLICATE_CLAIM", pattern));
+
+    dup(claim([claimLine(), claimLine({ lineRef: "L-2", evidence: delivered({ bookingRef: "BK-2", window: window("14:00", "15:30") }) })]), /same record \(record:VIS-1\)/);
+    dup(claim([claimLine(), claimLine({ ...personal, lineRef: "L-2", claimType: "SHORT_NOTICE_CANCEL", minutes: 60, evidence: cancellation({ bookingRef: "BK-1" }) })]), /claimed as delivered care and as a cancellation/);
+    const overlap = claimLine({ ...personal, lineRef: "L-2", claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace({ window: window("10:00", "11:00") }) });
+    dup(claim([claimLine(), overlap]), /same worker's time for this participant twice/);
+    assert.ok(claim([claimLine(), { ...overlap, participantRef: "P-2" }]).every((result) => result.ok), "a worker on a group support is not a duplicate");
+    dup(claim([claimLine(), claimLine({ lineRef: "L-1", evidence: delivered({ recordRef: "VIS-2", bookingRef: "BK-2", window: window("14:00", "15:30") }) })]), /Line L-1 appears twice/);
+
+    const share = (lineRef: string, participantRef: string, sharePercent: number) => claimLine({
+      ...personal, lineRef, participantRef, claimType: "PROVIDER_TRAVEL", minutes: Math.floor((30 * sharePercent) / 100), evidence: travel({ sharePercent }),
+    });
+    dup(claim([share("T-1", "P-1", 60), share("T-2", "P-2", 50)]), /shared 110% across lines/);
+    assert.ok(claim([share("T-1", "P-1", 50), share("T-2", "P-2", 50)]).every((result) => result.ok), "a shared trip split 50/50");
+    dup(claim([share("T-1", "P-1", 50), share("T-2", "P-1", 50)]), /claim trip TR-1 twice for the same participant/);
+
+    const reportOnSameLog = claimLine({
+      itemCode: "15_622_0128_1_3", approvedGroup: "0128", lineRef: "L-3", claimType: "NDIA_REQUESTED_REPORT", agreedRateCents: 19000, minutes: 60,
+      evidence: { report: { requestRef: "REQ-1", requestedOn: "2026-12-10", reportRef: "RPT-1", workLogRef: "WL-1", workerRef: "W-2", window: window("15:00", "16:00") } },
+    });
+    const nf2fLine = claimLine({ ...personal, lineRef: "L-2", claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() });
+    dup(claim([nf2fLine, reportOnSameLog]), /same record \(record:WL-1\)/);
+
+    // A line already claimed counts too; only the new line is held.
+    const earlier = okLine(claim([claimLine()])[0]);
+    const [again] = claim([claimLine({ lineRef: "L-9" })], withRules, [earlier.keys]);
+    heldLine(again, "DUPLICATE_CLAIM", /same record \(record:VIS-1\)/);
+    assert.ok(claim([nf2fLine], withRules, [earlier.keys]).every((result) => result.ok), "unrelated earlier lines do not block");
+  });
+
+  it("uses only reviewed, dated schedule rules with whole percentages; old rules are not carried past 1 January 2027", () => {
+    assert.equal(CLAIM_RULE_SETS.length, 0, "no schedule rules are reviewed yet");
+    assert.equal(claimRuleSetIssue(testRules), null);
+    assert.match(claimRuleSetIssue({ ...testRules, sha256: "x" }) ?? "", /SHA-256/);
+    assert.match(claimRuleSetIssue({ ...testRules, sourceUrl: "http://example.com" }) ?? "", /https/);
+    assert.match(claimRuleSetIssue({ ...testRules, reviewedBy: " " }) ?? "", /reviewed/);
+    assert.match(claimRuleSetIssue({ ...testRules, rules: { PROVIDER_TRAVEL: { clause: "T2", chargePercent: 0, limitPercent: 100, financeCriteria: [] } } }) ?? "", /whole percentages/);
+    assert.match(claimRuleSetIssue({ ...testRules, rules: { STANDARD: { clause: "X", chargePercent: 100, limitPercent: 100, financeCriteria: [] } } as ClaimRuleSet["rules"] }) ?? "", /cannot have a schedule rule/);
+    assert.match(claimRuleSetIssue({ ...testRules, authorisedRules: [{ id: "A", clause: "T", text: "x", itemCodes: [] }] }) ?? "", /lists no item numbers/);
+
+    const nf2f = { ...personal, claimType: "NON_FACE_TO_FACE", minutes: 60, evidence: nonFaceToFace() } as const;
+    heldLine(one(nf2f, { ...withRules, claimRules: [{ ...testRules, sha256: "x" }] }), "PRICE_CATALOGUE_MISMATCH", /Schedule rules "Test schedule rules 2026-27": The document SHA-256/);
+    heldLine(one(nf2f, { ...withRules, claimRules: [testRules, { ...testRules, id: "Copy" }] }), "PRICE_CATALOGUE_MISMATCH", /More than one set of reviewed schedule rules/);
+
+    const closed = { ...version, effectiveTo: "2026-12-31" };
+    const jan = importOk([{ row: 2, code: "01_004_0107_1_1", name: "Personal (Jan)", group: "0107", unit: "H", price: "66.00", start: "2027-01-01", end: "2027-06-30", flags: ["Y", "Y", "Y", "N", "NA"] }]);
+    const january = published(jan, { id: "ndis-jan", label: "Jan catalogue", effectiveFrom: "2027-01-01" });
+    const both = { versions: [closed, january], rowsFor: (item: CatalogueVersion) => (item.id === "ndis-jan" ? jan.rows : p10.rows) };
+    const janCheck = { ...claimLine(nf2f), serviceDate: "2027-01-05", evidence: null };
+    const openRules = { ...testRules, effectiveTo: null };
+    const stale = priceNdisService(janCheck, { ...both, claimRules: [openRules] });
+    assert.equal(stale.ok, false);
+    if (!stale.ok) {
+      assert.equal(stale.code, "PRICE_CATALOGUE_STALE");
+      assert.match(stale.message, /from before 2027-01-01.*old rules are not carried over/);
+    }
+    const janRules = { ...testRules, id: "Test rules Jan 2027", effectiveFrom: "2027-01-01", effectiveTo: null };
+    const fresh = priceNdisService(janCheck, { ...both, claimRules: [{ ...testRules }, janRules] });
+    assert.equal(fresh.ok, true, fresh.ok ? "" : fresh.message);
+    if (fresh.ok) assert.deepEqual([fresh.version.id, fresh.claimRule?.ruleSetId], ["ndis-jan", "Test rules Jan 2027"]);
+
+    // A lower limit for a claim type: a percent of the regional limit, whole cents only.
+    const halfTravel = { ...testRules, rules: { ...testRules.rules, PROVIDER_TRAVEL: { clause: "T2", chargePercent: 100, limitPercent: 50, financeCriteria: ["Travel limit"] } } };
+    const remoteTrip = { ...personal, region: "REMOTE", claimType: "PROVIDER_TRAVEL", minutes: 30, evidence: travel() } as const;
+    heldLine(one(remoteTrip, { ...withRules, claimRules: [halfTravel] }), "RATE_OR_UNIT_INVALID", /above the schedule limit for this claim type: 50% of the Remote price limit, \$46\.01\/H/);
+    assert.match(okLine(one({ ...remoteTrip, agreedRateCents: 4600 }, { ...withRules, claimRules: [halfTravel] })).notes.join(" "), /Schedule limit for this claim type: 50% of the Remote price limit, \$46\.01\/H/);
+    heldLine(one({ ...remoteTrip, region: "NATIONAL" }, { ...withRules, claimRules: [halfTravel] }), "RATE_OR_UNIT_INVALID", /50% of the National price limit \$65\.73 is not a whole number of cents/);
+  });
+
+  it("describes every claim type with the catalogue flag the page names, and reads record times strictly", () => {
+    assert.deepEqual(Object.keys(CLAIM_TYPE_CHECKS).sort(), [...INTERNAL_CLAIM_TYPES].sort());
+    assert.deepEqual(
+      INTERNAL_CLAIM_TYPES.map((type) => CLAIM_TYPE_CHECKS[type].flag),
+      [null, "nonFaceToFace", "providerTravel", "shortNoticeCancel", "ndiaRequestedReport", "irregularSil", null, null],
+    );
+    assert.deepEqual(INTERNAL_CLAIM_TYPES.filter((type) => CLAIM_TYPE_CHECKS[type].agreementMustAllow), ["NON_FACE_TO_FACE", "PROVIDER_TRAVEL", "SHORT_NOTICE_CANCEL"]);
+    assert.deepEqual(parseClaimInstant("2026-12-15T09:00+11:00"), { localDate: "2026-12-15", ms: Date.UTC(2026, 11, 14, 22, 0) });
+    for (const bad of ["2026-12-15T09:00Z", "2026-12-15T09:00", "2026-02-30T09:00+11:00", "2026-12-15 09:00+11:00", 5]) {
+      assert.equal(parseClaimInstant(bad), null, String(bad));
+    }
+  });
+
+  it("a price check may leave the records out, and says so; a claim never can", () => {
+    const check = priceNdisService({ ...claimLine({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 30 }), evidence: null }, withRules);
+    assert.equal(check.ok, true, check.ok ? "" : check.message);
+    if (check.ok) {
+      assert.equal(check.evidence, "not_given");
+      assert.match(check.notes.join(" "), /Price check only: the records were not checked/);
+    }
+    heldLine(one({ ...personal, claimType: "PROVIDER_TRAVEL", minutes: 30, evidence: null }), "EVIDENCE_INCOMPLETE", /"Provider travel" needs the travel log/);
   });
 });

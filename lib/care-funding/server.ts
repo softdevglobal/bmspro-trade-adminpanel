@@ -10,6 +10,7 @@ import {
   NDIS_CATALOGUE_SCHEMA_VERSION,
   NDIS_FLAG_VALUES,
   NDIS_ITEM_FLAGS,
+  NDIS_ITEM_FLAG_LABELS,
   NDIS_PRICE_REGIONS,
   NDIS_UNITS,
   catalogueGroupCounts,
@@ -44,6 +45,11 @@ import {
   type CatalogueVersion,
   type NdisItemCoverage,
 } from "@/lib/care-funding/catalogue-versions";
+import {
+  CLAIM_EXCEPTION_ROUTE_LABEL,
+  CLAIM_RULE_SETS,
+  CLAIM_TYPE_CHECKS,
+} from "@/lib/care-funding/claim-rules";
 import { CLAIM_TEMPLATES } from "@/lib/care-funding/claim-templates";
 import {
   CODE_NAMESPACES,
@@ -336,13 +342,16 @@ const priceCheckSchema = z.object({
   minutes: z.number().finite().nullable().optional(),
   quantity: z.string().max(20).nullable().optional(),
   registration: z.enum(["registered_for_group", "not_registered_for_group", "unknown"]),
+  /** Ticked when the reviewed service agreement allows the chosen claim type (R01 page 10). */
+  agreementAllowsClaimType: z.boolean().optional(),
 });
 
 /**
  * Price check for the admin page (R01 page 9): runs the pricing engine on the
  * published catalogue with the details given. Reads only; nothing is saved,
- * claimed or sent. The registration is chosen by hand here; real claims read
- * it from the provider's CarePlus record (ndisRegistrationOnDate).
+ * claimed or sent. The registration and the agreement are chosen by hand
+ * here; real claims read the registration from the provider's CarePlus
+ * record (ndisRegistrationOnDate) and need every record (R01 page 10).
  */
 export async function priceCatalogueService(body: unknown): Promise<NdisPricingResult> {
   const parsed = priceCheckSchema.safeParse(body);
@@ -370,6 +379,7 @@ export async function priceCatalogueService(body: unknown): Promise<NdisPricingR
     minutes: input.minutes ?? null,
     quantity: input.quantity?.trim() || null,
     registration: { status: input.registration, reason: PRICE_CHECK_REGISTRATION[input.registration] },
+    agreement: { reviewed: input.agreementAllowsClaimType === true, allows: input.agreementAllowsClaimType === true ? [input.claimType] : [] },
   }, { versions, rowsFor: (version) => (resolved.ok && version.id === resolved.version.id ? rows : []) });
 }
 
@@ -385,6 +395,29 @@ export function catalogueReference() {
     })),
     internalServices: INTERNAL_SERVICES,
     claimTypes: INTERNAL_CLAIM_TYPES.map((value) => ({ value, label: INTERNAL_CLAIM_TYPE_LABELS[value] })),
+    claimTypeChecks: INTERNAL_CLAIM_TYPES.map((value) => {
+      const check = CLAIM_TYPE_CHECKS[value];
+      return {
+        value,
+        label: INTERNAL_CLAIM_TYPE_LABELS[value],
+        check: check.check,
+        flag: check.flag ? NDIS_ITEM_FLAG_LABELS[check.flag] : null,
+        quoteItem: check.quoteItem,
+        agreementMustAllow: check.agreementMustAllow,
+        scheduleRule: check.scheduleRule,
+        evidence: check.evidence,
+      };
+    }),
+    claimRuleSets: CLAIM_RULE_SETS.map((set) => ({
+      id: set.id,
+      effectiveFrom: set.effectiveFrom,
+      effectiveTo: set.effectiveTo,
+      sourceUrl: set.sourceUrl,
+      reviewedOn: set.reviewedOn,
+      claimTypes: Object.keys(set.rules),
+      authorisedRules: set.authorisedRules.length,
+    })),
+    claimExceptionRoute: CLAIM_EXCEPTION_ROUTE_LABEL,
     fundingArrangements: NDIS_FUNDING_ARRANGEMENTS.map((value) => ({ value, label: NDIS_FUNDING_LABELS[value] })),
     priceRegions: NDIS_PRICE_REGIONS.map((value) => ({ value, label: NDIS_PRICE_REGION_LABELS[value] })),
     awards: Object.entries(KNOWN_AWARDS).map(([code, label]) => ({ code, label })),

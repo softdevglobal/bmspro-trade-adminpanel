@@ -27,6 +27,18 @@ type Reference = {
   namespaces: Array<{ namespace: string; label: string; exported: boolean }>;
   internalServices: Array<{ code: string; label: string; ndisGroups: string[] }>;
   claimTypes: Array<{ value: string; label: string }>;
+  claimTypeChecks: Array<{
+    value: string;
+    label: string;
+    check: string;
+    flag: string | null;
+    quoteItem: boolean;
+    agreementMustAllow: boolean;
+    scheduleRule: "none" | "always" | "advance_or_milestone" | "authorised_rule";
+    evidence: string[];
+  }>;
+  claimRuleSets: Array<{ id: string; effectiveFrom: string; effectiveTo: string | null; sourceUrl: string; reviewedOn: string; claimTypes: string[]; authorisedRules: number }>;
+  claimExceptionRoute: string;
   fundingArrangements: Array<{ value: string; label: string }>;
   priceRegions: Array<{ value: string; label: string }>;
   awards: Array<{ code: string; label: string }>;
@@ -313,6 +325,8 @@ function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Rec
     serviceDate: "", itemCode: "", approvedGroup: "", funding: "", region: "", claimType: "STANDARD",
     agreedRate: "", agreementRef: "", quoteRef: "", minutes: "", quantity: "", registration: "unknown",
   });
+  const [agreementAllows, setAgreementAllows] = useState(false);
+  const claimCheck = reference.claimTypeChecks.find((item) => item.value === form.claimType) ?? null;
   const [result, setResult] = useState<NdisPricingResult | null>(null);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState("");
@@ -342,6 +356,7 @@ function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Rec
           minutes: minutes ? Number(minutes) : null,
           quantity: form.quantity.trim() || null,
           registration: form.registration,
+          agreementAllowsClaimType: Boolean(claimCheck?.agreementMustAllow) && agreementAllows,
         }),
       });
       const data = await readJsonResponse<ApiResult & { result: NdisPricingResult }>(response);
@@ -410,7 +425,18 @@ function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Rec
         <label className="text-sm md:col-span-2">Approved quote reference (quote items)
           <input className={inputClass} value={form.quoteRef} maxLength={120} onChange={set("quoteRef")} />
         </label>
+        {claimCheck?.agreementMustAllow && (
+          <label className="flex items-start gap-2 text-sm md:col-span-4">
+            <input type="checkbox" className="mt-1" checked={agreementAllows} onChange={(event) => setAgreementAllows(event.target.checked)} />
+            <span>The reviewed service agreement allows &quot;{claimCheck.label}&quot;</span>
+          </label>
+        )}
       </div>
+      {claimCheck && claimCheck.value !== "STANDARD" && (
+        <p className="text-xs text-on-surface-variant">
+          {claimCheck.label}: {claimCheck.check} A claim also needs {claimCheck.evidence.join("; ")}. The price check does not take these records.
+        </p>
+      )}
       <button type="submit" className={buttonClass} disabled={checking}>{checking ? "Checking…" : "Check price"}</button>
       {error && <p role="alert" className="text-sm text-error">{error}</p>}
       {result && (result.ok ? (
@@ -421,12 +447,14 @@ function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Rec
             {" · "}{result.capApplied ? "applied" : "not applied"}
           </p>
           <p>{result.row.code} · {result.row.name} · {result.row.sheet} row {result.row.sourceRow} · {result.version.label}</p>
+          {result.evidence === "not_given" && <p className="font-medium">Price only: no records were checked, so this is not a claim.</p>}
           {result.notes.map((note) => <p key={note}>{note}</p>)}
         </div>
       ) : (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
           <p className="font-semibold">Held: {result.code}</p>
           <p>{result.message}</p>
+          <p className="mt-1 text-xs">On a claim, this goes to the {reference.claimExceptionRoute.toLowerCase()}.</p>
         </div>
       ))}
     </form>
@@ -826,9 +854,46 @@ function CodeReference({ reference }: { reference: Reference }) {
         ))}
       </ul>
       <h3 className="mt-4 font-semibold text-on-surface">Internal claim types (mapped to official codes before export)</h3>
-      <ul className="mt-1 space-y-0.5">
-        {reference.claimTypes.map((item) => <li key={item.value}><span className="font-mono text-xs">{item.value}</span> · {item.label}</li>)}
-      </ul>
+      <p className="mt-1 text-on-surface-variant">
+        BMS names, never sent to a payer. {reference.claimTemplateCount === 0 ? "No official claim template is loaded yet, so every claim type is held at export." : `${reference.claimTemplateCount} official claim template(s) loaded.`}
+        {" "}A catalogue flag is needed but is never enough on its own. Claim exceptions go to the {reference.claimExceptionRoute.toLowerCase()}.
+      </p>
+      <p className="mt-1 text-on-surface-variant">
+        {reference.claimRuleSets.length === 0
+          ? "Reviewed schedule rules: none yet. Until finance adds them from the current official Pricing Arrangements, every claim type that needs them is held."
+          : `Reviewed schedule rules: ${reference.claimRuleSets.map((set) => `${set.id} (${set.effectiveFrom} to ${set.effectiveTo ?? "open"}; ${set.claimTypes.join(", ") || "no claim types"})`).join("; ")}.`}
+      </p>
+      <div className="mt-2 overflow-x-auto">
+        <table className="w-full min-w-[720px] text-left text-xs">
+          <thead className="text-on-surface-variant">
+            <tr>
+              <th className="py-1 pr-3 font-medium">Claim type</th>
+              <th className="py-1 pr-3 font-medium">Business check</th>
+              <th className="py-1 pr-3 font-medium">Needs</th>
+              <th className="py-1 font-medium">Records for a claim</th>
+            </tr>
+          </thead>
+          <tbody>
+            {reference.claimTypeChecks.map((item) => (
+              <tr key={item.value} className="border-t border-outline-variant align-top">
+                <td className="py-1.5 pr-3"><span className="font-mono">{item.value}</span><br />{item.label}</td>
+                <td className="py-1.5 pr-3">{item.check}</td>
+                <td className="py-1.5 pr-3">
+                  {[
+                    item.flag && `Flag "${item.flag}" = Y`,
+                    item.quoteItem && "Quote item",
+                    item.agreementMustAllow && "Agreement allows it",
+                    item.scheduleRule === "always" && "Schedule rule",
+                    item.scheduleRule === "advance_or_milestone" && "Schedule rule for an advance or milestone",
+                    item.scheduleRule === "authorised_rule" && "Authorised rule",
+                  ].filter(Boolean).join(" · ") || "Catalogue row and agreement"}
+                </td>
+                <td className="py-1.5">{item.evidence.join("; ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
       <h3 className="mt-4 font-semibold text-on-surface">Awards (payroll only)</h3>
       <ul className="mt-1 space-y-0.5">
         {reference.awards.map((award) => <li key={award.code}><span className="font-mono text-xs">{award.code}</span> · {award.label}</li>)}
