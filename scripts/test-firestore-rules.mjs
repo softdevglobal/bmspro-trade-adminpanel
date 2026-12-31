@@ -539,7 +539,14 @@ for (const collection of ["internal_trade_sales_leads", "internal_sales_suppress
   await expect("super admin client cannot write " + collection, assertFails(setDoc(doc(asSuperAdmin, collection, "forged"), { businessId: BUSINESS_A })));
   await expect("owner cannot read " + collection, assertFails(getDoc(doc(asOwnerA, collection, "any"))));
 }
-await expect("owner cannot link their business to a Sales lead", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { salesLeadRef: "a".repeat(64) })));
+console.log("\nCare funding catalogue versions and rows are server-only (Admin SDK)");
+for (const [name, db] of [["owner", asOwnerA], ["super admin", asSuperAdmin], ["anonymous", anonymous]]) {
+  for (const path of ["care_catalogue_versions/ndis-0123456789abcdef", "care_catalogue_versions/ndis-0123456789abcdef/rows/current-support-items-2"]) {
+    await expect(`${name} cannot read ${path}`, assertFails(getDoc(doc(db, path))));
+    await expect(`${name} cannot write ${path}`, assertFails(setDoc(doc(db, path), { status: "PUBLISHED", prices: { NSW: 1 } })));
+  }
+}
+await expect("owner cannot link their business to a Sales lead",assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { salesLeadRef: "a".repeat(64) })));
 await expect("owner cannot mark Sales events as sent", assertFails(updateDoc(doc(asOwnerA, "businesses", BUSINESS_A), { "salesEvents.paid": { status: "sent" } })));
 
 console.log("\nbusiness-mailbox and Sophie engine data is server-only (Admin SDK)");

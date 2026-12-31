@@ -8,6 +8,7 @@ import {
   type NdisCatalogueGroup,
 } from "@/lib/ndis/catalogue";
 import { planManagementDisposition } from "@/lib/ndis/status";
+import { groupCoverageNote, groupItemCount, type NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
 import {
   NDIS_GROUP_HOLDINGS,
   NDIS_GROUP_HOLDING_LABELS,
@@ -28,6 +29,8 @@ type Props = {
   /** signup: choose groups only. setup: also confirm the services actually delivered. */
   mode: "signup" | "setup";
   disabled?: boolean;
+  /** Items per group in the published NDIS support catalogue; null or missing when none is published. */
+  coverage?: NdisItemCoverage | null;
 };
 
 const RELEASE_TONE: Record<NdisCatalogueGroup["releaseState"], string> = {
@@ -38,7 +41,7 @@ const RELEASE_TONE: Record<NdisCatalogueGroup["releaseState"], string> = {
   individual_review: "bg-amber-50 text-amber-900",
 };
 
-export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Props) {
+export function NdisGroupPicker({ value, onChange, mode, disabled = false, coverage = null }: Props) {
   const [query, setQuery] = useState("");
   const [onlySelected, setOnlySelected] = useState(false);
   const searchId = useId();
@@ -208,6 +211,11 @@ export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Pro
                     <span className={`rounded-full px-2 py-0.5 font-body text-[10px] font-bold uppercase tracking-wide ${RELEASE_TONE[group.releaseState]}`}>
                       {NDIS_RELEASE_STATE_LABELS[group.releaseState]}
                     </span>
+                    {groupItemCount(coverage, group.code) === 0 ? (
+                      <span className="rounded-full bg-surface-container px-2 py-0.5 font-body text-[10px] font-bold uppercase tracking-wide text-on-surface-variant">
+                        No catalogue items
+                      </span>
+                    ) : null}
                   </span>
                   <span className="mt-0.5 block font-body text-[12px] text-on-surface-variant">
                     {group.commonLabel !== group.label ? `${group.commonLabel} · ` : ""}
@@ -225,6 +233,14 @@ export function NdisGroupPicker({ value, onChange, mode, disabled = false }: Pro
                     <div>
                       <dt className="inline font-semibold text-on-surface">Always applies: </dt>
                       <dd className="inline">{group.boundary}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-semibold text-on-surface">Checked before release: </dt>
+                      <dd className="inline">{group.validateWorkflow}</dd>
+                    </div>
+                    <div>
+                      <dt className="inline font-semibold text-on-surface">NDIS price items: </dt>
+                      <dd className="inline">{groupCoverageNote(coverage, group.code)}</dd>
                     </div>
                     {group.releaseState !== "individual_review" ? (
                       <div>

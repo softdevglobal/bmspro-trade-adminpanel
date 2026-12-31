@@ -269,6 +269,12 @@ const NAV_ITEMS: NavItem[] = [
     superAdmin: true,
   },
   {
+    href: "/dashboard/care-catalogue",
+    label: "Care catalogues",
+    icon: "price_check",
+    superAdmin: true,
+  },
+  {
     href: "/dashboard/careplus-records",
     label: "CarePlus",
     icon: "health_and_safety",

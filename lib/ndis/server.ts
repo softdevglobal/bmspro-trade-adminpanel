@@ -6,9 +6,12 @@ import { randomUUID } from "node:crypto";
 import { FieldValue, type DocumentData, type Transaction } from "firebase-admin/firestore";
 
 import { logAuditEvent } from "@/lib/audit/server";
+import type { NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
+import { getNdisItemCoverage } from "@/lib/care-funding/server";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { adminDb } from "@/lib/firebase/admin";
 import { CAREPLUS_INTEGRATIONS_COLLECTION } from "@/lib/integrations/careplus/constants";
+import { careSchemeState, parseCareSchemeSummaries } from "@/lib/ndis/care-schemes";
 import {
   NDIS_CATALOGUE_VERSION,
   getNdisGroup,
@@ -238,6 +241,7 @@ export function mapNdisSetup(businessId: string, data: DocumentData): NdisSetupR
     step: oneOf(NDIS_SETUP_STEPS, data.step, "path"),
     link: mapLink(data.link),
     groupReviews: reviews,
+    careSchemes: parseCareSchemeSummaries(data.careSchemes),
     revision: typeof data.revision === "number" ? data.revision : 1,
     createdAt: millis(data.createdAt),
     updatedAt: millis(data.updatedAt),
@@ -258,6 +262,7 @@ function emptySetup(businessId: string): NdisSetupRecord {
     step: "path",
     link: { ...EMPTY_LINK },
     groupReviews: {},
+    careSchemes: null,
     revision: 0,
     createdAt: null,
     updatedAt: null,
@@ -441,6 +446,8 @@ export type NdisSetupView = {
   progress: NdisProgress;
   resumeStep: NdisSetupStep;
   entitlement: NdisEntitlement;
+  /** Items per group in the published NDIS support catalogue; null when none is published. */
+  itemCoverage: NdisItemCoverage | null;
 };
 
 async function legacyMapping(businessId: string) {
@@ -455,10 +462,11 @@ async function legacyMapping(businessId: string) {
 }
 
 export async function getNdisSetupView(actor: NdisActor): Promise<NdisSetupView> {
-  const [business, stored, entitlement] = await Promise.all([
+  const [business, stored, entitlement, itemCoverage] = await Promise.all([
     adminDb.collection("businesses").doc(actor.businessId).get(),
     getNdisSetup(actor.businessId),
     getNdisEntitlement(actor.businessId),
+    getNdisItemCoverage(),
   ]);
   let setup = stored ?? emptySetup(actor.businessId);
   if (setup.link.status === "not_linked") {
@@ -494,6 +502,7 @@ export async function getNdisSetupView(actor: NdisActor): Promise<NdisSetupView>
     progress: ndisProgress(setup),
     resumeStep: resumeStep(setup),
     entitlement,
+    itemCoverage,
   };
 }
 
@@ -939,6 +948,7 @@ type LinkStatusResponse = {
   providerName?: string;
   providerStatus?: string;
   registrationGroups?: string[];
+  careSchemes?: unknown;
   disconnected?: boolean;
 };
 
@@ -1047,6 +1057,20 @@ export async function refreshCareplusLink(
         return { selections: selectionsToFirestore(next), history: pushHistory(historyEntry(actor.uid, "services.synced", { providerId, groups: codes })) };
       });
     }
+  }
+  // Scheme registration is recorded and checked in CarePlus; keep the latest copy.
+  const schemes = parseCareSchemeSummaries(remote.careSchemes);
+  if (schemes && JSON.stringify(schemes) !== JSON.stringify(setup.careSchemes)) {
+    setup = await mutateSetup(businessId, current => {
+      if (current.link.careplusProviderId !== providerId) throw new NdisError(409, "The CarePlus link changed.");
+      return {
+        careSchemes: schemes.map((row) => ({ ...row })),
+        history: pushHistory(historyEntry(actor.uid, "schemes.synced", {
+          providerId,
+          schemes: schemes.map((row) => `${row.scheme}:${careSchemeState(schemes, row.scheme).code}`),
+        })),
+      };
+    });
   }
 
   const blocked = async (reason: string) =>
@@ -1175,6 +1199,8 @@ export async function disconnectCareplus(actor: NdisActor): Promise<NdisSetupRec
   }
   const saved = await mutateSetup(actor.businessId, () => ({
     link: { ...EMPTY_LINK, status: "disconnected", reason: null },
+    // Scheme details belong to that CarePlus workspace; a new link reports its own.
+    careSchemes: null,
     step: "connect",
     history: pushHistory(historyEntry(actor.uid, "link.disconnected", { providerId: current.link.careplusProviderId })),
   }));
@@ -1216,10 +1242,15 @@ export type NdisAdminView = {
   rows: NdisStatusRow[];
   entitlement: NdisEntitlement;
   history: Array<Record<string, unknown>>;
+  itemCoverage: NdisItemCoverage | null;
 };
 
 export async function getNdisAdminView(businessId: string): Promise<NdisAdminView> {
-  const [snap, entitlement] = await Promise.all([setupRef(businessId).get(), getNdisEntitlement(businessId)]);
+  const [snap, entitlement, itemCoverage] = await Promise.all([
+    setupRef(businessId).get(),
+    getNdisEntitlement(businessId),
+    getNdisItemCoverage(),
+  ]);
   const setup = snap.exists ? mapNdisSetup(businessId, snap.data() ?? {}) : null;
   const history = Array.isArray(snap.data()?.history) ? (snap.data()!.history as Array<Record<string, unknown>>).slice(-20).reverse() : [];
   return {
@@ -1228,6 +1259,7 @@ export async function getNdisAdminView(businessId: string): Promise<NdisAdminVie
     rows: setup ? computeNdisStatusRows(setup, entitlement) : [],
     entitlement,
     history,
+    itemCoverage,
   };
 }
 

@@ -16,8 +16,8 @@
  * Review the catalogue on a date instead of hard-coding today's count forever.
  */
 
-export const NDIS_CATALOGUE_VERSION = "2026-12-13.r04";
-export const NDIS_CATALOGUE_REVIEW_DATE = "2026-12-13";
+export const NDIS_CATALOGUE_VERSION = "2026-12-31.r01";
+export const NDIS_CATALOGUE_REVIEW_DATE = "2026-12-31";
 export const NDIS_REGISTRATION_GROUPS_SOURCE_URL =
   "https://www.ndiscommission.gov.au/provider-registration/apply-registration/registration-groups-or-classes-support";
 export const NDIS_PLAN_MANAGEMENT_SOURCE_URL =
@@ -47,6 +47,11 @@ export type NdisCatalogueGroup = {
   module: string;
   /** Additional control or boundary that always applies. */
   boundary: string;
+  /**
+   * What must be validated before this group's workflow can be released
+   * (upgrade R01 pages 6–7). Checked in the scope review; never assumed.
+   */
+  validateWorkflow: string;
   /** Usual audit pathway. Shown for information only. */
   pathway: NdisAuditPathway;
   releaseState: NdisReleaseState;
@@ -267,6 +272,51 @@ const ROWS: readonly Row[] = [
     ["support_plan", "overnight_roster", "handover", "backup_coverage"]],
 ];
 
+/**
+ * Workflow to validate before release, from the NDIS + Support at Home
+ * upgrade R01 (pages 6–7). Selecting a group never validates it.
+ */
+const VALIDATE_WORKFLOW: Readonly<Record<string, string>> = {
+  "0101": "Housing support plan; no assumed eligibility",
+  "0102": "Goals and session outcomes",
+  "0103": "Approved item and supply evidence",
+  "0104": "Clinical plan, competence, escalation",
+  "0105": "Specification/approval and delivery",
+  "0106": "Coordination and goal plan",
+  "0107": "Personal care and signed delivery",
+  "0108": "Journey and eligible units",
+  "0109": "Approved quote and milestones",
+  "0110": "Practitioner authority, plan, safeguards",
+  "0111": "Assessment, approvals, milestones",
+  "0112": "Approved item and evidence",
+  "0113": "Approved item and evidence",
+  "0114": "Nursing plan, RN/EN scope, signed chart",
+  "0115": "Specific living arrangement and scope",
+  "0116": "Goals, activity and review",
+  "0117": "Skills plan and measured progress",
+  "0118": "Specialist scope and safeguarding",
+  "0119": "Professional scope and assessment",
+  "0120": "Existing pilot; recurring visit/evidence",
+  "0121": "Language, session, consent",
+  "0122": "Approved item and receipt",
+  "0123": "Approved supply and receipt",
+  "0124": "Approved device/setup",
+  "0125": "Activity goals and attendance",
+  "0126": "Professional scope/session",
+  "0127": "Individual review; separately regulated",
+  "0128": "Clinician plan and outcomes",
+  "0129": "Assessor competence and activity",
+  "0130": "Eligibility, training/supply",
+  "0131": "Dwelling enrolment, tenancy, pricing",
+  "0132": "Restricted scope, referrals and goals",
+  "0133": "Activity and work outcomes",
+  "0134": "Professional scope/session",
+  "0135": "Approved device, quote, delivery",
+  "0136": "Separate per-person evidence",
+  "0137": "Separate registration/security gate",
+  "0138": "Dedicated roster, continuity and care",
+};
+
 function releaseStateFor(code: string): NdisReleaseState {
   if (code === "0120") return "pilot";
   if (code === "0127") return "individual_review";
@@ -283,6 +333,7 @@ export const NDIS_GROUPS: readonly NdisCatalogueGroup[] = ROWS.map(
     example,
     module,
     boundary,
+    validateWorkflow: VALIDATE_WORKFLOW[code] ?? "",
     pathway: CERTIFICATION.has(code) ? "certification" : "verification",
     releaseState: releaseStateFor(code),
     moduleKeys,
