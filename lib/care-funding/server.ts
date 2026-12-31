@@ -8,6 +8,7 @@ import {
   CATALOGUE_FILE_MAX_BYTES,
   CATALOGUE_ROW_MAX,
   NDIS_CATALOGUE_SCHEMA_VERSION,
+  NDIS_FLAG_VALUES,
   NDIS_ITEM_FLAGS,
   NDIS_PRICE_REGIONS,
   NDIS_UNITS,
@@ -15,6 +16,8 @@ import {
   importNdisCatalogueCsv,
   verifyCatalogueReadback,
   type CatalogueRow,
+  type CatalogueSourceCheck,
+  type NdisFlagValue,
   type NdisItemFlag,
   type NdisPriceRegion,
   type NdisUnit,
@@ -34,6 +37,7 @@ import {
   serviceLocalDate,
   validateBlocker,
   type CatalogueActorStamp,
+  type CatalogueApproval,
   type CatalogueHoldCode,
   type CatalogueScheme,
   type CatalogueState,
@@ -100,6 +104,17 @@ function stamp(value: unknown): CatalogueActorStamp | null {
   return { at: data.at, by: data.by, email: textOrNull(data.email) };
 }
 
+function sourceCheck(value: unknown): CatalogueSourceCheck | null {
+  if (!value || typeof value !== "object") return null;
+  const data = value as Record<string, unknown>;
+  if (typeof data.sourceId !== "string" || typeof data.label !== "string") return null;
+  return {
+    sourceId: data.sourceId,
+    label: data.label,
+    checks: Array.isArray(data.checks) ? data.checks.filter((line): line is string => typeof line === "string") : [],
+  };
+}
+
 export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVersion {
   const scheme = (CATALOGUE_SCHEMES as readonly string[]).includes(data.scheme) ? (data.scheme as CatalogueScheme) : "ndis";
   const status = (CATALOGUE_STATES as readonly string[]).includes(data.status) ? (data.status as CatalogueState) : "DRAFT";
@@ -115,6 +130,7 @@ export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVe
     sourceFileName: text(data.sourceFileName),
     sourceSha256: text(data.sourceSha256),
     sourceWorkbookSha256: textOrNull(data.sourceWorkbookSha256),
+    sourceCheck: sourceCheck(data.sourceCheck),
     schemaVersion: text(data.schemaVersion),
     importedAt: count(data.importedAt),
     importedBy: text(data.importedBy),
@@ -125,6 +141,7 @@ export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVe
     rowCount: count(data.rowCount),
     sheetCounts: counts(data.sheetCounts),
     headers: Array.isArray(data.headers) ? data.headers.map((header: unknown) => text(header)) : [],
+    unusedHeaders: Array.isArray(data.unusedHeaders) ? data.unusedHeaders.map((header: unknown) => text(header)) : [],
     digest: text(data.digest),
     errorRowCount: count(data.errorRowCount),
     quarantinedCount: count(data.quarantinedCount),
@@ -135,7 +152,16 @@ export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVe
     expectedSheetCounts: data.expectedSheetCounts ? counts(data.expectedSheetCounts) : null,
     note: text(data.note),
     validation: validation ? { ...validation, digest: text(data.validation.digest), rowCount: count(data.validation.rowCount) } : null,
-    approval: approval ? { ...approval, digest: text(data.approval.digest), note: text(data.approval.note) } : null,
+    approval: approval
+      ? {
+        ...approval,
+        digest: text(data.approval.digest),
+        note: text(data.approval.note),
+        financeReviewer: text(data.approval.financeReviewer),
+        scheduleReviewed: data.approval.scheduleReviewed === true,
+        schemaReviewed: data.approval.schemaReviewed === true,
+      }
+      : null,
     closed: closed ? { ...closed, reason: text(data.closed.reason) } : null,
     retired: retired ? { ...retired, reason: text(data.retired.reason) } : null,
     history: Array.isArray(data.history)
@@ -155,10 +181,10 @@ function mapRow(id: string, data: DocumentData): CatalogueRow {
     const value = data.prices?.[region];
     prices[region] = typeof value === "number" ? value : null;
   }
-  const flags = {} as Record<NdisItemFlag, boolean | null>;
+  const flags = {} as Record<NdisItemFlag, NdisFlagValue | null>;
   for (const flag of NDIS_ITEM_FLAGS) {
     const value = data.flags?.[flag];
-    flags[flag] = typeof value === "boolean" ? value : null;
+    flags[flag] = (NDIS_FLAG_VALUES as readonly unknown[]).includes(value) ? (value as NdisFlagValue) : null;
   }
   const strings = (value: unknown) => (Array.isArray(value) ? value.map((item) => text(item)) : []);
   return {
@@ -322,6 +348,9 @@ export const catalogueImportSchema = z.object({
 }).strict().refine((value) => !value.effectiveTo || value.effectiveTo >= value.effectiveFrom, {
   message: "The end date is before the start date.",
   path: ["effectiveTo"],
+}).refine((value) => value.scheme !== "ndis" || Boolean(value.sourceWorkbookSha256), {
+  message: "Enter the SHA-256 of the original Excel workbook the CSV came from.",
+  path: ["sourceWorkbookSha256"],
 });
 
 export async function importCatalogueVersion(admin: CareFundingAdmin, body: unknown): Promise<CatalogueVersion> {
@@ -340,6 +369,7 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
     expectedSha256: input.expectedSha256,
     expectedRowCount: input.expectedRowCount,
     expectedSheetCounts: input.expectedSheetCounts ?? null,
+    sourceWorkbookSha256: input.sourceWorkbookSha256 ?? null,
   });
   if (!result.ok) throw new CareFundingError(400, "The file was not imported.", null, result.issues);
 
@@ -377,6 +407,8 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
     rowCount: result.rows.length,
     sheetCounts: result.sheetCounts,
     headers: result.headers,
+    unusedHeaders: result.unusedHeaders,
+    sourceCheck: result.sourceCheck,
     digest: result.digest,
     errorRowCount: result.errorRowCount,
     quarantinedCount: result.quarantinedCount,
@@ -432,7 +464,7 @@ export async function validateCatalogueVersion(admin: CareFundingAdmin, id: stri
   return saved;
 }
 
-export async function publishCatalogueVersion(admin: CareFundingAdmin, id: string, approval: { digest: string; note: string }): Promise<CatalogueVersion> {
+export async function publishCatalogueVersion(admin: CareFundingAdmin, id: string, approval: CatalogueApproval): Promise<CatalogueVersion> {
   const version = await getVersion(id);
   // Readback again: the approval is for the exact rows stored right now.
   const readback = verifyCatalogueReadback(version, await readAllRows(id));
@@ -447,8 +479,11 @@ export async function publishCatalogueVersion(admin: CareFundingAdmin, id: strin
     if (blocker) throw new CareFundingError(409, blocker);
     tx.update(ref, {
       status: "PUBLISHED",
-      approval: { at: Date.now(), by: admin.uid, email: admin.email, digest: current.digest, note: approval.note.trim() },
-      history: FieldValue.arrayUnion(historyEntry(admin, "published", approval.note.trim())),
+      approval: {
+        at: Date.now(), by: admin.uid, email: admin.email, digest: current.digest, note: approval.note.trim(),
+        financeReviewer: approval.financeReviewer.trim(), scheduleReviewed: true, schemaReviewed: true,
+      },
+      history: FieldValue.arrayUnion(historyEntry(admin, "published", `Finance reviewer ${approval.financeReviewer.trim()}: ${approval.note.trim()}`)),
     });
   });
   const saved = await getVersion(id);

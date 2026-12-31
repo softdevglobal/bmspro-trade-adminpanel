@@ -16,16 +16,27 @@
 import { createHash } from "node:crypto";
 
 import { NDIS_LITERAL_ITEM_CODES, codeNamespaceIssue, ndisItemGroup } from "@/lib/care-funding/code-types";
+import {
+  knownCatalogueSource,
+  knownSourceCheckSummary,
+  knownSourceExpectationIssues,
+  knownSourceRowIssues,
+} from "@/lib/care-funding/known-sources";
 
 /** Parser and field layout version. Stored on each catalogue version. */
-export const NDIS_CATALOGUE_SCHEMA_VERSION = "ndis-support-catalogue-csv.v1";
+/**
+ * v2 matches the official 2026-27 workbook: one National price column plus
+ * Remote and Very Remote, and Y / N / NA in the flag columns.
+ */
+export const NDIS_CATALOGUE_SCHEMA_VERSION = "ndis-support-catalogue-csv.v2";
 export const CATALOGUE_FILE_MAX_BYTES = 6 * 1024 * 1024;
 export const CATALOGUE_ROW_MAX = 5000;
 
 export const NDIS_UNITS = ["H", "E", "YR", "WK", "D", "MON"] as const;
 export type NdisUnit = (typeof NDIS_UNITS)[number];
 
-export const NDIS_PRICE_REGIONS = ["ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA", "REMOTE", "VERY_REMOTE"] as const;
+/** The official workbook's price columns: National, Remote and Very Remote. */
+export const NDIS_PRICE_REGIONS = ["NATIONAL", "REMOTE", "VERY_REMOTE"] as const;
 export type NdisPriceRegion = (typeof NDIS_PRICE_REGIONS)[number];
 
 export const NDIS_ITEM_FLAGS = [
@@ -36,6 +47,10 @@ export const NDIS_ITEM_FLAGS = [
   "irregularSil",
 ] as const;
 export type NdisItemFlag = (typeof NDIS_ITEM_FLAGS)[number];
+
+/** A flag cell as the workbook states it: Y, N or NA (not applicable). Blank is null. */
+export const NDIS_FLAG_VALUES = ["Y", "N", "NA"] as const;
+export type NdisFlagValue = (typeof NDIS_FLAG_VALUES)[number];
 
 export const NDIS_ITEM_FLAG_LABELS: Record<NdisItemFlag, string> = {
   nonFaceToFace: "Non-face-to-face",
@@ -65,8 +80,8 @@ export type CatalogueRow = {
   endDate: string | null;
   /** Whole cents; null means the source cell was blank (no price), never zero. */
   prices: Record<NdisPriceRegion, number | null>;
-  /** null means the source cell was blank (not stated). */
-  flags: Record<NdisItemFlag, boolean | null>;
+  /** Y, N or NA exactly as the workbook states; null means the cell was blank (not stated). NA is never read as N. */
+  flags: Record<NdisItemFlag, NdisFlagValue | null>;
   sourceType: string | null;
   /** Every original cell, in header order, exactly as read. */
   cells: string[];
@@ -87,7 +102,15 @@ export type ImportExpectations = {
   expectedRowCount: number;
   /** Optional rows per source sheet, e.g. { "Current Support Items": 998 }. */
   expectedSheetCounts?: Record<string, number> | null;
+  /**
+   * SHA-256 of the original workbook the CSV came from. When it is a known
+   * source (R01 page 8), the CSV is checked against what the pack says about it.
+   */
+  sourceWorkbookSha256?: string | null;
 };
+
+/** What was checked against a known official source at import. */
+export type CatalogueSourceCheck = { sourceId: string; label: string; checks: string[] };
 
 export type CatalogueImport = {
   sha256: string;
@@ -100,6 +123,10 @@ export type CatalogueImport = {
   warningCount: number;
   /** SHA-256 over every row hash in id order. Changes if any cell changes. */
   digest: string;
+  /** Headers BMS does not read. Their cells are still kept in every row; finance reviews them for schema compatibility. */
+  unusedHeaders: string[];
+  /** Set when the workbook is a known official source and every check passed. */
+  sourceCheck: CatalogueSourceCheck | null;
 };
 
 export type CatalogueImportResult =
@@ -197,14 +224,7 @@ const COLUMN_ALIASES: Record<Field, readonly string[]> = {
   shortNoticeCancel: ["short notice cancellations", "short notice cancellation"],
   ndiaRequestedReport: ["ndia requested reports", "ndia requested report"],
   irregularSil: ["irregular sil supports", "irregular sil support"],
-  "price:ACT": ["act"],
-  "price:NSW": ["nsw"],
-  "price:NT": ["nt"],
-  "price:QLD": ["qld"],
-  "price:SA": ["sa"],
-  "price:TAS": ["tas"],
-  "price:VIC": ["vic"],
-  "price:WA": ["wa"],
+  "price:NATIONAL": ["national"],
   "price:REMOTE": ["remote"],
   "price:VERY_REMOTE": ["very remote"],
 };
@@ -265,13 +285,21 @@ export function parseCents(value: string): { ok: true; cents: number | null } | 
   return { ok: true, cents: total };
 }
 
-/** Y / N / blank. Anything else is refused. */
+/** Quote column: Y / Yes / N / No / blank. Anything else is refused. */
 export function parseYesNo(value: string): { ok: true; value: boolean | null } | { ok: false; reason: string } {
   const text = value.trim().toUpperCase();
   if (!text) return { ok: true, value: null };
   if (text === "Y" || text === "YES") return { ok: true, value: true };
   if (text === "N" || text === "NO") return { ok: true, value: false };
   return { ok: false, reason: `"${value}" is not Y, N or blank.` };
+}
+
+/** Flag columns: Y, N, NA (not applicable) or blank. Anything else is refused. */
+export function parseFlag(value: string): { ok: true; value: NdisFlagValue | null } | { ok: false; reason: string } {
+  const text = value.trim().toUpperCase();
+  if (!text) return { ok: true, value: null };
+  if ((NDIS_FLAG_VALUES as readonly string[]).includes(text)) return { ok: true, value: text as NdisFlagValue };
+  return { ok: false, reason: `"${value}" is not Y, N, NA or blank.` };
 }
 
 /**
@@ -415,14 +443,14 @@ export function normaliseCatalogueRows(headers: string[], records: Array<{ line:
         issues.push(`${region} price: ${parsed.reason}`);
       }
     }
-    const flags = {} as Record<NdisItemFlag, boolean | null>;
+    const flags = {} as Record<NdisItemFlag, NdisFlagValue | null>;
     for (const flag of NDIS_ITEM_FLAGS) {
-      const parsed = parseYesNo(cell(flag));
+      const parsed = parseFlag(cell(flag));
       flags[flag] = parsed.ok ? parsed.value : null;
       if (!parsed.ok) issues.push(`${NDIS_ITEM_FLAG_LABELS[flag]}: ${parsed.reason}`);
     }
     if (quote === false && NDIS_PRICE_REGIONS.every((region) => prices[region] === null)) {
-      warnings.push("Not a quote item and has no price in any region.");
+      warnings.push("Not a quote item and has no National, Remote or Very Remote price.");
     }
 
     rows.push({
@@ -528,6 +556,11 @@ export function importNdisCatalogueCsv(bytes: Uint8Array, expect: ImportExpectat
   if (records.length - 1 > CATALOGUE_ROW_MAX) {
     return { ok: false, issues: [`The file has more than ${CATALOGUE_ROW_MAX} rows.`], sha256: actual };
   }
+  const known = knownCatalogueSource(expect.sourceWorkbookSha256);
+  if (known) {
+    const expectationIssues = knownSourceExpectationIssues(known, expect);
+    if (expectationIssues.length) return { ok: false, issues: expectationIssues, sha256: actual };
+  }
   const [headers, ...body] = records;
   const normalised = normaliseCatalogueRows(headers, body.map((cells, index) => ({ line: index + 2, cells })));
   if (!normalised.ok) return { ok: false, issues: normalised.issues, sha256: actual };
@@ -539,15 +572,20 @@ export function importNdisCatalogueCsv(bytes: Uint8Array, expect: ImportExpectat
   }
   const sheetCounts: Record<string, number> = {};
   for (const row of rows) sheetCounts[row.sheet] = (sheetCounts[row.sheet] ?? 0) + 1;
-  if (expect.expectedSheetCounts) {
-    const names = new Set([...Object.keys(expect.expectedSheetCounts), ...Object.keys(sheetCounts)]);
+  const expectedSheets = expect.expectedSheetCounts ?? known?.sheetCounts ?? null;
+  if (expectedSheets) {
+    const names = new Set([...Object.keys(expectedSheets), ...Object.keys(sheetCounts)]);
     for (const name of names) {
-      const want = expect.expectedSheetCounts[name] ?? 0;
+      const want = expectedSheets[name] ?? 0;
       const have = sheetCounts[name] ?? 0;
       if (want !== have) issues.push(`Sheet "${name}": the file has ${have} rows, ${want} were expected.`);
     }
   }
+  if (known) issues.push(...knownSourceRowIssues(known, rows));
   if (issues.length) return { ok: false, issues, sha256: actual };
+
+  const mapped = mapCatalogueColumns(headers);
+  const used = new Set(mapped.ok ? Object.values(mapped.columns) : []);
 
   return {
     ok: true,
@@ -560,6 +598,8 @@ export function importNdisCatalogueCsv(bytes: Uint8Array, expect: ImportExpectat
     quarantinedCount: rows.filter((row) => row.quarantined).length,
     warningCount: rows.reduce((total, row) => total + row.warnings.length, 0),
     digest: catalogueDigest(rows),
+    unusedHeaders: headers.filter((_, index) => !used.has(index)),
+    sourceCheck: known ? { sourceId: known.id, label: known.label, checks: knownSourceCheckSummary(known) } : null,
   };
 }
 
@@ -609,9 +649,18 @@ export function verifyCatalogueReadback(
     sheetCounts: Record<string, number>;
     effectiveFrom?: string;
     groupCounts?: Record<string, number>;
+    sourceWorkbookSha256?: string | null;
+    /** Layout the version was imported with. Another layout cannot be read back safely. */
+    schemaVersion?: string;
   },
   stored: CatalogueRow[],
 ): { ok: true } | { ok: false; issues: string[] } {
+  if (version.schemaVersion !== undefined && version.schemaVersion !== NDIS_CATALOGUE_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      issues: [`This version was imported with file layout ${version.schemaVersion || "(none)"}; BMS now reads ${NDIS_CATALOGUE_SCHEMA_VERSION}. Discard it and import the file again.`],
+    };
+  }
   const issues: string[] = [];
   if (stored.length !== version.rowCount) {
     issues.push(`Readback found ${stored.length} rows; ${version.rowCount} were imported.`);
@@ -636,6 +685,9 @@ export function verifyCatalogueReadback(
     && JSON.stringify(sortKeys(catalogueGroupCounts(again.rows, version.effectiveFrom))) !== JSON.stringify(sortKeys(version.groupCounts))) {
     issues.push("Items per registration group changed since the import.");
   }
+  // A known official source is checked again on the rows as stored now.
+  const known = knownCatalogueSource(version.sourceWorkbookSha256);
+  if (known) issues.push(...knownSourceRowIssues(known, again.rows));
   // Digest from the cells as stored now, not from the stored hashes.
   if (catalogueDigest(again.rows) !== version.digest) issues.push("The rows' digest changed since the import.");
   return issues.length ? { ok: false, issues } : { ok: true };

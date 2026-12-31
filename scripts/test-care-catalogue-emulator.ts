@@ -18,14 +18,17 @@ before(async () => {
 });
 
 const ADMIN = { uid: "platform-admin-1", email: null };
+const FINANCE = { financeReviewer: "Finance lead", scheduleReviewed: true, schemaReviewed: true };
+const DECEMBER_WORKBOOK = "40bba04fa929034188168811cd52c5203e0bcf7d262a96c4c973b4c74a126fc5";
+/** The 2026-27 workbook's columns BMS reads, plus one it keeps but does not read. */
 const HEADERS = [
-  "Source Sheet", "Source Row", "Support Item Number", "Support Item Name", "Registration Group Number", "Unit", "Quote",
-  "Start date", "End Date", "ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA", "Remote", "Very Remote",
+  "Source Sheet", "Source Row", "Support Item Number", "Support Item Name", "Registration Group Number",
+  "Support Category Number (PACE)", "Unit", "Quote", "Start date", "End Date", "National", "Remote", "Very Remote",
   "Non-Face-to-Face Support Provision", "Provider Travel", "Short Notice Cancellations.", "NDIA Requested Reports", "Irregular SIL Supports",
 ];
 
 function row(sheet: string, sourceRow: number, code: string, name: string, group: string, unit: string, price: string, start = "2026-07-01", end = "2027-06-30") {
-  return [sheet, String(sourceRow), code, name, group, unit, price ? "N" : "Y", start, end, ...Array(10).fill(price), "N", "N", "N", "N", "N"];
+  return [sheet, String(sourceRow), code, name, group, "1", unit, price ? "No" : "Yes", start, end, ...Array(3).fill(price), "N", "N", "N", "N", "NA"];
 }
 
 function file(rows: string[][]) {
@@ -55,6 +58,7 @@ function importBody(rows: string[][], overrides: Record<string, unknown> = {}) {
     effectiveFrom: "2026-07-01",
     effectiveTo: null,
     expectedRowCount: rows.length,
+    sourceWorkbookSha256: "a".repeat(64),
     ...file(rows),
     ...overrides,
   };
@@ -82,8 +86,9 @@ describe("care catalogue store on the Firestore emulator", () => {
     await refused(server.importCatalogueVersion(ADMIN, importBody(DEC_ROWS)), 409, /already imported/);
   });
 
-  it("refuses checksum mismatches and Support at Home imports before storing anything", async () => {
+  it("refuses checksum mismatches, a missing workbook SHA-256 and Support at Home imports before storing anything", async () => {
     const before = (await db.collection("care_catalogue_versions").get()).size;
+    await refused(server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { sourceWorkbookSha256: null })), 400, /original Excel workbook/);
     await refused(server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { expectedSha256: "f".repeat(64) })), 400, /Checksum mismatch/);
     await refused(server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { scheme: "sah" })), 409, /eKit/);
     assert.equal((await db.collection("care_catalogue_versions").get()).size, before);
@@ -104,18 +109,26 @@ describe("care catalogue store on the Firestore emulator", () => {
     assert.equal((await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2026-12-31" }) as { code: string }).code, "PRICE_CATALOGUE_UNPUBLISHED");
     const validated = await server.validateCatalogueVersion(ADMIN, dec);
     assert.equal(validated.status, "VALIDATED");
-    await refused(server.publishCatalogueVersion(ADMIN, dec, { digest: "0".repeat(64), note: "Finance reviewed schedule" }), 409, /different rows/);
-    const live = await server.publishCatalogueVersion(ADMIN, dec, { digest: validated.digest, note: "Finance reviewed schedule" });
+    await refused(server.publishCatalogueVersion(ADMIN, dec, { digest: "0".repeat(64), note: "Finance reviewed schedule", ...FINANCE }), 409, /different rows/);
+    await refused(server.publishCatalogueVersion(ADMIN, dec, { digest: validated.digest, note: "Finance reviewed schedule", ...FINANCE, schemaReviewed: false }), 409, /schema compatibility/);
+    await refused(server.publishCatalogueVersion(ADMIN, dec, { digest: validated.digest, note: "Finance reviewed schedule", ...FINANCE, financeReviewer: "" }), 409, /Name the finance reviewer/);
+    const live = await server.publishCatalogueVersion(ADMIN, dec, { digest: validated.digest, note: "Finance reviewed schedule", ...FINANCE });
     assert.equal(live.status, "PUBLISHED");
     assert.equal(live.history.map((entry) => entry.action).join(","), "imported,validated,published");
+    assert.deepEqual(
+      [live.approval?.financeReviewer, live.approval?.scheduleReviewed, live.approval?.schemaReviewed],
+      ["Finance lead", true, true],
+      "the finance sign-off is stored with the approval",
+    );
+    await refused(server.publishCatalogueVersion(ADMIN, dec, { digest: validated.digest, note: "Finance reviewed schedule", ...FINANCE }), 409, /Validate the version/);
   });
 
   it("uses the published row for 31 December and holds 1 January until the new schedule is published", async () => {
     const dec31 = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2026-12-31", code: "01_020_0120_1_1" });
     assert.ok(dec31.ok && dec31.row);
-    assert.equal(dec31.ok && dec31.row?.prices.NSW, 6459);
+    assert.equal(dec31.ok && dec31.row?.prices.NATIONAL, 6459);
     const linen = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2026-12-31", code: "01_021_0120_1_1" });
-    assert.equal(linen.ok && linen.row?.prices.NSW, null);
+    assert.equal(linen.ok && linen.row?.prices.NATIONAL, null);
     const jan1 = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2027-01-01", code: "01_020_0120_1_1" });
     assert.equal(!jan1.ok && jan1.code, "PRICE_CATALOGUE_STALE");
     const group = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2026-12-31", code: "0120" });
@@ -126,15 +139,15 @@ describe("care catalogue store on the Firestore emulator", () => {
     const draft = await server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { label: "January catalogue", effectiveFrom: "2027-01-01" }));
     jan = draft.id;
     const validated = await server.validateCatalogueVersion(ADMIN, jan);
-    await refused(server.publishCatalogueVersion(ADMIN, jan, { digest: validated.digest, note: "Finance reviewed January" }), 409, /overlap the published version "December catalogue"/);
+    await refused(server.publishCatalogueVersion(ADMIN, jan, { digest: validated.digest, note: "Finance reviewed January", ...FINANCE }), 409, /overlap the published version "December catalogue"/);
     await server.closeCatalogueVersion(ADMIN, dec, { effectiveTo: "2026-12-31", reason: "January schedule published" });
     await refused(server.closeCatalogueVersion(ADMIN, dec, { effectiveTo: "2027-01-31", reason: "second change" }), 409, /already has an end date/);
-    await server.publishCatalogueVersion(ADMIN, jan, { digest: validated.digest, note: "Finance reviewed January" });
+    await server.publishCatalogueVersion(ADMIN, jan, { digest: validated.digest, note: "Finance reviewed January", ...FINANCE });
     const dec31 = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2026-12-31", code: "01_020_0120_1_1" });
     const jan1 = await server.resolveCatalogueServiceDate({ scheme: "ndis", serviceDate: "2027-01-01", code: "01_020_0120_1_1" });
     assert.equal(dec31.ok && dec31.version.id, dec);
     assert.equal(jan1.ok && jan1.version.id, jan);
-    assert.equal(jan1.ok && jan1.row?.prices.NSW, 6610);
+    assert.equal(jan1.ok && jan1.row?.prices.NATIONAL, 6610);
   });
 
   it("keeps published history: no discard, retire with a reason", async () => {
@@ -155,7 +168,7 @@ describe("care catalogue store on the Firestore emulator", () => {
       row("Current Support Items", 2, "01_019_0120_1_1", "House or Yard Maintenance", "0120", "H", "63.42", "2027-07-01", "2028-06-30"),
     ], { label: "Tampered file", effectiveFrom: "2027-07-01" }));
     const rowRef = db.collection("care_catalogue_versions").doc(clean.id).collection("rows").doc("current-support-items-2");
-    await rowRef.update({ "prices.NSW": 99999 });
+    await rowRef.update({ "prices.NATIONAL": 99999 });
     await refused(server.validateCatalogueVersion(ADMIN, clean.id), 409, /Readback failed.*do not match/);
 
     await server.discardCatalogueVersion(ADMIN, clean.id);
@@ -180,6 +193,42 @@ describe("care catalogue store on the Firestore emulator", () => {
     assert.equal((await server.validateCatalogueVersion(ADMIN, version.id)).status, "VALIDATED");
     await server.discardCatalogueVersion(ADMIN, version.id);
     assert.equal((await db.collection("care_catalogue_versions").doc(version.id).collection("rows").get()).size, 0);
+  });
+
+  it("imports a file shaped like the 9 December 2026 source, records the checks, and keeps them through validation (R01 page 8)", async () => {
+    const start = "2029-07-01";
+    const end = "2030-06-30";
+    const current = [
+      row("Current Support Items", 2, "01_004_0107_1_1", "Assistance With Personal Domestic Activities", "0107", "H", "65.73", start, end),
+      row("Current Support Items", 3, "01_019_0120_1_1", "House or Yard Maintenance", "0120", "H", "63.42", start, end),
+      row("Current Support Items", 4, "01_020_0120_1_1", "House Cleaning And Other Household Activities", "0120", "H", "64.59", start, end),
+      row("Current Support Items", 5, "01_021_0120_1_1", "Linen Service", "0120", "E", "", start, end),
+      row("Current Support Items", 6, "01_606_0114_1_1", "Nursing Care - Registered Nurse - Weekday Daytime", "0114", "H", "128.05", start, end),
+      row("Current Support Items", 7, "04_049_0104_1_1", "Establishment Fee For Personal Care/Participation", "0104", "E", "735.80", start, end),
+      row("Current Support Items", 8, "Bereavement", "Bereavement", "", "", "", start, end),
+      ...Array.from({ length: 991 }, (_, index) =>
+        row("Current Support Items", 9 + index, `07_${String(index + 1).padStart(3, "0")}_0106_1_1`, `Synthetic ${index + 1}`, "0106", "H", "100.14", start, end)),
+    ];
+    const legacy = Array.from({ length: 19 }, (_, index) =>
+      row("Legacy Support Items", 2 + index, `07_${String(index + 1).padStart(3, "0")}_0106_1_1`, `Synthetic legacy ${index + 1}`, "0106", "H", "98.00", "2028-07-01", "2029-06-30"));
+    const version = await server.importCatalogueVersion(ADMIN, importBody([...current, ...legacy], {
+      label: "December-shaped synthetic", effectiveFrom: start, expectedRowCount: 1017, sourceWorkbookSha256: DECEMBER_WORKBOOK,
+    }));
+    assert.equal(version.rowCount, 1017);
+    assert.equal(version.sourceCheck?.sourceId, "ndis-support-catalogue-2026-12-09");
+    assert.deepEqual(version.unusedHeaders, ["Support Category Number (PACE)"]);
+    const stored = (await server.listCatalogueVersions()).find((item) => item.id === version.id)!;
+    assert.equal(stored.sourceCheck?.checks.length, 4);
+    assert.equal((await server.validateCatalogueVersion(ADMIN, version.id)).status, "VALIDATED");
+    await server.discardCatalogueVersion(ADMIN, version.id);
+
+    // The same rows without Bereavement are refused for that workbook, and nothing is stored.
+    const before = (await db.collection("care_catalogue_versions").get()).size;
+    const swapped = current.map((cells) => (cells[2] === "Bereavement" ? row("Current Support Items", 8, "07_999_0106_1_1", "Swapped", "0106", "H", "1.00", start, end) : cells));
+    await refused(server.importCatalogueVersion(ADMIN, importBody([...swapped, ...legacy], {
+      label: "December-shaped, no Bereavement", effectiveFrom: start, expectedRowCount: 1017, sourceWorkbookSha256: DECEMBER_WORKBOOK,
+    })), 400, /literal codes are none/);
+    assert.equal((await db.collection("care_catalogue_versions").get()).size, before);
   });
 
   it("writes a platform audit entry for each change", async () => {

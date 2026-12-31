@@ -13,7 +13,7 @@
  * carried over automatically.
  */
 
-import type { CatalogueRow } from "@/lib/care-funding/catalogue-import";
+import type { CatalogueRow, CatalogueSourceCheck } from "@/lib/care-funding/catalogue-import";
 
 export const CATALOGUE_SCHEMES = ["ndis", "sah"] as const;
 export type CatalogueScheme = (typeof CATALOGUE_SCHEMES)[number];
@@ -52,8 +52,10 @@ export type CatalogueVersion = {
   sourceFileName: string;
   /** SHA-256 of the exact file imported. */
   sourceSha256: string;
-  /** Optional SHA-256 of the original workbook the CSV came from. */
+  /** SHA-256 of the original workbook the CSV came from (required for new NDIS imports). */
   sourceWorkbookSha256: string | null;
+  /** Set when the workbook is a known official source and its checks passed at import (R01 page 8). */
+  sourceCheck: CatalogueSourceCheck | null;
   schemaVersion: string;
   importedAt: number;
   importedBy: string;
@@ -64,6 +66,8 @@ export type CatalogueVersion = {
   rowCount: number;
   sheetCounts: Record<string, number>;
   headers: string[];
+  /** Headers BMS does not read; their cells are kept in every row. Part of the schema review. */
+  unusedHeaders: string[];
   digest: string;
   errorRowCount: number;
   quarantinedCount: number;
@@ -75,11 +79,24 @@ export type CatalogueVersion = {
   expectedSheetCounts: Record<string, number> | null;
   note: string;
   validation: (CatalogueActorStamp & { digest: string; rowCount: number }) | null;
-  approval: (CatalogueActorStamp & { digest: string; note: string }) | null;
+  approval: (CatalogueActorStamp & CatalogueApproval) | null;
   closed: (CatalogueActorStamp & { reason: string }) | null;
   retired: (CatalogueActorStamp & { reason: string }) | null;
   /** What happened to the version, oldest first. */
   history: Array<CatalogueActorStamp & { action: string; note: string }>;
+};
+
+/**
+ * Finance sign-off for publishing (R01 page 8): the named finance reviewer
+ * confirms the schedule (dates and prices) and the schema compatibility
+ * (columns, units, flags) for these exact rows.
+ */
+export type CatalogueApproval = {
+  digest: string;
+  note: string;
+  financeReviewer: string;
+  scheduleReviewed: boolean;
+  schemaReviewed: boolean;
 };
 
 /**
@@ -138,7 +155,7 @@ export function validateBlocker(version: CatalogueVersion): string | null {
 export function publishBlocker(
   version: CatalogueVersion,
   others: CatalogueVersion[],
-  approval: { digest: string; note: string },
+  approval: CatalogueApproval,
 ): string | null {
   if (version.status !== "VALIDATED") return "Validate the version before publishing it.";
   if (!version.validation || version.validation.digest !== version.digest) {
@@ -146,6 +163,10 @@ export function publishBlocker(
   }
   if (approval.digest !== version.digest) {
     return "The approval is for different rows than this version holds. Reload and approve the exact version.";
+  }
+  if (approval.financeReviewer.trim().length < 3) return "Name the finance reviewer.";
+  if (!approval.scheduleReviewed || !approval.schemaReviewed) {
+    return "Finance must confirm they reviewed the schedule (dates and prices) and the schema compatibility before publishing.";
   }
   if (approval.note.trim().length < 10) return "Write the finance review note (at least 10 characters).";
   const clash = others.find((other) =>

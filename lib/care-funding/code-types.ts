@@ -50,8 +50,13 @@ export const EXTERNAL_CODE_NAMESPACES: readonly CodeNamespace[] = [
 ];
 
 const NDIS_GROUP_SHAPE = /^01\d{2}$/;
-/** Support category _ sequence _ registration group _ outcome _ version, optional suffix. */
-const NDIS_ITEM_SHAPE = /^(\d{2})_(\d{3})_(\d{4})_(\d{1,2})_(\d{1,2})(?:_[A-Z0-9]{1,4})?$/;
+/**
+ * Support category _ item _ registration group _ outcome _ version, optional
+ * suffix. The item part is 3, 4 or 9 digits in the official 2026-27 workbook
+ * (01_002_0107_1_1, 05_0002_0103_1_2, 03_040000111_0103_1_1); suffixes
+ * include _ADL, _CA, _CA2, _NF, _NF2, _PT, _RR and _TH.
+ */
+const NDIS_ITEM_SHAPE = /^(\d{2})_(\d{3,9})_(\d{4})_(\d{1,2})_(\d{1,2})(?:_[A-Z0-9]{1,4})?$/;
 const AWARD_SHAPE = /^MA\d{6}$/;
 const INTERNAL_SHAPE = /^CARE_[A-Z][A-Z0-9_]{1,40}$/;
 /** Longest code any namespace accepts; anything longer is a mistake. */

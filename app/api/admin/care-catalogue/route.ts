@@ -100,6 +100,9 @@ export async function POST(request: Request) {
           version: await publishCatalogueVersion(actor, versionId(body.versionId), {
             digest: textField(body, "digest", 64),
             note: textField(body, "note"),
+            financeReviewer: textField(body, "financeReviewer", 120),
+            scheduleReviewed: body.scheduleReviewed === true,
+            schemaReviewed: body.schemaReviewed === true,
           }),
         });
       case "close":

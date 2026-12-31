@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { describe, it } from "node:test";
 
+import JSZip from "jszip";
+
 import {
   NDIS_CATALOGUE_SCHEMA_VERSION,
   catalogueGroupCounts,
@@ -9,6 +11,8 @@ import {
   parseCatalogueDate,
   parseCents,
   parseCsv,
+  parseFlag,
+  parseYesNo,
   verifyCatalogueReadback,
   type CatalogueImport,
   type CatalogueRow,
@@ -25,8 +29,11 @@ import {
   retireBlocker,
   serviceLocalDate,
   validateBlocker,
+  type CatalogueApproval,
   type CatalogueVersion,
 } from "@/lib/care-funding/catalogue-versions";
+import { catalogueWorkbookToCsv } from "@/lib/care-funding/catalogue-workbook";
+import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
 import { catalogueExportBlockers, externalClaimType, type ClaimTemplate } from "@/lib/care-funding/claim-templates";
 import {
   INTERNAL_SERVICES,
@@ -37,42 +44,48 @@ import {
 import { getNdisGroup } from "@/lib/ndis/catalogue";
 
 // ---------------------------------------------------------------------------
-// Fixtures: synthetic rows shaped like the official catalogue CSV (R01 page 8
-// examples). Not the real file.
+// Fixtures: synthetic rows shaped like the official 2026-27 workbook (the
+// columns of the v1.2 printout, with Source Sheet and Source Row in front).
+// Prices are the R01 page 8 examples; Remote and Very Remote are made up.
+// Not the real file.
 // ---------------------------------------------------------------------------
 
 const HEADERS = [
   "Source Sheet", "Source Row", "Support Item Number", "Support Item Name", "Registration Group Number",
-  "Registration Group Name", "Support Category Number", "Support Category Name", "Unit", "Quote", "Start date", "End Date",
-  "ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA", "Remote", "Very Remote",
+  "Registration Group Name", "Support Category Number", "Support Category Number (PACE)", "Support Category Name",
+  "Support Category Name (PACE)", "Unit", "Quote", "Start date", "End Date", "National", "Remote", "Very Remote",
   "Non-Face-to-Face Support Provision", "Provider Travel", "Short Notice Cancellations.", "NDIA Requested Reports",
   "Irregular SIL Supports", "Type",
 ];
 
+/** The workbook's columns BMS does not read (kept in every row). */
+const PACE_HEADERS = ["Support Category Number (PACE)", "Support Category Name (PACE)"];
+
 type Fixture = {
   sheet?: string; row: number; code: string; name: string; group: string; unit: string; quote?: string;
-  start?: string; end?: string; price?: string; flags?: string[]; type?: string;
+  start?: string; end?: string; price?: string; remote?: string; veryRemote?: string; flags?: string[]; type?: string;
 };
 
 function line(f: Fixture): string[] {
   const price = f.price ?? "";
   const flags = f.flags ?? ["N", "N", "N", "N", "N"];
   return [
-    f.sheet ?? "Current Support Items", String(f.row), f.code, f.name, f.group, "Group name", "01", "Daily activities",
-    f.unit, f.quote ?? "N", f.start ?? "2026-07-01", f.end ?? "2027-06-30",
-    price, price, price, price, price, price, price, price, price, price,
+    f.sheet ?? "Current Support Items", String(f.row), f.code, f.name, f.group, "Group name", "1", "1",
+    "Assistance with Daily Life", "Assistance with Daily Life",
+    f.unit, f.quote ?? "No", f.start ?? "2026-07-01", f.end ?? "2027-06-30",
+    price, f.remote ?? price, f.veryRemote ?? price,
     ...flags, f.type ?? "Price Limited Supports",
   ];
 }
 
 const BASE: Fixture[] = [
-  { row: 2, code: "01_004_0107_1_1", name: "Assistance With Personal Domestic Activities", group: "0107", unit: "H", price: "65.73", flags: ["Y", "Y", "Y", "N", "N"] },
+  { row: 2, code: "01_004_0107_1_1", name: "Assistance With Personal Domestic Activities", group: "0107", unit: "H", price: "65.73", remote: "92.02", veryRemote: "98.60", flags: ["Y", "Y", "Y", "N", "NA"] },
   { row: 3, code: "01_019_0120_1_1", name: "House or Yard Maintenance", group: "0120", unit: "H", price: "$63.42" },
   { row: 4, code: "01_020_0120_1_1", name: "House Cleaning And Other Household Activities", group: "0120", unit: "H", price: "64.59" },
-  { row: 5, code: "01_021_0120_1_1", name: "Linen Service", group: "0120", unit: "E", quote: "Y", price: "", type: "Quotable Supports" },
+  { row: 5, code: "01_021_0120_1_1", name: "Linen Service", group: "0120", unit: "E", quote: "Yes", price: "", flags: ["NA", "NA", "NA", "NA", "NA"], type: "Quotable Supports" },
   { row: 6, code: "01_606_0114_1_1", name: "Nursing Care - Registered Nurse - Weekday Daytime", group: "0114", unit: "H", price: "128.05" },
   { row: 7, code: "04_049_0104_1_1", name: "Establishment Fee For Personal Care/Participation", group: "0104", unit: "E", price: "735.80" },
-  { row: 8, code: "Bereavement", name: "Bereavement", group: "", unit: "", quote: "Y", price: "" },
+  { row: 8, code: "Bereavement", name: "Bereavement", group: "", unit: "", quote: "Yes", price: "" },
   { sheet: "Legacy Support Items", row: 2, code: "01_020_0120_1_1", name: "House Cleaning (old period)", group: "0120", unit: "H", price: "62.17", start: "2025-07-01", end: "2026-06-30" },
 ];
 
@@ -87,12 +100,13 @@ function csv(rows: string[][], headers = HEADERS): Uint8Array {
 
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-function importOk(fixtures: Fixture[] = BASE, extra: Partial<{ expectedRowCount: number; expectedSheetCounts: Record<string, number> }> = {}): CatalogueImport {
+function importOk(fixtures: Fixture[] = BASE, extra: Partial<{ expectedRowCount: number; expectedSheetCounts: Record<string, number>; sourceWorkbookSha256: string }> = {}): CatalogueImport {
   const bytes = csv(fixtures.map(line));
   const result = importNdisCatalogueCsv(bytes, {
     expectedSha256: sha(bytes),
     expectedRowCount: extra.expectedRowCount ?? fixtures.length,
     expectedSheetCounts: extra.expectedSheetCounts ?? null,
+    sourceWorkbookSha256: extra.sourceWorkbookSha256 ?? null,
   });
   assert.equal(result.ok, true, result.ok ? "" : result.issues.join(" | "));
   return result as CatalogueImport;
@@ -109,6 +123,8 @@ function versionFrom(result: CatalogueImport, overrides: Partial<CatalogueVersio
     sourceFileName: "catalogue.csv",
     sourceSha256: result.sha256,
     sourceWorkbookSha256: null,
+    sourceCheck: result.sourceCheck,
+    unusedHeaders: result.unusedHeaders,
     schemaVersion: NDIS_CATALOGUE_SCHEMA_VERSION,
     importedAt: 1,
     importedBy: "admin-1",
@@ -136,12 +152,17 @@ function versionFrom(result: CatalogueImport, overrides: Partial<CatalogueVersio
   };
 }
 
+/** A complete finance approval for these rows (R01 page 8). */
+function approve(digest: string, note = "Finance reviewed schedule", extra: Partial<CatalogueApproval> = {}): CatalogueApproval {
+  return { digest, note, financeReviewer: "Finance lead", scheduleReviewed: true, schemaReviewed: true, ...extra };
+}
+
 function published(result: CatalogueImport, overrides: Partial<CatalogueVersion> = {}): CatalogueVersion {
   const stamp = { at: 2, by: "admin-1", email: null };
   return versionFrom(result, {
     status: "PUBLISHED",
     validation: { ...stamp, digest: result.digest, rowCount: result.rows.length },
-    approval: { ...stamp, digest: result.digest, note: "Finance reviewed schedule" },
+    approval: { ...stamp, ...approve(result.digest) },
     ...overrides,
   });
 }
@@ -232,7 +253,7 @@ describe("NDIS catalogue import", () => {
     assert.deepEqual(result.sheetCounts, { "Current Support Items": 7, "Legacy Support Items": 1 });
     const cleaning = result.rows.find((row) => row.code === "01_020_0120_1_1" && row.sheet === "Current Support Items")!;
     assert.equal(cleaning.group, "0120");
-    assert.equal(cleaning.prices.NSW, 6459);
+    assert.deepEqual(cleaning.prices, { NATIONAL: 6459, REMOTE: 6459, VERY_REMOTE: 6459 });
     assert.equal(cleaning.unit, "H");
     assert.equal(cleaning.id, "current-support-items-4");
     assert.deepEqual(cleaning.cells, line(BASE[2]));
@@ -240,7 +261,9 @@ describe("NDIS catalogue import", () => {
     assert.equal(linen.quote, true);
     assert.ok(Object.values(linen.prices).every((price) => price === null), "blank price stays null, never zero");
     const personal = result.rows.find((row) => row.code === "01_004_0107_1_1")!;
-    assert.deepEqual(personal.flags, { nonFaceToFace: true, providerTravel: true, shortNoticeCancel: true, ndiaRequestedReport: false, irregularSil: false });
+    assert.deepEqual(personal.prices, { NATIONAL: 6573, REMOTE: 9202, VERY_REMOTE: 9860 });
+    assert.deepEqual(personal.flags, { nonFaceToFace: "Y", providerTravel: "Y", shortNoticeCancel: "Y", ndiaRequestedReport: "N", irregularSil: "NA" });
+    assert.equal(linen.flags.providerTravel, "NA", "NA stays NA, never read as N");
     const bereavement = result.rows.find((row) => row.code === "Bereavement")!;
     assert.deepEqual(bereavement.issues, []);
     assert.equal(bereavement.group, null);
@@ -314,11 +337,11 @@ describe("readback", () => {
     assert.deepEqual(verifyCatalogueReadback(version, copy()), { ok: true });
 
     const changedPrice = copy();
-    changedPrice[2].prices.NSW = 7000;
+    changedPrice[2].prices.NATIONAL = 7000;
     assert.match((verifyCatalogueReadback(version, changedPrice) as { issues: string[] }).issues.join(" "), /do not match their source cells/);
 
     const changedCell = copy();
-    changedCell[2].cells[13] = "70.00";
+    changedCell[2].cells[HEADERS.indexOf("National")] = "70.00";
     assert.match((verifyCatalogueReadback(version, changedCell) as { issues: string[] }).issues.join(" "), /digest changed/);
 
     const missing = copy().slice(1);
@@ -332,11 +355,19 @@ describe("version states", () => {
   it("moves DRAFT → VALIDATED → PUBLISHED only with the exact approved digest and a finance note", () => {
     assert.equal(validateBlocker(versionFrom(result)), null);
     const validated = versionFrom(result, { status: "VALIDATED", validation: { at: 2, by: "a", email: null, digest: result.digest, rowCount: 8 } });
-    assert.match(publishBlocker(versionFrom(result), [], { digest: result.digest, note: "Finance reviewed" }) ?? "", /Validate/);
-    assert.match(publishBlocker(validated, [], { digest: "x".repeat(64), note: "Finance reviewed" }) ?? "", /different rows/);
-    assert.match(publishBlocker(validated, [], { digest: result.digest, note: "ok" }) ?? "", /finance review note/);
-    assert.equal(publishBlocker(validated, [], { digest: result.digest, note: "Finance reviewed schedule" }), null);
-    assert.match(publishBlocker({ ...validated, digest: "changed" }, [], { digest: "changed", note: "Finance reviewed schedule" }) ?? "", /changed since validation/);
+    assert.match(publishBlocker(versionFrom(result), [], approve(result.digest, "Finance reviewed")) ?? "", /Validate/);
+    assert.match(publishBlocker(validated, [], approve("x".repeat(64), "Finance reviewed")) ?? "", /different rows/);
+    assert.match(publishBlocker(validated, [], approve(result.digest, "ok")) ?? "", /finance review note/);
+    assert.equal(publishBlocker(validated, [], approve(result.digest, "Finance reviewed schedule")), null);
+    assert.match(publishBlocker({ ...validated, digest: "changed" }, [], approve("changed", "Finance reviewed schedule")) ?? "", /changed since validation/);
+  });
+
+  it("publishes only with a named finance reviewer who confirms the schedule and the schema (R01 page 8)", () => {
+    const validated = versionFrom(result, { status: "VALIDATED", validation: { at: 2, by: "a", email: null, digest: result.digest, rowCount: 8 } });
+    assert.match(publishBlocker(validated, [], approve(result.digest, undefined, { financeReviewer: " " })) ?? "", /Name the finance reviewer/);
+    assert.match(publishBlocker(validated, [], approve(result.digest, undefined, { scheduleReviewed: false })) ?? "", /schedule .* schema compatibility/);
+    assert.match(publishBlocker(validated, [], approve(result.digest, undefined, { schemaReviewed: false })) ?? "", /schedule .* schema compatibility/);
+    assert.equal(publishBlocker(validated, [], approve(result.digest)), null);
   });
 
   it("refuses to publish over another published version's dates", () => {
@@ -344,9 +375,9 @@ describe("version states", () => {
     const validated = versionFrom(result, {
       effectiveFrom: "2027-01-01", status: "VALIDATED", validation: { at: 2, by: "a", email: null, digest: result.digest, rowCount: 8 },
     });
-    assert.match(publishBlocker(validated, [old], { digest: result.digest, note: "Finance reviewed schedule" }) ?? "", /overlap the published version "Old"/);
+    assert.match(publishBlocker(validated, [old], approve(result.digest, "Finance reviewed schedule")) ?? "", /overlap the published version "Old"/);
     const closedOld = { ...old, effectiveTo: "2026-12-31" };
-    assert.equal(publishBlocker(validated, [closedOld], { digest: result.digest, note: "Finance reviewed schedule" }), null);
+    assert.equal(publishBlocker(validated, [closedOld], approve(result.digest, "Finance reviewed schedule")), null);
   });
 
   it("sets a published end date once, retires with a reason and never discards history", () => {
@@ -406,7 +437,7 @@ describe("service date picks the version (CQA07)", () => {
     const old = resolveCatalogueRow(version, result.rows, "01_020_0120_1_1", "2026-03-01");
     assert.equal(old.ok && old.row.sheet, "Legacy Support Items");
     const linen = resolveCatalogueRow(version, result.rows, "01_021_0120_1_1", "2026-12-31");
-    assert.equal(linen.ok && linen.row.prices.NSW, null);
+    assert.equal(linen.ok && linen.row.prices.NATIONAL, null);
     assert.equal((resolveCatalogueRow(version, result.rows, "01_999_0120_1_1", "2026-12-31") as { code: string }).code, "PRICE_CATALOGUE_UNPUBLISHED");
     const quarantined: CatalogueRow[] = result.rows.map((row) => (row.code === "01_019_0120_1_1" ? { ...row, quarantined: true } : row));
     assert.equal(resolveCatalogueRow(version, quarantined, "01_019_0120_1_1", "2026-12-31").ok, false);
@@ -489,5 +520,360 @@ describe("item coverage per registration group (R01 pages 6–7)", () => {
     assert.deepEqual(verifyCatalogueReadback(version, result.rows), { ok: true });
     const tampered = verifyCatalogueReadback({ ...version, groupCounts: { ...version.groupCounts, "0101": 5 } }, result.rows);
     assert.match(tampered.ok ? "" : tampered.issues.join(" "), /Items per registration group changed/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R01 page 8: the 9 December 2026 source (synthetic rows shaped like it)
+// ---------------------------------------------------------------------------
+
+/** 997 underscore item numbers (the 6 verified examples + fillers) and Bereavement, plus 19 legacy rows. */
+function decemberSource(change: (fixtures: Fixture[]) => Fixture[] = (rows) => rows): Fixture[] {
+  const examples = BASE.slice(0, 7); // the 6 verified examples and Bereavement
+  const fillers: Fixture[] = Array.from({ length: 991 }, (_, index) => ({
+    row: 9 + index, code: `07_${String(index + 1).padStart(3, "0")}_0106_1_1`, name: `Synthetic coordination ${index + 1}`,
+    group: "0106", unit: "H", price: "100.14",
+  }));
+  const legacy: Fixture[] = Array.from({ length: 19 }, (_, index) => ({
+    sheet: "Legacy Support Items", row: 2 + index, code: `07_${String(index + 1).padStart(3, "0")}_0106_1_1`, name: `Synthetic legacy ${index + 1}`,
+    group: "0106", unit: "H", price: "98.00", start: "2025-07-01", end: "2026-06-30",
+  }));
+  return change([...examples, ...fillers, ...legacy]);
+}
+
+function importDecember(fixtures: Fixture[], rows: string[][] = fixtures.map(line), expectedRowCount = rows.length) {
+  const bytes = csv(rows);
+  return importNdisCatalogueCsv(bytes, {
+    expectedSha256: sha(bytes),
+    expectedRowCount,
+    sourceWorkbookSha256: NDIS_CATALOGUE_2026_12_09.workbookSha256.toUpperCase(),
+  });
+}
+
+describe("the 9 December 2026 source (R01 page 8)", () => {
+  it("knows the source only by its workbook SHA-256", () => {
+    assert.equal(knownCatalogueSource("40bba04fa929034188168811cd52c5203e0bcf7d262a96c4c973b4c74a126fc5")?.expectedRowCount, 1017);
+    assert.equal(knownCatalogueSource("0".repeat(64)), null);
+    assert.equal(knownCatalogueSource(null), null);
+    assert.deepEqual(NDIS_CATALOGUE_2026_12_09.sheetCounts, { "Current Support Items": 998, "Legacy Support Items": 19 });
+  });
+
+  it("imports when counts, the item-number mix and every verified example match, and records what was checked", () => {
+    const fixtures = decemberSource();
+    assert.equal(fixtures.length, 1017);
+    const result = importDecember(fixtures);
+    assert.equal(result.ok, true, result.ok ? "" : result.issues.join(" | "));
+    if (!result.ok) return;
+    assert.deepEqual(result.sheetCounts, { "Current Support Items": 998, "Legacy Support Items": 19 });
+    assert.equal(result.sourceCheck?.sourceId, "ndis-support-catalogue-2026-12-09");
+    assert.match(result.sourceCheck?.checks.join(" ") ?? "", /997 underscore item numbers plus Bereavement/);
+    assert.match(result.sourceCheck?.checks.join(" ") ?? "", /6 verified example rows match/);
+    const bereavement = result.rows.find((row) => row.code === "Bereavement")!;
+    assert.equal(bereavement.quote, true);
+    assert.equal(bereavement.prices.NATIONAL, null, "blank stays no price, never $0");
+  });
+
+  it("refuses a file whose counts differ from the source, before reading rows", () => {
+    const result = importDecember(decemberSource(), undefined, 1016);
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.issues.join(" "), /has 1017 rows, but 1016 were entered/);
+    const short = importDecember(decemberSource((rows) => rows.slice(0, -1)));
+    assert.match(short.ok ? "" : short.issues.join(" "), /has 1017 rows, but 1016 were entered/);
+  });
+
+  it("refuses when an example's National price differs; Remote and Very Remote are not part of the examples", () => {
+    const fixtures = decemberSource();
+    const rows = fixtures.map(line);
+    const national = HEADERS.indexOf("National");
+    const at = fixtures.findIndex((fixture) => fixture.code === "01_606_0114_1_1");
+    rows[at][national] = "128.50";
+    const result = importDecember(fixtures, rows);
+    assert.equal(result.ok, false);
+    assert.match(result.ok ? "" : result.issues.join(" "), /01_606_0114_1_1: National price is \$128\.50; the source says \$128\.05/);
+
+    const remote = fixtures.map(line);
+    remote[at][HEADERS.indexOf("Remote")] = "179.27";
+    remote[at][HEADERS.indexOf("Very Remote")] = "192.08";
+    const ok = importDecember(fixtures, remote);
+    assert.equal(ok.ok, true, ok.ok ? "" : ok.issues.join(" | "));
+  });
+
+  it("refuses a missing literal Bereavement, a wrong unit or quote, and a missing example", () => {
+    const noBereavement = importDecember(decemberSource((rows) => rows.map((row) => row.code === "Bereavement"
+      ? { ...row, code: "07_999_0106_1_1", name: "Replaced", group: "0106", unit: "H", quote: "N", price: "1.00" } : row)));
+    assert.match(noBereavement.ok ? "" : noBereavement.issues.join(" "), /998 underscore item numbers.*997/);
+    assert.match(noBereavement.ok ? "" : noBereavement.issues.join(" "), /literal codes are none/);
+
+    const wrongUnit = importDecember(decemberSource((rows) => rows.map((row) => row.code === "04_049_0104_1_1" ? { ...row, unit: "H" } : row)));
+    assert.match(wrongUnit.ok ? "" : wrongUnit.issues.join(" "), /04_049_0104_1_1: unit is H, the source says E/);
+
+    const priced = importDecember(decemberSource((rows) => rows.map((row) => row.code === "01_021_0120_1_1" ? { ...row, quote: "N", price: "10.00" } : row)));
+    assert.match(priced.ok ? "" : priced.issues.join(" "), /01_021_0120_1_1: quote is N, the source says Y/);
+    assert.match(priced.ok ? "" : priced.issues.join(" "), /01_021_0120_1_1: National price is \$10\.00/);
+
+    const missing = importDecember(decemberSource((rows) => rows.map((row) => row.code === "01_004_0107_1_1" ? { ...row, code: "07_998_0106_1_1", group: "0106" } : row)));
+    assert.match(missing.ok ? "" : missing.issues.join(" "), /01_004_0107_1_1 \(Personal domestic activities\): found 0 rows/);
+  });
+
+  it("does not apply these checks to any other workbook", () => {
+    const result = importOk(BASE, { sourceWorkbookSha256: "a".repeat(64) });
+    assert.equal(result.sourceCheck, null);
+  });
+
+  it("checks the source again at readback", () => {
+    const result = importDecember(decemberSource());
+    assert.equal(result.ok, true);
+    if (!result.ok) return;
+    const version = versionFrom(result, { sourceWorkbookSha256: NDIS_CATALOGUE_2026_12_09.workbookSha256 });
+    assert.deepEqual(verifyCatalogueReadback(version, result.rows), { ok: true });
+    const national = HEADERS.indexOf("National");
+    const tampered = result.rows.map((row) => row.code === "01_020_0120_1_1" && row.sheet === "Current Support Items"
+      ? { ...row, cells: row.cells.map((cell, index) => (index === national ? "70.00" : cell)) } : row);
+    const check = verifyCatalogueReadback(version, tampered);
+    assert.match(check.ok ? "" : check.issues.join(" "), /01_020_0120_1_1: National price is \$70\.00/);
+  });
+});
+
+describe("schema compatibility (R01 page 8)", () => {
+  it("lists columns BMS does not read, and keeps their cells in every row", () => {
+    const plain = importOk();
+    assert.deepEqual(plain.unusedHeaders, PACE_HEADERS, "the workbook's PACE columns are kept but not read");
+    assert.equal(plain.rows[0].cells[HEADERS.indexOf("Support Category Name (PACE)")], "Assistance with Daily Life");
+    const headers = [...HEADERS, "Comment"];
+    const bytes = csv(BASE.map((fixture) => [...line(fixture), "0107"]), headers);
+    const result = importNdisCatalogueCsv(bytes, { expectedSha256: sha(bytes), expectedRowCount: BASE.length });
+    assert.equal(result.ok, true, result.ok ? "" : result.issues.join(" | "));
+    if (!result.ok) return;
+    assert.deepEqual(result.unusedHeaders, [...PACE_HEADERS, "Comment"]);
+    assert.equal(result.rows[0].cells.at(-1), "0107");
+  });
+
+  it("refuses the old per-state layout: the workbook has one National column", () => {
+    const states = ["ACT", "NSW", "NT", "QLD", "SA", "TAS", "VIC", "WA"];
+    const at = HEADERS.indexOf("National");
+    const headers = [...HEADERS.slice(0, at), ...states, ...HEADERS.slice(at + 1)];
+    const bytes = csv(BASE.map((fixture) => {
+      const cells = line(fixture);
+      return [...cells.slice(0, at), ...states.map(() => cells[at]), ...cells.slice(at + 1)];
+    }), headers);
+    const result = importNdisCatalogueCsv(bytes, { expectedSha256: sha(bytes), expectedRowCount: BASE.length });
+    assert.match(result.ok ? "" : result.issues.join(" "), /Missing columns: national/);
+  });
+
+  it("reads back only versions imported with this file layout", () => {
+    const result = importOk();
+    const check = verifyCatalogueReadback(versionFrom(result, { schemaVersion: "ndis-support-catalogue-csv.v1" }), result.rows);
+    assert.match(check.ok ? "" : check.issues.join(" "), /imported with file layout ndis-support-catalogue-csv\.v1.*import the file again/);
+    assert.deepEqual(verifyCatalogueReadback(versionFrom(result), result.rows), { ok: true });
+  });
+});
+
+describe("row shapes from the 2026-27 workbook (v1.2 printout)", () => {
+  it("accepts item numbers with 3, 4 or 9 digit item parts and the workbook's suffixes", () => {
+    for (const code of ["01_002_0107_1_1", "05_0002_0103_1_2", "03_040000111_0103_1_1", "05_061203121_0135_1_2", "01_450_0138_1_1_ADL", "01_134_0117_8_1"]) {
+      assert.equal(codeNamespaceIssue("ndis_support_item", code), null, code);
+    }
+    assert.equal(ndisItemGroup("03_040000111_0103_1_1"), "0103");
+    assert.equal(ndisItemGroup("05_0002_0103_1_2"), "0103");
+    for (const bad of ["01_02_0120_1_1", "03_0400001110_0103_1_1", "01_020_120_1_1", "01_020_0120_1_1_TOOLONG"]) {
+      assert.ok(codeNamespaceIssue("ndis_support_item", bad), bad);
+    }
+  });
+
+  it("reads Yes / No quotes and Y / N / NA flags exactly; NA is never N", () => {
+    assert.deepEqual(parseYesNo("Yes"), { ok: true, value: true });
+    assert.deepEqual(parseYesNo("No"), { ok: true, value: false });
+    assert.equal(parseYesNo("NA").ok, false, "a quote is never NA");
+    assert.deepEqual(parseFlag("NA"), { ok: true, value: "NA" });
+    assert.deepEqual(parseFlag("y"), { ok: true, value: "Y" });
+    assert.deepEqual(parseFlag(""), { ok: true, value: null });
+    for (const bad of ["N/A", "Yes", "Maybe", "0"]) assert.equal(parseFlag(bad).ok, false, bad);
+  });
+
+  it("imports real-shaped rows: YYYYMMDD and open-ended dates, comma prices, $1 unit rows and quotable rows", () => {
+    const result = importOk([
+      { row: 2, code: "03_040000111_0103_1_1", name: "Assistive product", group: "0103", unit: "E", price: "1.00", type: "Unit Price = $1", start: "20260701", end: "99991231", flags: ["N", "N", "N", "N", "NA"] },
+      { row: 3, code: "01_799_0106_6_3", name: "Behaviour support", group: "0106", unit: "H", price: "193.99", remote: "271.59", veryRemote: "290.99", start: "20261001", end: "39991231", flags: ["Y", "Y", "Y", "Y", "N"], type: "Priced Supports" },
+      { row: 4, code: "05_0002_0103_1_2", name: "Home modification", group: "0103", unit: "E", quote: "Yes", price: "", start: "20260703", end: "99991231", flags: ["NA", "NA", "NA", "NA", ""], type: "Quotable Supports" },
+      { row: 5, code: "01_015_0107_1_1", name: "Sleepover", group: "0107", unit: "E", price: "1,234.56", start: "20260701", end: "99991231", type: "Price Limited Supports" },
+    ]);
+    assert.equal(result.errorRowCount, 0, result.rows.flatMap((row) => row.issues).join(" | "));
+    const [unit, behaviour, quote, sleepover] = result.rows;
+    assert.equal(unit.prices.NATIONAL, 100);
+    assert.equal(unit.sourceType, "Unit Price = $1");
+    assert.equal(unit.endDate, "9999-12-31");
+    assert.equal(behaviour.endDate, "3999-12-31");
+    assert.deepEqual(behaviour.prices, { NATIONAL: 19399, REMOTE: 27159, VERY_REMOTE: 29099 });
+    assert.equal(quote.quote, true);
+    assert.deepEqual(quote.prices, { NATIONAL: null, REMOTE: null, VERY_REMOTE: null });
+    assert.equal(quote.flags.irregularSil, null, "a blank flag stays blank");
+    assert.equal(sleepover.prices.NATIONAL, 123456);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Workbook → import CSV (scripts/ndis-catalogue-xlsx-to-csv.ts)
+// ---------------------------------------------------------------------------
+
+type XCell = { s?: string; n?: string; is?: string; style?: number; xml?: string } | null;
+
+/** A small .xlsx shaped like the official workbook. Cells: s = shared text, n = number, is = inline text. */
+async function workbookBytes(sheets: Record<string, Array<{ r: number; cells: XCell[] } | { r: number; empty: true }>>, prefix = ""): Promise<Uint8Array> {
+  const shared: string[] = [];
+  const sharedIndex = (text: string) => {
+    const at = shared.indexOf(text);
+    if (at >= 0) return at;
+    shared.push(text);
+    return shared.length - 1;
+  };
+  const esc = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const col = (index: number) => (index >= 26 ? String.fromCharCode(64 + Math.floor(index / 26)) : "") + String.fromCharCode(65 + (index % 26));
+  const p = prefix ? `${prefix}:` : "";
+  const zip = new JSZip();
+  const names = Object.keys(sheets);
+  names.forEach((name, index) => {
+    const rows = sheets[name].map((row) => {
+      if ("empty" in row) return `<${p}row r="${row.r}"/>`;
+      const cells = row.cells.map((cell, at) => {
+        if (!cell) return "";
+        const ref = `${col(at)}${row.r}`;
+        const style = cell.style !== undefined ? ` s="${cell.style}"` : "";
+        if (cell.xml !== undefined) return `<${p}c r="${ref}"${style} t="s"><${p}v>${sharedIndex(cell.xml)}</${p}v></${p}c>`;
+        if (cell.s !== undefined) return `<${p}c r="${ref}"${style} t="s"><${p}v>${sharedIndex(esc(cell.s))}</${p}v></${p}c>`;
+        if (cell.is !== undefined) return `<${p}c r="${ref}"${style} t="inlineStr"><${p}is><${p}t>${esc(cell.is)}</${p}t></${p}is></${p}c>`;
+        return `<${p}c r="${ref}"${style}><${p}v>${cell.n}</${p}v></${p}c>`;
+      }).join("");
+      return `<${p}row r="${row.r}">${cells}</${p}row>`;
+    }).join("");
+    zip.file(`xl/worksheets/sheet${index + 1}.xml`, `<?xml version="1.0" encoding="UTF-8"?><${p}worksheet xmlns${prefix ? `:${prefix}` : ""}="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><${p}sheetData>${rows}</${p}sheetData></${p}worksheet>`);
+  });
+  zip.file("xl/workbook.xml", `<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>${names.map((name, index) => `<sheet name="${esc(name)}" sheetId="${index + 1}" r:id="rId${index + 1}"/>`).join("")}</sheets></workbook>`);
+  zip.file("xl/_rels/workbook.xml.rels", `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${names.map((_, index) => `<Relationship Id="rId${index + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${index + 1}.xml"/>`).join("")}</Relationships>`);
+  // Style 0 General, 1 "0000" (zero padding), 2 built-in date 14.
+  zip.file("xl/styles.xml", `<?xml version="1.0" encoding="UTF-8"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="1"><numFmt numFmtId="164" formatCode="0000"/></numFmts><cellXfs count="3"><xf numFmtId="0"/><xf numFmtId="164" applyNumberFormat="1"/><xf numFmtId="14" applyNumberFormat="1"/></cellXfs></styleSheet>`);
+  zip.file("xl/sharedStrings.xml", `<?xml version="1.0" encoding="UTF-8"?><sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">${shared.map((text) => (text.startsWith("<") ? `<si>${text}</si>` : `<si><t xml:space="preserve">${text}</t></si>`)).join("")}</sst>`);
+  return new Uint8Array(await zip.generateAsync({ type: "uint8array" }));
+}
+
+const WORKBOOK_HEADERS = HEADERS.slice(2);
+const headerRow = { r: 1, cells: WORKBOOK_HEADERS.map((header) => ({ s: header })) };
+const dayNumber = (iso: string) => (Date.parse(`${iso}T00:00:00Z`) - Date.UTC(1899, 11, 30)) / 86_400_000;
+
+/** One workbook row in header order. Prices, dates and the group are numbers, as Excel stores them. */
+function workbookRow(r: number, f: { code: string; name?: XCell; group: XCell; unit: string; quote: string; start: XCell; end: XCell; prices: [XCell, XCell, XCell]; flags: string[]; type: string }) {
+  return {
+    r,
+    cells: [
+      { s: f.code }, f.name ?? { s: `Item ${f.code}` }, f.group, { s: "Group name" }, { n: "1" }, { n: "1" },
+      { s: "Assistance with Daily Life" }, { s: "Assistance with Daily Life" }, { s: f.unit }, { s: f.quote }, f.start, f.end,
+      ...f.prices, ...f.flags.map((flag) => (flag ? { is: flag } : null)), { s: f.type },
+    ] as XCell[],
+  };
+}
+
+describe("workbook → import CSV", () => {
+  it("writes source sheet and row, restores zero-padded groups and real dates, and keeps whole cents exact", async () => {
+    const bytes = await workbookBytes({
+      "Current Support Items": [
+        headerRow,
+        workbookRow(2, {
+          code: "01_004_0107_1_1",
+          name: { xml: "<r><t>Assistance with </t></r><r><rPr><b/></rPr><t>Personal Domestic Activities</t></r><rPh sb=\"0\" eb=\"1\"><t>hint</t></rPh>" },
+          group: { n: "107", style: 1 }, unit: "H", quote: "No", start: { n: "20261201" }, end: { n: "99991231" },
+          prices: [{ n: "65.73" }, { n: "92.020000000000003" }, { n: "98.6" }], flags: ["Y", "Y", "Y", "N", "NA"], type: "Priced Supports",
+        }),
+        { r: 3, empty: true },
+        workbookRow(4, {
+          code: "01_021_0120_1_1", group: { s: "0120" }, unit: "E", quote: "Yes", start: { n: String(dayNumber("2026-07-01")), style: 2 }, end: { n: "99991231" },
+          prices: [null, null, null], flags: ["NA", "NA", "NA", "NA", ""], type: "Quotable Supports",
+        }),
+        workbookRow(5, {
+          code: "04_049_0104_1_1", group: { s: "0104" }, unit: "E", quote: "No", start: { n: "20260701" }, end: { n: "39991231" },
+          prices: [{ n: "735.79999999999995" }, { n: "1030.1199999999999" }, { n: "1103.7" }], flags: ["N", "N", "N", "N", "N"], type: "Price Limited Supports",
+        }),
+      ],
+      "Legacy Support Items": [
+        headerRow,
+        workbookRow(2, {
+          code: "01_022_0120_1_1", group: { s: "0120" }, unit: "H", quote: "No", start: { n: "20260701" }, end: { n: "20270930" },
+          prices: [{ n: "1" }, { n: "1" }, { n: "1" }], flags: ["N", "N", "N", "N", "N"], type: "Unit Price = $1",
+        }),
+      ],
+      Notes: [{ r: 1, cells: [{ s: "Read me" }] }],
+    }, "x");
+    const converted = await catalogueWorkbookToCsv(bytes);
+    assert.equal(converted.ok, true, converted.ok ? "" : converted.issues.join(" | "));
+    if (!converted.ok) return;
+    assert.deepEqual(converted.headers, WORKBOOK_HEADERS);
+    assert.deepEqual(converted.sheetCounts, { "Current Support Items": 3, "Legacy Support Items": 1 });
+    assert.deepEqual(converted.blankRows, { "Current Support Items": 1, "Legacy Support Items": 0 });
+    assert.deepEqual(converted.skippedSheets, ["Notes"]);
+
+    const csvBytes = new TextEncoder().encode(converted.csv);
+    const result = importNdisCatalogueCsv(csvBytes, { expectedSha256: sha(csvBytes), expectedRowCount: 4 });
+    assert.equal(result.ok, true, result.ok ? "" : result.issues.join(" | "));
+    if (!result.ok) return;
+    assert.equal(result.errorRowCount, 0, result.rows.flatMap((row) => row.issues).join(" | "));
+    assert.deepEqual(result.unusedHeaders, PACE_HEADERS);
+    const [personal, linen, establishment, legacy] = result.rows;
+    assert.deepEqual([personal.sourceRow, linen.sourceRow, establishment.sourceRow, legacy.sourceRow], [2, 4, 5, 2], "Excel row numbers, not renumbered");
+    assert.equal(personal.name, "Assistance with Personal Domestic Activities", "rich text joined, phonetic hint left out");
+    assert.equal(personal.group, "0107", "zero-padded group restored from the cell format");
+    assert.equal(personal.startDate, "2026-12-01");
+    assert.deepEqual(personal.prices, { NATIONAL: 6573, REMOTE: 9202, VERY_REMOTE: 9860 });
+    assert.deepEqual(personal.flags, { nonFaceToFace: "Y", providerTravel: "Y", shortNoticeCancel: "Y", ndiaRequestedReport: "N", irregularSil: "NA" });
+    assert.equal(linen.startDate, "2026-07-01", "a date cell becomes its date");
+    assert.deepEqual(linen.prices, { NATIONAL: null, REMOTE: null, VERY_REMOTE: null });
+    assert.equal(linen.flags.irregularSil, null);
+    assert.deepEqual(establishment.prices, { NATIONAL: 73580, REMOTE: 103012, VERY_REMOTE: 110370 });
+    assert.equal(establishment.endDate, "3999-12-31");
+    assert.equal(legacy.prices.NATIONAL, 100);
+    assert.equal(legacy.sheet, "Legacy Support Items");
+  });
+
+  it("leaves a decimal that is not a whole cent as is, so the import refuses it instead of rounding", async () => {
+    const bytes = await workbookBytes({
+      "Current Support Items": [headerRow, workbookRow(2, {
+        code: "01_606_0114_1_1", group: { s: "0114" }, unit: "H", quote: "No", start: { n: "20260701" }, end: { n: "99991231" },
+        prices: [{ n: "128.055" }, { n: "179.27" }, { n: "192.08" }], flags: ["N", "N", "N", "N", "N"], type: "Price Limited Supports",
+      })],
+      "Legacy Support Items": [headerRow],
+    });
+    const converted = await catalogueWorkbookToCsv(bytes);
+    assert.equal(converted.ok, true, converted.ok ? "" : converted.issues.join(" | "));
+    if (!converted.ok) return;
+    assert.match(converted.csv, /"128\.055"/);
+    const csvBytes = new TextEncoder().encode(converted.csv);
+    const result = importNdisCatalogueCsv(csvBytes, { expectedSha256: sha(csvBytes), expectedRowCount: 1 });
+    assert.equal(result.ok, true);
+    assert.match(result.ok ? result.rows[0].issues.join(" ") : "", /NATIONAL price: "128\.055" is not a price/);
+  });
+
+  it("refuses a PDF, a missing sheet, sheets with different columns and values with no header", async () => {
+    const pdf = await catalogueWorkbookToCsv(new TextEncoder().encode("%PDF-1.7 printout"));
+    assert.match(pdf.ok ? "" : pdf.issues.join(" "), /not an \.xlsx workbook/);
+
+    const oneSheet = await catalogueWorkbookToCsv(await workbookBytes({ "Current Support Items": [headerRow] }));
+    assert.match(oneSheet.ok ? "" : oneSheet.issues.join(" "), /no sheet named "Legacy Support Items"/);
+
+    const otherColumns = await catalogueWorkbookToCsv(await workbookBytes({
+      "Current Support Items": [headerRow],
+      "Legacy Support Items": [{ r: 1, cells: WORKBOOK_HEADERS.slice(0, -1).map((header) => ({ s: header })) }],
+    }));
+    assert.match(otherColumns.ok ? "" : otherColumns.issues.join(" "), /different columns/);
+
+    const extra = workbookRow(2, {
+      code: "01_020_0120_1_1", group: { s: "0120" }, unit: "H", quote: "No", start: { n: "20260701" }, end: { n: "99991231" },
+      prices: [{ n: "64.59" }, null, null], flags: ["N", "N", "N", "N", "N"], type: "Price Limited Supports",
+    });
+    extra.cells.push({ s: "stray note" });
+    const stray = await catalogueWorkbookToCsv(await workbookBytes({ "Current Support Items": [headerRow, extra], "Legacy Support Items": [headerRow] }));
+    assert.match(stray.ok ? "" : stray.issues.join(" "), /row 2: has a value in column 22, which has no header/);
+
+    const title = await catalogueWorkbookToCsv(await workbookBytes({
+      "Current Support Items": [{ r: 1, cells: [{ s: "NDIS Support Catalogue 2026-27" }] }, { ...headerRow, r: 2 }],
+      "Legacy Support Items": [headerRow],
+    }));
+    assert.match(title.ok ? "" : title.issues.join(" "), /row 1\) is not the header/);
   });
 });

@@ -62,6 +62,7 @@
     "test:booking-auth": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-call-center-bookings.ts",
     "test:ndis-setup": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ndis-setup.ts",
     "test:care-catalogue": "tsx --test scripts/test-care-catalogue.ts",
+    "catalogue:xlsx-to-csv": "tsx scripts/ndis-catalogue-xlsx-to-csv.ts",
     "test:care-catalogue-emulator": "firebase emulators:exec --only firestore --project demo-bms-security-test \"tsx --import ./scripts/stub-server-only.mjs --import ./scripts/helpers/stub-memory-firebase.mjs --test scripts/test-care-catalogue-emulator.ts\"",
     "test:careplus-accounts": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-careplus-accounts.ts",
     "test:ndis-evidence": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ndis-visit-evidence.ts",

@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { readJsonResponse } from "@/lib/api/read-json-response";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { CatalogueRow } from "@/lib/care-funding/catalogue-import";
+import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
 import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   CATALOGUE_SCHEME_LABELS,
@@ -65,6 +66,12 @@ async function fileToBase64(file: File): Promise<string> {
     binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000));
   }
   return btoa(binary);
+}
+
+/** SHA-256 of a file, worked out in the browser (nothing is uploaded). */
+async function fileSha256(file: File): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 /** "Current Support Items = 998" per line → record. */
@@ -275,7 +282,8 @@ function DateCheck({ authHeaders }: { authHeaders: () => Promise<Record<string, 
           {result.row && (
             <p className="mt-1">
               {result.row.code} · {result.row.name} · unit {result.row.unit ?? "—"} · {result.row.quote ? "quote item" : "not a quote item"} ·
-              NSW {dollars(result.row.prices.NSW)} · {result.row.sheet} row {result.row.sourceRow}
+              National {dollars(result.row.prices.NATIONAL)} · Remote {dollars(result.row.prices.REMOTE)} · Very remote {dollars(result.row.prices.VERY_REMOTE)} ·
+              {" "}{result.row.sheet} row {result.row.sourceRow}
             </p>
           )}
         </div>
@@ -300,7 +308,35 @@ function ImportForm({ busy, limits, onImport }: {
   });
   const [file, setFile] = useState<File | null>(null);
   const [problem, setProblem] = useState("");
+  const [hashing, setHashing] = useState(false);
   const set = (key: keyof typeof form) => (event: { target: { value: string } }) => setForm((current) => ({ ...current, [key]: event.target.value }));
+  const known = knownCatalogueSource(form.sourceWorkbookSha256);
+
+  function fillKnownSource() {
+    const source = NDIS_CATALOGUE_2026_12_09;
+    setForm((current) => ({
+      ...current,
+      label: current.label || source.label,
+      sourceUrl: source.sourceUrl,
+      sourceWorkbookSha256: source.workbookSha256,
+      expectedRowCount: String(source.expectedRowCount),
+      sheetCounts: Object.entries(source.sheetCounts).map(([sheet, rows]) => `${sheet} = ${rows}`).join("\n"),
+    }));
+  }
+
+  async function hashWorkbook(picked: File | null) {
+    if (!picked) return;
+    setProblem("");
+    setHashing(true);
+    try {
+      const hash = await fileSha256(picked);
+      setForm((current) => ({ ...current, sourceWorkbookSha256: hash }));
+    } catch {
+      setProblem("The workbook could not be read in this browser. Type its SHA-256 instead.");
+    } finally {
+      setHashing(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -316,7 +352,7 @@ function ImportForm({ busy, limits, onImport }: {
       sourceFileName: file.name,
       fileBase64: await fileToBase64(file),
       expectedSha256: form.expectedSha256,
-      sourceWorkbookSha256: form.sourceWorkbookSha256.trim() || null,
+      sourceWorkbookSha256: form.sourceWorkbookSha256.trim().toLowerCase(),
       effectiveFrom: form.effectiveFrom,
       effectiveTo: form.effectiveTo || null,
       expectedRowCount: Number(form.expectedRowCount),
@@ -329,9 +365,14 @@ function ImportForm({ busy, limits, onImport }: {
     <form onSubmit={submit} className="space-y-3 rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
       <h3 className="font-semibold text-on-surface">Import the official NDIS support catalogue CSV</h3>
       <p className="text-sm text-on-surface-variant">
-        Use the CSV with every record and its source sheet and row. The import is refused if the file&apos;s SHA-256, row count or sheet counts differ.
+        Use the CSV with every record: Source Sheet and Source Row columns, then the workbook&apos;s own columns as they are (prices in National,
+        Remote and Very Remote; flags Y, N or NA). The import is refused if the file&apos;s SHA-256, row count or sheet counts differ.
         Support at Home has no importer until the official eKit is available.
       </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={quietButtonClass} onClick={fillKnownSource}>Fill in the 9 Dec 2026 source details</button>
+        <span className="text-xs text-on-surface-variant">Workbook SHA-256, 1,017 rows (998 current + 19 legacy). You still choose the dates and the CSV.</span>
+      </div>
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-sm">Version name
           <input required minLength={3} maxLength={120} className={inputClass} value={form.label} onChange={set("label")} placeholder="NDIS support catalogue v1.2 (9 Dec 2026)" />
@@ -348,9 +389,20 @@ function ImportForm({ busy, limits, onImport }: {
         <label className="text-sm">SHA-256 of this CSV (from the source pack)
           <input required pattern="[0-9a-fA-F]{64}" className={`${inputClass} font-mono text-xs`} value={form.expectedSha256} onChange={set("expectedSha256")} />
         </label>
-        <label className="text-sm">SHA-256 of the original workbook (optional)
-          <input pattern="[0-9a-fA-F]{64}" className={`${inputClass} font-mono text-xs`} value={form.sourceWorkbookSha256} onChange={set("sourceWorkbookSha256")} />
-        </label>
+        <div className="space-y-1 text-sm">
+          <label className="block">SHA-256 of the original Excel workbook
+            <input required pattern="[0-9a-fA-F]{64}" className={`${inputClass} font-mono text-xs`} value={form.sourceWorkbookSha256} onChange={set("sourceWorkbookSha256")} />
+          </label>
+          <label className="block text-xs text-on-surface-variant">Or pick the workbook to work it out here (it is not uploaded)
+            <input type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" className="mt-1 block text-xs" disabled={hashing}
+              onChange={(event) => void hashWorkbook(event.target.files?.[0] ?? null)} />
+          </label>
+          {known && (
+            <p className="text-xs text-emerald-700">
+              This is the {known.label}. The import also checks {known.underscoreRows} item numbers plus {known.literalCodes.join(", ")} and the {known.examples.length} verified example rows.
+            </p>
+          )}
+        </div>
         <label className="text-sm">Expected item rows
           <input required type="number" min={1} max={limits.rows} className={inputClass} value={form.expectedRowCount} onChange={set("expectedRowCount")} placeholder="1017" />
         </label>
@@ -378,6 +430,9 @@ function VersionCard({ version, busy, act, authHeaders }: {
 }) {
   const [note, setNote] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+  const [financeReviewer, setFinanceReviewer] = useState("");
+  const [scheduleReviewed, setScheduleReviewed] = useState(false);
+  const [schemaReviewed, setSchemaReviewed] = useState(false);
   const [endDate, setEndDate] = useState("");
   const [reason, setReason] = useState("");
   const [showRows, setShowRows] = useState(false);
@@ -406,12 +461,27 @@ function VersionCard({ version, busy, act, authHeaders }: {
           </div>
         )}
         <div><dt className="inline text-on-surface-variant">File SHA-256: </dt><dd className="inline font-mono text-xs">{version.sourceSha256.slice(0, 16)}…</dd></div>
+        <div><dt className="inline text-on-surface-variant">Workbook SHA-256: </dt><dd className="inline font-mono text-xs">{version.sourceWorkbookSha256 ? `${version.sourceWorkbookSha256.slice(0, 16)}…` : "not recorded"}</dd></div>
+        <div><dt className="inline text-on-surface-variant">Schema: </dt><dd className="inline font-mono text-xs">{version.schemaVersion}</dd></div>
+        <div className="sm:col-span-2 lg:col-span-3">
+          <dt className="inline text-on-surface-variant">Columns BMS does not use (kept in every row): </dt>
+          <dd className="inline">{version.unusedHeaders.join(", ") || "none"}</dd>
+        </div>
         <div><dt className="inline text-on-surface-variant">Rows digest: </dt><dd className="inline font-mono text-xs">{version.digest.slice(0, 16)}…</dd></div>
         <div><dt className="inline text-on-surface-variant">Imported: </dt><dd className="inline">{when(version.importedAt)}{version.importedByEmail ? ` by ${version.importedByEmail}` : ""}</dd></div>
         {version.validation && <div><dt className="inline text-on-surface-variant">Validated: </dt><dd className="inline">{when(version.validation.at)}{version.validation.email ? ` by ${version.validation.email}` : ""}</dd></div>}
-        {version.approval && <div className="sm:col-span-2"><dt className="inline text-on-surface-variant">Approved: </dt><dd className="inline">{when(version.approval.at)}{version.approval.email ? ` by ${version.approval.email}` : ""}: “{version.approval.note}”</dd></div>}
+        {version.approval && <div className="sm:col-span-2"><dt className="inline text-on-surface-variant">Approved: </dt><dd className="inline">{when(version.approval.at)}{version.approval.email ? ` by ${version.approval.email}` : ""}{version.approval.financeReviewer ? `, finance reviewer ${version.approval.financeReviewer}` : ""}: “{version.approval.note}”</dd></div>}
         {version.retired && <div className="sm:col-span-2"><dt className="inline text-on-surface-variant">Retired: </dt><dd className="inline">{when(version.retired.at)}: “{version.retired.reason}”</dd></div>}
       </dl>
+
+      {version.sourceCheck && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">
+          <p className="font-medium">Checked against the {version.sourceCheck.label}</p>
+          <ul className="mt-1 list-disc pl-5">
+            {version.sourceCheck.checks.map((line) => <li key={line}>{line}</li>)}
+          </ul>
+        </div>
+      )}
 
       {version.status === "DRAFT" && (
         <div className="flex flex-wrap items-center gap-2">
@@ -426,14 +496,26 @@ function VersionCard({ version, busy, act, authHeaders }: {
       {version.status === "VALIDATED" && (
         <div className="space-y-2 rounded-lg border border-outline-variant p-3">
           <p className="text-sm font-medium text-on-surface">Finance approval</p>
+          <label className="block text-sm">Finance reviewer
+            <input className={inputClass} value={financeReviewer} maxLength={120} onChange={(event) => setFinanceReviewer(event.target.value)} placeholder="Name and role" />
+          </label>
           <textarea rows={2} className={inputClass} value={note} maxLength={1000} onChange={(event) => setNote(event.target.value)}
-            placeholder="Who reviewed the schedule and schema, and what was checked (at least 10 characters)" />
+            placeholder="What was checked (at least 10 characters)" />
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={scheduleReviewed} onChange={(event) => setScheduleReviewed(event.target.checked)} className="mt-0.5 accent-primary" />
+            <span>Schedule reviewed: the dates ({version.effectiveFrom} to {version.effectiveTo ?? "open"}), prices and units are the official schedule for those dates.</span>
+          </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input type="checkbox" checked={schemaReviewed} onChange={(event) => setSchemaReviewed(event.target.checked)} className="mt-0.5 accent-primary" />
+            <span>Schema compatible: the columns, units and flags read as BMS expects ({version.schemaVersion}), including the columns BMS does not use listed above.</span>
+          </label>
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} className="mt-0.5 accent-primary" />
             <span>Finance reviewed these exact rows (digest <span className="font-mono text-xs">{version.digest.slice(0, 16)}…</span>).</span>
           </label>
-          <button type="button" className={buttonClass} disabled={busy || !confirmed || note.trim().length < 10}
-            onClick={() => void act({ action: "publish", versionId: version.id, digest: version.digest, note }, `${version.label} published.`)}>
+          <button type="button" className={buttonClass}
+            disabled={busy || !confirmed || !scheduleReviewed || !schemaReviewed || financeReviewer.trim().length < 3 || note.trim().length < 10}
+            onClick={() => void act({ action: "publish", versionId: version.id, digest: version.digest, note, financeReviewer, scheduleReviewed, schemaReviewed }, `${version.label} published.`)}>
             Publish
           </button>
         </div>
@@ -551,7 +633,7 @@ function RowsTable({ versionId, headers, authHeaders }: {
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-container-low text-on-surface-variant">
             <tr>
-              {["Source", "Item number", "Name", "Group", "Unit", "Quote", "Dates", "NSW", "Flags", "Problems"].map((label) => (
+              {["Source", "Item number", "Name", "Group", "Unit", "Quote", "Dates", "National", "Remote", "Very remote", "Flags (Y)", "Problems"].map((label) => (
                 <th key={label} scope="col" className="px-3 py-2 font-medium">{label}</th>
               ))}
             </tr>
@@ -575,12 +657,14 @@ function RowsTable({ versionId, headers, authHeaders }: {
                 <td className="px-3 py-2">{row.unit ?? "—"}</td>
                 <td className="px-3 py-2">{row.quote === null ? "—" : row.quote ? "Yes" : "No"}</td>
                 <td className="whitespace-nowrap px-3 py-2">{row.startDate ?? "?"} to {row.endDate ?? "?"}</td>
-                <td className="whitespace-nowrap px-3 py-2">{dollars(row.prices.NSW)}</td>
-                <td className="px-3 py-2">{(Object.keys(FLAG_SHORT) as Array<keyof CatalogueRow["flags"]>).filter((flag) => row.flags[flag]).map((flag) => FLAG_SHORT[flag]).join(", ") || "—"}</td>
+                <td className="whitespace-nowrap px-3 py-2">{dollars(row.prices.NATIONAL)}</td>
+                <td className="whitespace-nowrap px-3 py-2">{dollars(row.prices.REMOTE)}</td>
+                <td className="whitespace-nowrap px-3 py-2">{dollars(row.prices.VERY_REMOTE)}</td>
+                <td className="px-3 py-2">{(Object.keys(FLAG_SHORT) as Array<keyof CatalogueRow["flags"]>).filter((flag) => row.flags[flag] === "Y").map((flag) => FLAG_SHORT[flag]).join(", ") || "—"}</td>
                 <td className="px-3 py-2">{[...(row.quarantined ? ["Quarantined"] : []), ...row.issues, ...row.warnings].join(" ") || "—"}</td>
               </tr>
             ))}
-            {!loading && rows.length === 0 && <tr><td colSpan={10} className="px-3 py-4 text-center text-on-surface-variant">No rows.</td></tr>}
+            {!loading && rows.length === 0 && <tr><td colSpan={12} className="px-3 py-4 text-center text-on-surface-variant">No rows.</td></tr>}
           </tbody>
         </table>
       </div>
