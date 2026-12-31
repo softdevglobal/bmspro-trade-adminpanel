@@ -55,6 +55,15 @@ import {
   KNOWN_AWARDS,
   codeNamespaceIssue,
 } from "@/lib/care-funding/code-types";
+import {
+  NDIS_FUNDING_ARRANGEMENTS,
+  NDIS_FUNDING_LABELS,
+  NDIS_PRICE_REGION_LABELS,
+  parseRateCents,
+  priceNdisService,
+  type NdisPricingResult,
+  type NdisRegistrationOnDate,
+} from "@/lib/care-funding/pricing";
 import { adminDb } from "@/lib/firebase/admin";
 
 /**
@@ -308,6 +317,62 @@ export async function getNdisItemCoverage(day = serviceLocalDate(new Date())): P
   }
 }
 
+const PRICE_CHECK_REGISTRATION: Record<NdisRegistrationOnDate["status"], string> = {
+  registered_for_group: "Chosen in the price check: registered for this group on that date.",
+  not_registered_for_group: "Chosen in the price check: not registered for this group on that date.",
+  unknown: "Chosen in the price check: registration not known.",
+};
+
+const priceCheckSchema = z.object({
+  serviceDate: z.string().trim().max(10),
+  itemCode: z.string().trim().max(64),
+  approvedGroup: z.string().trim().max(4),
+  funding: z.enum(NDIS_FUNDING_ARRANGEMENTS).nullable(),
+  region: z.enum(NDIS_PRICE_REGIONS).nullable(),
+  claimType: z.enum(INTERNAL_CLAIM_TYPES),
+  agreedRate: z.string().max(20),
+  agreementRef: z.string().max(120),
+  quoteRef: z.string().max(120).nullable().optional(),
+  minutes: z.number().finite().nullable().optional(),
+  quantity: z.string().max(20).nullable().optional(),
+  registration: z.enum(["registered_for_group", "not_registered_for_group", "unknown"]),
+});
+
+/**
+ * Price check for the admin page (R01 page 9): runs the pricing engine on the
+ * published catalogue with the details given. Reads only; nothing is saved,
+ * claimed or sent. The registration is chosen by hand here; real claims read
+ * it from the provider's CarePlus record (ndisRegistrationOnDate).
+ */
+export async function priceCatalogueService(body: unknown): Promise<NdisPricingResult> {
+  const parsed = priceCheckSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new CareFundingError(400, "Check the price check details.", null, parsed.error.issues.map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`));
+  }
+  const input = parsed.data;
+  const versions = await listCatalogueVersions();
+  const resolved = resolveCatalogueVersion(versions, "ndis", input.serviceDate);
+  let rows: CatalogueRow[] = [];
+  if (resolved.ok && !codeNamespaceIssue("ndis_support_item", input.itemCode)) {
+    const snap = await versionsRef().doc(resolved.version.id).collection(ROWS_SUBCOLLECTION).where("code", "==", input.itemCode).get();
+    rows = snap.docs.map((doc) => mapRow(doc.id, doc.data()));
+  }
+  return priceNdisService({
+    serviceDate: input.serviceDate,
+    itemCode: input.itemCode,
+    approvedGroup: input.approvedGroup,
+    funding: input.funding,
+    region: input.region,
+    claimType: input.claimType,
+    agreedRateCents: parseRateCents(input.agreedRate),
+    agreementRef: input.agreementRef,
+    quoteRef: input.quoteRef ?? null,
+    minutes: input.minutes ?? null,
+    quantity: input.quantity?.trim() || null,
+    registration: { status: input.registration, reason: PRICE_CHECK_REGISTRATION[input.registration] },
+  }, { versions, rowsFor: (version) => (resolved.ok && version.id === resolved.version.id ? rows : []) });
+}
+
 /** Everything the admin page shows beside the versions: fixed reference data. */
 export function catalogueReference() {
   return {
@@ -320,6 +385,8 @@ export function catalogueReference() {
     })),
     internalServices: INTERNAL_SERVICES,
     claimTypes: INTERNAL_CLAIM_TYPES.map((value) => ({ value, label: INTERNAL_CLAIM_TYPE_LABELS[value] })),
+    fundingArrangements: NDIS_FUNDING_ARRANGEMENTS.map((value) => ({ value, label: NDIS_FUNDING_LABELS[value] })),
+    priceRegions: NDIS_PRICE_REGIONS.map((value) => ({ value, label: NDIS_PRICE_REGION_LABELS[value] })),
     awards: Object.entries(KNOWN_AWARDS).map(([code, label]) => ({ code, label })),
     limits: { fileBytes: CATALOGUE_FILE_MAX_BYTES, rows: CATALOGUE_ROW_MAX },
   };

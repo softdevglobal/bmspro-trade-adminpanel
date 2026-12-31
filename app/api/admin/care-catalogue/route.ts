@@ -10,6 +10,7 @@ import {
   importCatalogueVersion,
   listCatalogueRows,
   listCatalogueVersions,
+  priceCatalogueService,
   publishCatalogueVersion,
   resolveCatalogueServiceDate,
   retireCatalogueVersion,
@@ -115,6 +116,9 @@ export async function POST(request: Request) {
         });
       case "retire":
         return respond({ ok: true, version: await retireCatalogueVersion(actor, versionId(body.versionId), textField(body, "reason")) });
+      case "price":
+        // Read only: runs the pricing engine on the published catalogue. Nothing is saved.
+        return respond({ ok: true, result: await priceCatalogueService(rest) });
       case "discard":
         await discardCatalogueVersion(actor, versionId(body.versionId));
         return respond({ ok: true });

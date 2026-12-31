@@ -33,6 +33,14 @@ import {
   type CatalogueVersion,
 } from "@/lib/care-funding/catalogue-versions";
 import { catalogueWorkbookToCsv } from "@/lib/care-funding/catalogue-workbook";
+import {
+  ndisRegistrationOnDate,
+  parseRateCents,
+  priceNdisService,
+  type NdisPricingInput,
+  type NdisPricingResult,
+} from "@/lib/care-funding/pricing";
+import type { CareSchemeSummary } from "@/lib/ndis/care-schemes";
 import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
 import { catalogueExportBlockers, externalClaimType, type ClaimTemplate } from "@/lib/care-funding/claim-templates";
 import {
@@ -875,5 +883,165 @@ describe("workbook → import CSV", () => {
       "Legacy Support Items": [headerRow],
     }));
     assert.match(title.ok ? "" : title.issues.join(" "), /row 1\) is not the header/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// R01 page 9: NDIS pricing engine (C03, CQA08–CQA09)
+// ---------------------------------------------------------------------------
+
+describe("NDIS pricing engine (R01 page 9)", () => {
+  const dec = importOk([
+    ...BASE,
+    { row: 9, code: "05_221203111_0103_1_1", name: "Low cost assistive technology", group: "0103", unit: "E", price: "1.00", type: "Unit Price = $1" },
+    { row: 10, code: "01_011_0107_1_1", name: "Self-care weekday daytime (no remote price)", group: "0107", unit: "H", price: "70.00", remote: "", veryRemote: "" },
+  ]);
+  const version = published(dec, { id: "ndis-dec", label: "Dec catalogue" });
+  const catalogue = { versions: [version], rowsFor: () => dec.rows };
+  const registered = { status: "registered_for_group", reason: "Registered (test)." } as const;
+  const base: NdisPricingInput = {
+    serviceDate: "2026-12-15", itemCode: "01_020_0120_1_1", approvedGroup: "0120", funding: "plan_managed", region: "NATIONAL",
+    claimType: "STANDARD", agreedRateCents: 6000, agreementRef: "SA-2026-001", minutes: 90, registration: registered,
+  };
+  const price = (over: Partial<NdisPricingInput> = {}, cat: Parameters<typeof priceNdisService>[1] = catalogue) => priceNdisService({ ...base, ...over }, cat);
+  const ok = (result: NdisPricingResult) => {
+    assert.equal(result.ok, true, result.ok ? "" : `${result.code}: ${result.message}`);
+    return result as Extract<NdisPricingResult, { ok: true }>;
+  };
+  const held = (result: NdisPricingResult, code: string, pattern: RegExp) => {
+    assert.equal(result.ok, false, "expected a hold");
+    if (result.ok) return;
+    assert.equal(result.code, code, result.message);
+    assert.match(result.message, pattern);
+  };
+
+  it("prices 90 minutes at an agreed $60/h as exactly $90.00 under the $64.59 national limit (CQA09)", () => {
+    const plan = ok(price());
+    assert.equal(plan.amountCents, 9000);
+    assert.equal(plan.capCents, 6459);
+    assert.equal(plan.capApplied, true);
+    assert.equal(plan.calculation, "1.5 h (90 min) × $60.00 = $90.00");
+    assert.deepEqual([plan.row.sheet, plan.row.sourceRow, plan.version.id], ["Current Support Items", 4, "ndis-dec"]);
+    assert.match(plan.notes.join(" "), /no GST/);
+    assert.equal(ok(price({ funding: "ndia_managed" })).amountCents, 9000);
+  });
+
+  it("blocks $70/h where the limit applies, as one price exception, and never changes the agreement", () => {
+    for (const funding of ["plan_managed", "ndia_managed"] as const) {
+      held(price({ funding, agreedRateCents: 7000 }), "RATE_OR_UNIT_INVALID", /\$70\.00\/H is above the National price limit \$64\.59\/H.*agreement is not changed/);
+    }
+    assert.equal(ok(price({ agreedRateCents: 6459, minutes: 60 })).amountCents, 6459, "a rate equal to the limit is allowed");
+  });
+
+  it("self-managed uses the agreed rate; the limit is not applied automatically", () => {
+    const self = ok(price({ funding: "self_managed", agreedRateCents: 7000, registration: { status: "unknown", reason: "Not known." } }));
+    assert.equal(self.amountCents, 10500);
+    assert.equal(self.capApplied, false);
+    assert.equal(self.capCents, 6459);
+    assert.match(self.notes.join(" "), /not applied automatically/);
+  });
+
+  it("uses the region's own limit and never assumes National (CQA08)", () => {
+    held(price({ region: null }), "PRICING_INPUT_MISSING", /never assumes National/);
+    const remote = ok(price({ itemCode: "01_004_0107_1_1", approvedGroup: "0107", region: "REMOTE", agreedRateCents: 9000, minutes: 60 }));
+    assert.deepEqual([remote.capCents, remote.amountCents], [9202, 9000]);
+    held(price({ itemCode: "01_004_0107_1_1", approvedGroup: "0107", region: "NATIONAL", agreedRateCents: 9000, minutes: 60 }), "RATE_OR_UNIT_INVALID", /above the National price limit \$65\.73/);
+    held(price({ itemCode: "01_011_0107_1_1", approvedGroup: "0107", region: "REMOTE", agreedRateCents: 6000 }), "RATE_OR_UNIT_INVALID", /no Remote price.*never \$0.*not used/);
+  });
+
+  it("follows the quote, no price and $1 unit rules; a missing price is never zero", () => {
+    held(price({ itemCode: "01_021_0120_1_1", minutes: null, quantity: "2", agreedRateCents: 4500 }), "RATE_OR_UNIT_INVALID", /quote item: give the approved quote/);
+    const quote = ok(price({ itemCode: "01_021_0120_1_1", minutes: null, quantity: "2", agreedRateCents: 4500, quoteRef: "Q-77", claimType: "QUOTABLE" }));
+    assert.deepEqual([quote.amountCents, quote.capCents, quote.capApplied], [9000, null, false]);
+    assert.match(quote.notes.join(" "), /approved quote Q-77; the catalogue has no price limit/);
+    held(price({ itemCode: "Bereavement", approvedGroup: "0120" }), "PRICING_INPUT_MISSING", /no registration group/);
+
+    const unitOne = { itemCode: "05_221203111_0103_1_1", approvedGroup: "0103", minutes: null, agreedRateCents: 100 } as const;
+    const at = ok(price({ ...unitOne, quantity: "1234.56" }));
+    assert.deepEqual([at.amountCents, at.capCents, at.quantityText], [123456, 100, "1234.56 E"]);
+    held(price({ ...unitOne, quantity: "10", agreedRateCents: 101 }), "RATE_OR_UNIT_INVALID", /above the National price limit \$1\.00\/E/);
+    held(price({ ...unitOne, quantity: "1.234" }), "RATE_OR_UNIT_INVALID", /dollar amount/);
+    held(price({ itemCode: "04_049_0104_1_1", approvedGroup: "0104", minutes: null, quantity: "1.5", agreedRateCents: 73580 }), "RATE_OR_UNIT_INVALID", /whole number of units/);
+    assert.equal(ok(price({ itemCode: "04_049_0104_1_1", approvedGroup: "0104", minutes: null, quantity: "1", agreedRateCents: 73580 })).amountCents, 73580);
+  });
+
+  it("holds January services until the final schedule is published; a new January item without a source is unpublished (CQA07)", () => {
+    assert.equal(ok(price({ serviceDate: "2026-12-31" })).amountCents, 9000);
+    held(price({ serviceDate: "2027-01-01" }), "PRICE_CATALOGUE_STALE", /Old rates are not carried over/);
+    const closed = { ...version, effectiveTo: "2026-12-31" };
+    held(price({ serviceDate: "2027-01-05" }, { versions: [closed], rowsFor: () => dec.rows }), "PRICE_CATALOGUE_UNPUBLISHED", /No published NDIS catalogue covers 2027-01-05/);
+    const jan = importOk([{ row: 2, code: "01_020_0120_1_1", name: "House cleaning", group: "0120", unit: "H", price: "66.10", start: "2027-01-01", end: "2027-06-30" }]);
+    const january = published(jan, { id: "ndis-jan", label: "Jan catalogue", effectiveFrom: "2027-01-01" });
+    const both = { versions: [closed, january], rowsFor: (item: CatalogueVersion) => (item.id === "ndis-jan" ? jan.rows : dec.rows) };
+    assert.equal(ok(price({ serviceDate: "2027-01-05", agreedRateCents: 6610 }, both)).version.id, "ndis-jan");
+    held(price({ serviceDate: "2027-01-05", itemCode: "01_019_0120_1_1" }, both), "PRICE_CATALOGUE_UNPUBLISHED", /01_019_0120_1_1 has no row for 2027-01-05 in "Jan catalogue"/);
+  });
+
+  it("checks the registration on the service date for NDIA-managed; plan-managed is priced with the registration noted", () => {
+    held(price({ funding: "ndia_managed", registration: { status: "unknown", reason: "Not reported." } }), "SCOPE_NOT_AUTHORISED", /registered for 0120 on 2026-12-15\. Not reported\./);
+    held(price({ funding: "ndia_managed", registration: { status: "not_registered_for_group", reason: "Expired." } }), "SCOPE_NOT_AUTHORISED", /Expired/);
+    const plan = ok(price({ registration: { status: "not_registered_for_group", reason: "Not on the registration." } }));
+    assert.equal(plan.registration, "not_registered_for_group");
+    assert.equal(plan.capCents, 6459, "same limit: no blanket percentage is taken off");
+    assert.match(plan.notes.join(" "), /Not on the registration/);
+    held(price({ approvedGroup: "0107" }), "SCOPE_NOT_AUTHORISED", /belongs to group 0120; the participant's approved service is under 0107/);
+  });
+
+  it("reads the registration on the date from the CarePlus record, strictly", () => {
+    const scheme = (over: Partial<CareSchemeSummary> = {}): CareSchemeSummary[] => [{
+      scheme: "ndis", enabled: true, deactivated: false, registrationStatus: "registered", registrationId: "4-1234",
+      effectiveFrom: "2026-01-01", effectiveTo: "2026-12-31", registrationChecked: true, workflowChecked: false,
+      napsServiceId: "", registeredScope: ["0120"], ...over,
+    }];
+    assert.equal(ndisRegistrationOnDate(scheme(), "0120", "2026-12-15").status, "registered_for_group");
+    assert.match(ndisRegistrationOnDate(scheme(), "0120", "2027-01-02").reason, /ended on 2026-12-31/);
+    assert.match(ndisRegistrationOnDate(scheme(), "0120", "2025-12-31").reason, /starts on 2026-01-01/);
+    assert.equal(ndisRegistrationOnDate(scheme(), "0107", "2026-12-15").status, "not_registered_for_group");
+    assert.equal(ndisRegistrationOnDate(scheme({ registeredScope: [] }), "0120", "2026-12-15").status, "unknown");
+    assert.equal(ndisRegistrationOnDate(scheme({ registrationChecked: false }), "0120", "2026-12-15").status, "unknown");
+    assert.equal(ndisRegistrationOnDate(scheme({ effectiveTo: "" }), "0120", "2026-12-15").status, "unknown");
+    assert.equal(ndisRegistrationOnDate(scheme({ registrationStatus: "suspended" }), "0120", "2026-12-15").status, "not_registered_for_group");
+    assert.equal(ndisRegistrationOnDate(scheme({ registrationStatus: "not_required" }), "0120", "2026-12-15").status, "not_registered_for_group");
+    assert.equal(ndisRegistrationOnDate(scheme({ deactivated: true }), "0120", "2026-12-15").status, "not_registered_for_group");
+    assert.equal(ndisRegistrationOnDate(null, "0120", "2026-12-15").status, "unknown");
+    assert.equal(ndisRegistrationOnDate([], "0120", "2026-12-15").status, "unknown");
+  });
+
+  it("checks the claim reason against the item flag; the flag is necessary, never sufficient", () => {
+    const personal = { itemCode: "01_004_0107_1_1", approvedGroup: "0107", agreedRateCents: 6000 } as const;
+    held(price({ ...personal, claimType: "PROVIDER_TRAVEL" }), "CLAIM_REASON_NOT_ALLOWED", /allows "Provider travel", but its claim rules \(R01 page 10\)/);
+    held(price({ ...personal, claimType: "NDIA_REQUESTED_REPORT" }), "CLAIM_REASON_NOT_ALLOWED", /catalogue flag is N\)/);
+    held(price({ ...personal, claimType: "IRREGULAR_SIL" }), "CLAIM_REASON_NOT_ALLOWED", /catalogue flag is NA\)/);
+    held(price({ claimType: "QUOTABLE" }), "CLAIM_REASON_NOT_ALLOWED", /not a quote item/);
+    held(price({ claimType: "LEGACY_OTHER" }), "CLAIM_REASON_NOT_ALLOWED", /never falls back/);
+  });
+
+  it("keeps time exact: whole minutes, one unit form, and no rounding without an approved rule", () => {
+    held(price({ agreedRateCents: 6459, minutes: 50 }), "RATE_OR_UNIT_INVALID", /not a whole number of cents.*rounding rule/);
+    const fifty = ok(price({ minutes: 50 }));
+    assert.deepEqual([fifty.amountCents, fifty.quantityText], [5000, "50/60 h (50 min)"]);
+    for (const minutes of [0, 90.5, 1441, -30]) held(price({ minutes }), "RATE_OR_UNIT_INVALID", /whole number from 1 to 1440/);
+    held(price({ minutes: null, quantity: "1.5" }), "RATE_OR_UNIT_INVALID", /actual minutes only/);
+    held(price({ itemCode: "04_049_0104_1_1", approvedGroup: "0104", minutes: 60, agreedRateCents: 73580 }), "RATE_OR_UNIT_INVALID", /give the quantity, not minutes/);
+  });
+
+  it("holds missing inputs and catalogues that are not signed or not readable", () => {
+    held(price({ agreementRef: " " }), "PRICING_INPUT_MISSING", /signed service agreement/);
+    held(price({ agreedRateCents: null }), "PRICING_INPUT_MISSING", /agreed rate/);
+    held(price({ agreedRateCents: 0 }), "PRICING_INPUT_MISSING", /agreed rate/);
+    held(price({ funding: null }), "PRICING_INPUT_MISSING", /how the participant's NDIS plan is managed/);
+    held(price({ serviceDate: "15/12/2026" }), "SERVICE_DATE_INVALID", /YYYY-MM-DD/);
+    held(price({ itemCode: "0120" }), "PRICING_INPUT_MISSING", /registration group/i);
+    held(price({}, { versions: [{ ...version, approval: null }], rowsFor: () => dec.rows }), "PRICE_CATALOGUE_MISMATCH", /no finance approval/);
+    held(price({}, { versions: [{ ...version, schemaVersion: "ndis-support-catalogue-csv.v1" }], rowsFor: () => dec.rows }), "PRICE_CATALOGUE_MISMATCH", /does not price/);
+    held(price({}, { versions: [version, { ...version, id: "ndis-copy" }], rowsFor: () => dec.rows }), "PRICE_CATALOGUE_MISMATCH", /More than one published version/);
+    held(price({}, { versions: [], rowsFor: () => [] }), "PRICE_CATALOGUE_UNPUBLISHED", /No published NDIS catalogue/);
+  });
+
+  it("reads agreed rates as whole cents only", () => {
+    assert.equal(parseRateCents("60"), 6000);
+    assert.equal(parseRateCents("$64.59"), 6459);
+    assert.equal(parseRateCents("1,234.5"), 123450);
+    for (const bad of ["64.599", "-1", "", "abc", "$"]) assert.equal(parseRateCents(bad), null, bad);
   });
 });

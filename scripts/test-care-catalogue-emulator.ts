@@ -135,6 +135,26 @@ describe("care catalogue store on the Firestore emulator", () => {
     assert.equal(!group.ok && group.code, "PRICE_CATALOGUE_MISMATCH");
   });
 
+  it("prices a service through the admin price check on the published catalogue, and holds what it must (R01 page 9)", async () => {
+    const check = {
+      serviceDate: "2026-12-31", itemCode: "01_020_0120_1_1", approvedGroup: "0120", funding: "plan_managed", region: "NATIONAL",
+      claimType: "STANDARD", agreedRate: "$60.00", agreementRef: "SA-TEST-1", minutes: 90, registration: "registered_for_group",
+    };
+    const priced = await server.priceCatalogueService(check);
+    assert.equal(priced.ok && priced.amountCents, 9000);
+    assert.equal(priced.ok && priced.capCents, 6459);
+    assert.equal(priced.ok && priced.version.id, dec);
+    const capped = await server.priceCatalogueService({ ...check, agreedRate: "70" });
+    assert.equal(!capped.ok && capped.code, "RATE_OR_UNIT_INVALID");
+    const january = await server.priceCatalogueService({ ...check, serviceDate: "2027-01-01" });
+    assert.equal(!january.ok && january.code, "PRICE_CATALOGUE_STALE");
+    const ndia = await server.priceCatalogueService({ ...check, funding: "ndia_managed", registration: "unknown" });
+    assert.equal(!ndia.ok && ndia.code, "SCOPE_NOT_AUTHORISED");
+    const linen = await server.priceCatalogueService({ ...check, itemCode: "01_021_0120_1_1", minutes: null, quantity: "1" });
+    assert.match(!linen.ok ? linen.message : "", /approved quote/);
+    await refused(server.priceCatalogueService({ ...check, funding: "private" }), 400, /price check details/);
+  });
+
   it("publishes the January schedule only after December gets its end date", async () => {
     const draft = await server.importCatalogueVersion(ADMIN, importBody(JAN_ROWS, { label: "January catalogue", effectiveFrom: "2027-01-01" }));
     jan = draft.id;

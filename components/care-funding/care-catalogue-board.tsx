@@ -6,6 +6,7 @@ import { readJsonResponse } from "@/lib/api/read-json-response";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { CatalogueRow } from "@/lib/care-funding/catalogue-import";
 import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
+import type { NdisPricingResult, NdisRegistrationOnDate } from "@/lib/care-funding/pricing";
 import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   CATALOGUE_SCHEME_LABELS,
@@ -26,6 +27,8 @@ type Reference = {
   namespaces: Array<{ namespace: string; label: string; exported: boolean }>;
   internalServices: Array<{ code: string; label: string; ndisGroups: string[] }>;
   claimTypes: Array<{ value: string; label: string }>;
+  fundingArrangements: Array<{ value: string; label: string }>;
+  priceRegions: Array<{ value: string; label: string }>;
   awards: Array<{ code: string; label: string }>;
   limits: { fileBytes: number; rows: number };
 };
@@ -195,6 +198,7 @@ export function CareCatalogueBoard() {
       {message && <div role="status" className="rounded-xl border border-primary/20 bg-primary-fixed px-4 py-3 text-sm text-on-primary-fixed-variant">{message}</div>}
 
       <DateCheck authHeaders={authHeaders} />
+      {reference && <PriceCheck authHeaders={authHeaders} reference={reference} />}
 
       <section aria-label="Catalogue versions" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -286,6 +290,138 @@ function DateCheck({ authHeaders }: { authHeaders: () => Promise<Record<string, 
               {" "}{result.row.sheet} row {result.row.sourceRow}
             </p>
           )}
+        </div>
+      ) : (
+        <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          <p className="font-semibold">Held: {result.code}</p>
+          <p>{result.message}</p>
+        </div>
+      ))}
+    </form>
+  );
+}
+
+const REGISTRATION_CHOICES: Array<{ value: NdisRegistrationOnDate["status"]; label: string }> = [
+  { value: "registered_for_group", label: "Registered for this group on that date" },
+  { value: "not_registered_for_group", label: "Not registered for this group" },
+  { value: "unknown", label: "Not known" },
+];
+
+/** R01 page 9: try the pricing rules on the published catalogue. Reads only. */
+function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Record<string, string>>; reference: Reference }) {
+  const [form, setForm] = useState({
+    serviceDate: "", itemCode: "", approvedGroup: "", funding: "", region: "", claimType: "STANDARD",
+    agreedRate: "", agreementRef: "", quoteRef: "", minutes: "", quantity: "", registration: "unknown",
+  });
+  const [result, setResult] = useState<NdisPricingResult | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [error, setError] = useState("");
+  const set = (key: keyof typeof form) => (event: { target: { value: string } }) => setForm((current) => ({ ...current, [key]: event.target.value }));
+
+  async function check(event: FormEvent) {
+    event.preventDefault();
+    setChecking(true);
+    setError("");
+    setResult(null);
+    try {
+      const minutes = form.minutes.trim();
+      const response = await fetch(API, {
+        method: "POST",
+        headers: { ...(await authHeaders()), "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "price",
+          serviceDate: form.serviceDate,
+          itemCode: form.itemCode.trim(),
+          approvedGroup: form.approvedGroup,
+          funding: form.funding || null,
+          region: form.region || null,
+          claimType: form.claimType,
+          agreedRate: form.agreedRate,
+          agreementRef: form.agreementRef,
+          quoteRef: form.quoteRef.trim() || null,
+          minutes: minutes ? Number(minutes) : null,
+          quantity: form.quantity.trim() || null,
+          registration: form.registration,
+        }),
+      });
+      const data = await readJsonResponse<ApiResult & { result: NdisPricingResult }>(response);
+      if (!response.ok || !data.ok) throw new Error([data.error, ...(data.issues ?? [])].filter(Boolean).join(" ") || "Could not run the price check.");
+      setResult(data.result);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not run the price check.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return (
+    <form onSubmit={check} className="space-y-3 rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
+      <h2 className="font-display text-lg font-semibold text-on-surface">NDIS price check</h2>
+      <p className="text-sm text-on-surface-variant">
+        Try the pricing rules on the published catalogue. Nothing is saved, claimed or sent. Anything missing or unclear is held, never guessed.
+      </p>
+      <div className="grid gap-3 md:grid-cols-4">
+        <label className="text-sm">Service date (local)
+          <input type="date" required className={inputClass} value={form.serviceDate} onChange={set("serviceDate")} />
+        </label>
+        <label className="text-sm">Item number
+          <input required className={inputClass} value={form.itemCode} maxLength={64} placeholder="01_020_0120_1_1" onChange={set("itemCode")} />
+        </label>
+        <label className="text-sm">Approved group
+          <select required className={inputClass} value={form.approvedGroup} onChange={set("approvedGroup")}>
+            <option value="">Choose…</option>
+            {NDIS_GROUPS.map((group) => <option key={group.code} value={group.code}>{group.code} · {group.label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">Claim reason
+          <select className={inputClass} value={form.claimType} onChange={set("claimType")}>
+            {reference.claimTypes.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">Plan managed by
+          <select className={inputClass} value={form.funding} onChange={set("funding")}>
+            <option value="">Not set</option>
+            {reference.fundingArrangements.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">Price region
+          <select className={inputClass} value={form.region} onChange={set("region")}>
+            <option value="">Not set</option>
+            {reference.priceRegions.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm md:col-span-2">Provider registration
+          <select className={inputClass} value={form.registration} onChange={set("registration")}>
+            {REGISTRATION_CHOICES.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}
+          </select>
+        </label>
+        <label className="text-sm">Agreed rate per unit ($)
+          <input className={inputClass} value={form.agreedRate} inputMode="decimal" maxLength={20} placeholder="60.00" onChange={set("agreedRate")} />
+        </label>
+        <label className="text-sm">Service agreement reference
+          <input className={inputClass} value={form.agreementRef} maxLength={120} onChange={set("agreementRef")} />
+        </label>
+        <label className="text-sm">Actual minutes (hourly items)
+          <input className={inputClass} value={form.minutes} inputMode="numeric" maxLength={5} placeholder="90" onChange={set("minutes")} />
+        </label>
+        <label className="text-sm">Quantity (other units)
+          <input className={inputClass} value={form.quantity} inputMode="decimal" maxLength={20} onChange={set("quantity")} />
+        </label>
+        <label className="text-sm md:col-span-2">Approved quote reference (quote items)
+          <input className={inputClass} value={form.quoteRef} maxLength={120} onChange={set("quoteRef")} />
+        </label>
+      </div>
+      <button type="submit" className={buttonClass} disabled={checking}>{checking ? "Checking…" : "Check price"}</button>
+      {error && <p role="alert" className="text-sm text-error">{error}</p>}
+      {result && (result.ok ? (
+        <div role="status" className="space-y-1 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+          <p className="font-semibold">{dollars(result.amountCents)} · {result.calculation}</p>
+          <p>
+            Price limit ({reference.priceRegions.find((item) => item.value === result.region)?.label ?? result.region}): {result.capCents === null ? "none in the catalogue" : `${dollars(result.capCents)}/${result.unit}`}
+            {" · "}{result.capApplied ? "applied" : "not applied"}
+          </p>
+          <p>{result.row.code} · {result.row.name} · {result.row.sheet} row {result.row.sourceRow} · {result.version.label}</p>
+          {result.notes.map((note) => <p key={note}>{note}</p>)}
         </div>
       ) : (
         <div role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
