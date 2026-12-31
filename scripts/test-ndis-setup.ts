@@ -171,6 +171,33 @@ describe("Public catalogue for the mobile app", () => {
     assert.equal(payload.groups.find((group) => group.code === "0120")?.releaseStateLabel, "Pilot workflow");
   });
 
+  it("gives every group its workflow to validate (R01 pages 6–7)", () => {
+    for (const group of NDIS_GROUPS) assert.ok(group.validateWorkflow.length > 5, `${group.code} has a workflow to validate`);
+    assert.equal(getNdisGroup("0114")?.validateWorkflow, "Nursing plan, RN/EN scope, signed chart");
+    assert.equal(getNdisGroup("0137")?.validateWorkflow, "Separate registration/security gate");
+    assert.equal(getNdisGroup("0127")?.releaseState, "individual_review", "plan management stays individual review, never on by default");
+    const payload = ndisCataloguePayload(true);
+    assert.equal(payload.groups.find((group) => group.code === "0108")?.validateWorkflow, "Journey and eligible units");
+  });
+
+  it("sends item coverage per group: unknown before a catalogue is published, zero means no item code", () => {
+    const none = ndisCataloguePayload(true);
+    assert.equal(none.itemCatalogue, null);
+    assert.equal(none.groups[0].catalogueItems, null);
+    assert.match(none.groups[0].coverageNote, /not published/);
+
+    const payload = ndisCataloguePayload(true, {
+      versionId: "ndis-0123456789abcdef", label: "NDIS support catalogue v1.2", effectiveFrom: "2026-07-01", effectiveTo: null,
+      counts: { "0107": 12, "0120": 4 },
+    });
+    assert.deepEqual(payload.itemCatalogue, { label: "NDIS support catalogue v1.2", effectiveFrom: "2026-07-01", effectiveTo: null });
+    const byCode = new Map(payload.groups.map((group) => [group.code, group]));
+    assert.equal(byCode.get("0120")?.catalogueItems, 4);
+    assert.equal(byCode.get("0101")?.catalogueItems, 0);
+    assert.match(byCode.get("0101")?.coverageNote ?? "", /No item in the NDIS support catalogue.*separate payment process/);
+    assert.match(byCode.get("0137")?.coverageNote ?? "", /no item code is made up/);
+  });
+
   it("carries the choices, 0127 wording and note limits the app validates against", () => {
     const payload = ndisCataloguePayload(true);
     assert.deepEqual(payload.registrationStatuses.map((row) => row.value), [...NDIS_REGISTRATION_STATUSES]);
@@ -712,6 +739,7 @@ describe("NDIS registration from CarePlus schemes", () => {
       registrationChecked: true,
       workflowChecked: true,
       napsServiceId: "",
+      registeredScope: [],
       ...overrides,
     };
   }
@@ -779,6 +807,37 @@ describe("NDIS registration from CarePlus schemes", () => {
     );
     assert.equal(lapsed.changed, true);
     assert.equal(lapsed.scope.status, "pending_review");
+  });
+
+  it("reads only real group codes from the NDIS registered scope", () => {
+    const parsed = parseCareSchemeSummaries([
+      { scheme: "ndis", registrationStatus: "registered", registeredScope: ["0120", "120", "Household tasks", "0120", "0199", "0107"] },
+      { scheme: "sah", registrationStatus: "registered", registeredScope: ["0120"] },
+    ]);
+    assert.deepEqual(parsed?.find((row) => row.scheme === "ndis")?.registeredScope, ["0107", "0120"]);
+    assert.deepEqual(parsed?.find((row) => row.scheme === "sah")?.registeredScope, []);
+    assert.deepEqual(parseCareSchemeSummaries([{ scheme: "ndis", registrationStatus: "registered" }])?.[0].registeredScope, []);
+  });
+
+  it("holds a group that is not on the registration; no recorded groups never holds", () => {
+    const onCertificate = computeNdisStatusRows(activeSetup([ndis({ registeredScope: ["0107", "0120"] })]), ENTITLED, DAY);
+    assert.equal(onCertificate.find((row) => row.key === "group:0120")?.state, "active");
+
+    const rows = computeNdisStatusRows(activeSetup([ndis({ registeredScope: ["0107"] })]), ENTITLED, DAY);
+    const group = rows.find((row) => row.key === "group:0120");
+    assert.equal(group?.state, "hold");
+    assert.equal(group?.stateLabel, "Not on registration");
+    assert.match(group?.reason ?? "", /registered groups: 0107/);
+    assert.match(group?.reason ?? "", /Ordinary Trade jobs keep working/);
+    assert.deepEqual(ndisScopeOptions(rows), [], "no visit can be scoped to a group off the certificate");
+    assert.equal(rows.find((row) => row.key === "ordinary")?.state, "available");
+
+    assert.equal(computeNdisStatusRows(activeSetup([ndis({ registeredScope: [] })]), ENTITLED, DAY)
+      .find((row) => row.key === "group:0120")?.state, "active", "groups not recorded yet never hold");
+    assert.equal(computeNdisStatusRows(activeSetup([ndis({ registrationStatus: "applying", registeredScope: ["0107"] })]), ENTITLED, DAY)
+      .find((row) => row.key === "group:0120")?.state, "active", "only a granted registration's groups are compared");
+    assert.equal(computeNdisStatusRows(activeSetup(null), ENTITLED, DAY)
+      .find((row) => row.key === "group:0120")?.state, "active", "an older CarePlus never holds");
   });
 
   it("only shows the registration row once CarePlus has reported schemes", () => {

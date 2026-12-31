@@ -12,6 +12,7 @@ import {
   type NdisSetupRecord,
   type NdisSetupStep,
 } from "@/lib/ndis/types";
+import type { NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -27,6 +28,7 @@ type View = {
   progress: NdisProgress;
   resumeStep: NdisSetupStep;
   entitlement: NdisEntitlement;
+  itemCoverage?: NdisItemCoverage | null;
 };
 
 const STEPS: { key: NdisSetupStep; label: string; icon: string }[] = [
@@ -402,6 +404,7 @@ export function NdisSetupBoard() {
               mode="setup"
               value={draft}
               disabled={busy}
+              coverage={view.itemCoverage ?? null}
               onChange={(next) => {
                 setDraft(next);
                 setDirty(true);

@@ -7,6 +7,8 @@
  * Pure: safe on client and server.
  */
 
+import { isNdisGroupCode } from "@/lib/ndis/catalogue";
+
 export const CARE_SCHEMES = ["ndis", "sah", "private"] as const;
 export type CareScheme = (typeof CARE_SCHEMES)[number];
 
@@ -36,6 +38,12 @@ export type CareSchemeSummary = {
   registrationChecked: boolean;
   workflowChecked: boolean;
   napsServiceId: string;
+  /**
+   * NDIS only: the registration group codes on the certificate, as recorded
+   * in CarePlus. Empty means not recorded (or an older CarePlus), which never
+   * holds a group.
+   */
+  registeredScope: string[];
 };
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
@@ -73,6 +81,9 @@ export function parseCareSchemeSummaries(raw: unknown): CareSchemeSummary[] | nu
       registrationChecked: row.registrationChecked === true,
       workflowChecked: row.workflowChecked === true,
       napsServiceId: text(row.napsServiceId, 40),
+      registeredScope: scheme === "ndis" && Array.isArray(row.registeredScope)
+        ? [...new Set(row.registeredScope.filter(isNdisGroupCode))].sort()
+        : [],
     });
   }
   return CARE_SCHEMES.flatMap((scheme) => (found.has(scheme) ? [found.get(scheme)!] : []));
@@ -163,4 +174,20 @@ export function careSchemeState(
     return state("workflow_unchecked", "Workflow not checked", `The CarePlus team has not confirmed the ${name} workflow for your services yet.`);
   }
   return state("ready", "Ready", `${name} registration and workflow are checked.`, false, true);
+}
+
+/**
+ * Why an NDIS group is held because it is not on the registration, or null.
+ * Only applies when CarePlus reports a granted (registered) NDIS registration
+ * with its groups recorded: not reported, not recorded or an empty group list
+ * never holds anything.
+ */
+export function ndisGroupScopeIssue(
+  schemes: readonly CareSchemeSummary[] | null | undefined,
+  code: string,
+): string | null {
+  const entry = schemes?.find((row) => row.scheme === "ndis");
+  if (!entry || entry.registrationStatus !== "registered" || entry.registeredScope.length === 0) return null;
+  if (entry.registeredScope.includes(code)) return null;
+  return `${code} is not on the NDIS registration recorded in CarePlus (registered groups: ${entry.registeredScope.join(", ")}).`;
 }

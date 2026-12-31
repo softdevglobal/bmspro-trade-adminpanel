@@ -11,6 +11,7 @@ import {
   NDIS_ITEM_FLAGS,
   NDIS_PRICE_REGIONS,
   NDIS_UNITS,
+  catalogueGroupCounts,
   importNdisCatalogueCsv,
   verifyCatalogueReadback,
   type CatalogueRow,
@@ -25,16 +26,19 @@ import {
   closeBlocker,
   discardBlocker,
   isCatalogueDate,
+  ndisItemCoverage,
   publishBlocker,
   resolveCatalogueRow,
   resolveCatalogueVersion,
   retireBlocker,
+  serviceLocalDate,
   validateBlocker,
   type CatalogueActorStamp,
   type CatalogueHoldCode,
   type CatalogueScheme,
   type CatalogueState,
   type CatalogueVersion,
+  type NdisItemCoverage,
 } from "@/lib/care-funding/catalogue-versions";
 import { CLAIM_TEMPLATES } from "@/lib/care-funding/claim-templates";
 import {
@@ -126,6 +130,7 @@ export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVe
     quarantinedCount: count(data.quarantinedCount),
     warningCount: count(data.warningCount),
     blankLines: count(data.blankLines),
+    groupCounts: counts(data.groupCounts),
     expectedRowCount: count(data.expectedRowCount),
     expectedSheetCounts: data.expectedSheetCounts ? counts(data.expectedSheetCounts) : null,
     note: text(data.note),
@@ -263,6 +268,20 @@ export async function resolveCatalogueServiceDate(input: { scheme: CatalogueSche
   return { ok: true as const, version: row.version, row: row.row };
 }
 
+/**
+ * Item coverage per NDIS registration group from the catalogue in force
+ * today (Sydney). Null when none is published. Never throws: coverage is
+ * information only, so a read failure must not break signup or setup.
+ */
+export async function getNdisItemCoverage(day = serviceLocalDate(new Date())): Promise<NdisItemCoverage | null> {
+  try {
+    return ndisItemCoverage(await listCatalogueVersions(), day);
+  } catch (error) {
+    console.error("[care-catalogue] coverage read failed:", error instanceof Error ? error.name : "unknown");
+    return null;
+  }
+}
+
 /** Everything the admin page shows beside the versions: fixed reference data. */
 export function catalogueReference() {
   return {
@@ -363,6 +382,7 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
     quarantinedCount: result.quarantinedCount,
     warningCount: result.warningCount,
     blankLines: result.blankLines,
+    groupCounts: catalogueGroupCounts(result.rows, input.effectiveFrom),
     expectedRowCount: input.expectedRowCount,
     expectedSheetCounts: input.expectedSheetCounts ?? null,
     note: input.note ?? "",

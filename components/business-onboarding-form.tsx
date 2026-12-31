@@ -23,6 +23,7 @@ import {
 } from "@/lib/onboarding/types";
 import { ServiceAreasField } from "@/components/service-areas-field";
 import { NdisGroupPicker } from "@/components/ndis/group-picker";
+import { coverageFromCataloguePayload, type NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
 import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   EMPTY_SERVICES_INPUT,
@@ -307,6 +308,7 @@ export const BusinessOnboardingForm = forwardRef<
   const [plansLoading, setPlansLoading] = useState(true);
   const [plansError, setPlansError] = useState<string | null>(null);
   const [ndisAvailable, setNdisAvailable] = useState(false);
+  const [ndisCoverage, setNdisCoverage] = useState<NdisItemCoverage | null>(null);
   /** Browser drafts are for owners signing themselves up only. */
   const draftEnabled = mode === "self_signup";
   const [draftReady, setDraftReady] = useState(!draftEnabled);
@@ -328,7 +330,10 @@ export const BusinessOnboardingForm = forwardRef<
       .then((res) => (res.ok ? res.json() : null))
       .then((data: { enabled?: boolean } | null) => {
         available = data?.enabled === true;
-        if (active) setNdisAvailable(available);
+        if (active) {
+          setNdisAvailable(available);
+          setNdisCoverage(coverageFromCataloguePayload(data));
+        }
       })
       .catch(() => {
         if (active) setNdisAvailable(false);
@@ -1270,6 +1275,7 @@ export const BusinessOnboardingForm = forwardRef<
             />
             <NdisGroupPicker
               mode="signup"
+              coverage={ndisCoverage}
               value={form.ndisSetup}
               onChange={(next) => {
                 update("ndisSetup", next);

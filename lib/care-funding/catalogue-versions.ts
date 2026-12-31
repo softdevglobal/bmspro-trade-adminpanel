@@ -69,6 +69,8 @@ export type CatalogueVersion = {
   quarantinedCount: number;
   warningCount: number;
   blankLines: number;
+  /** NDIS: item rows in force per registration group (see catalogueGroupCounts). */
+  groupCounts: Record<string, number>;
   expectedRowCount: number;
   expectedSheetCounts: Record<string, number> | null;
   note: string;
@@ -239,4 +241,74 @@ export function resolveCatalogueRow(
     return { ok: false, code: "PRICE_CATALOGUE_MISMATCH", message: `${code} has more than one row for ${serviceDate} in "${version.label}".` };
   }
   return { ok: true, version, row: matches[0] };
+}
+
+// ---------------------------------------------------------------------------
+// Item coverage per registration group (R01 pages 6–7)
+// ---------------------------------------------------------------------------
+
+export type NdisItemCoverage = {
+  versionId: string;
+  label: string;
+  effectiveFrom: string;
+  effectiveTo: string | null;
+  /** Items per group code. A group that is missing has no item in the catalogue. */
+  counts: Record<string, number>;
+};
+
+/**
+ * Which published NDIS catalogue tells us each group's item coverage today.
+ * Uses the version in force on the day even when a newer schedule is due,
+ * because coverage is information, not a price: prices still go through
+ * resolveCatalogueVersion. Null when nothing (or more than one) is published.
+ */
+export function ndisItemCoverage(versions: CatalogueVersion[], day: string): NdisItemCoverage | null {
+  const resolved = resolveCatalogueVersion(versions, "ndis", day, []);
+  if (!resolved.ok) return null;
+  const { version } = resolved;
+  return {
+    versionId: version.id,
+    label: version.label,
+    effectiveFrom: version.effectiveFrom,
+    effectiveTo: version.effectiveTo,
+    counts: { ...version.groupCounts },
+  };
+}
+
+/** Items for one group: null when no catalogue is published, else the count (0 = none). */
+export function groupItemCount(coverage: NdisItemCoverage | null | undefined, code: string): number | null {
+  if (!coverage) return null;
+  return coverage.counts[code] ?? 0;
+}
+
+/** Plain line about one group's items in the published catalogue. */
+export function groupCoverageNote(coverage: NdisItemCoverage | null | undefined, code: string): string {
+  const count = groupItemCount(coverage, code);
+  if (count === null) return "NDIS support catalogue not published in BMS yet.";
+  if (count === 0) {
+    return `No item in the NDIS support catalogue (${coverage!.label}). Claims for this group use a separate payment process; no item code is made up.`;
+  }
+  return `${count} ${count === 1 ? "item" : "items"} in the NDIS support catalogue (${coverage!.label}).`;
+}
+
+/** Rebuilds coverage from the public catalogue answer (/api/ndis/catalogue), for signup. */
+export function coverageFromCataloguePayload(data: unknown): NdisItemCoverage | null {
+  if (!data || typeof data !== "object") return null;
+  const payload = data as { itemCatalogue?: unknown; groups?: unknown };
+  const catalogue = payload.itemCatalogue as { label?: unknown; effectiveFrom?: unknown; effectiveTo?: unknown } | null | undefined;
+  if (!catalogue || typeof catalogue.label !== "string" || typeof catalogue.effectiveFrom !== "string") return null;
+  const counts: Record<string, number> = {};
+  for (const group of Array.isArray(payload.groups) ? payload.groups : []) {
+    const row = group as { code?: unknown; catalogueItems?: unknown };
+    if (typeof row.code === "string" && typeof row.catalogueItems === "number" && row.catalogueItems > 0) {
+      counts[row.code] = row.catalogueItems;
+    }
+  }
+  return {
+    versionId: "",
+    label: catalogue.label,
+    effectiveFrom: catalogue.effectiveFrom,
+    effectiveTo: typeof catalogue.effectiveTo === "string" ? catalogue.effectiveTo : null,
+    counts,
+  };
 }

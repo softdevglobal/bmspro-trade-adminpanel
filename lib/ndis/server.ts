@@ -6,6 +6,8 @@ import { randomUUID } from "node:crypto";
 import { FieldValue, type DocumentData, type Transaction } from "firebase-admin/firestore";
 
 import { logAuditEvent } from "@/lib/audit/server";
+import type { NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
+import { getNdisItemCoverage } from "@/lib/care-funding/server";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { adminDb } from "@/lib/firebase/admin";
 import { CAREPLUS_INTEGRATIONS_COLLECTION } from "@/lib/integrations/careplus/constants";
@@ -444,6 +446,8 @@ export type NdisSetupView = {
   progress: NdisProgress;
   resumeStep: NdisSetupStep;
   entitlement: NdisEntitlement;
+  /** Items per group in the published NDIS support catalogue; null when none is published. */
+  itemCoverage: NdisItemCoverage | null;
 };
 
 async function legacyMapping(businessId: string) {
@@ -458,10 +462,11 @@ async function legacyMapping(businessId: string) {
 }
 
 export async function getNdisSetupView(actor: NdisActor): Promise<NdisSetupView> {
-  const [business, stored, entitlement] = await Promise.all([
+  const [business, stored, entitlement, itemCoverage] = await Promise.all([
     adminDb.collection("businesses").doc(actor.businessId).get(),
     getNdisSetup(actor.businessId),
     getNdisEntitlement(actor.businessId),
+    getNdisItemCoverage(),
   ]);
   let setup = stored ?? emptySetup(actor.businessId);
   if (setup.link.status === "not_linked") {
@@ -497,6 +502,7 @@ export async function getNdisSetupView(actor: NdisActor): Promise<NdisSetupView>
     progress: ndisProgress(setup),
     resumeStep: resumeStep(setup),
     entitlement,
+    itemCoverage,
   };
 }
 
@@ -1236,10 +1242,15 @@ export type NdisAdminView = {
   rows: NdisStatusRow[];
   entitlement: NdisEntitlement;
   history: Array<Record<string, unknown>>;
+  itemCoverage: NdisItemCoverage | null;
 };
 
 export async function getNdisAdminView(businessId: string): Promise<NdisAdminView> {
-  const [snap, entitlement] = await Promise.all([setupRef(businessId).get(), getNdisEntitlement(businessId)]);
+  const [snap, entitlement, itemCoverage] = await Promise.all([
+    setupRef(businessId).get(),
+    getNdisEntitlement(businessId),
+    getNdisItemCoverage(),
+  ]);
   const setup = snap.exists ? mapNdisSetup(businessId, snap.data() ?? {}) : null;
   const history = Array.isArray(snap.data()?.history) ? (snap.data()!.history as Array<Record<string, unknown>>).slice(-20).reverse() : [];
   return {
@@ -1248,6 +1259,7 @@ export async function getNdisAdminView(businessId: string): Promise<NdisAdminVie
     rows: setup ? computeNdisStatusRows(setup, entitlement) : [],
     entitlement,
     history,
+    itemCoverage,
   };
 }
 

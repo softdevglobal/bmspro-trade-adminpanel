@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 
 import {
   NDIS_CATALOGUE_SCHEMA_VERSION,
+  catalogueGroupCounts,
   importNdisCatalogueCsv,
   parseCatalogueDate,
   parseCents,
@@ -15,6 +16,9 @@ import {
 import {
   closeBlocker,
   discardBlocker,
+  groupCoverageNote,
+  groupItemCount,
+  ndisItemCoverage,
   publishBlocker,
   resolveCatalogueRow,
   resolveCatalogueVersion,
@@ -95,7 +99,9 @@ function importOk(fixtures: Fixture[] = BASE, extra: Partial<{ expectedRowCount:
 }
 
 function versionFrom(result: CatalogueImport, overrides: Partial<CatalogueVersion> = {}): CatalogueVersion {
+  const effectiveFrom = overrides.effectiveFrom ?? "2026-07-01";
   return {
+    groupCounts: catalogueGroupCounts(result.rows, effectiveFrom),
     id: `ndis-${result.sha256.slice(0, 16)}`,
     scheme: "ndis",
     label: "NDIS support catalogue (test)",
@@ -448,5 +454,39 @@ describe("claim types and the export gate", () => {
       lines: [{ serviceDate: "2026-12-31", code: "01_020_0120_1_1", claimType: "STANDARD" }],
     });
     assert.deepEqual(clear, []);
+  });
+});
+
+describe("item coverage per registration group (R01 pages 6–7)", () => {
+  it("counts clean items in force from the version start; legacy periods and problem rows are left out", () => {
+    const result = importOk([
+      ...BASE,
+      { row: 9, code: "01_019_0120_1_1", name: "Problem row", group: "0120", unit: "HR", price: "1", start: "2027-07-01", end: "2028-06-30" },
+    ]);
+    const counts = catalogueGroupCounts(result.rows, "2026-07-01");
+    assert.deepEqual(counts, { "0104": 1, "0107": 1, "0114": 1, "0120": 3 });
+    assert.equal(Object.hasOwn(counts, "0101"), false, "0101 has no item, so it never gets a code");
+  });
+
+  it("says which groups have no item in the published catalogue, and nothing before one is published", () => {
+    const result = importOk();
+    assert.equal(ndisItemCoverage([versionFrom(result)], "2026-12-31"), null, "a draft never counts");
+    assert.equal(groupItemCount(null, "0101"), null);
+    assert.match(groupCoverageNote(null, "0101"), /not published/);
+
+    const coverage = ndisItemCoverage([published(result, { label: "Dec catalogue" })], "2026-12-31");
+    assert.equal(groupItemCount(coverage, "0120"), 3);
+    assert.equal(groupItemCount(coverage, "0101"), 0);
+    assert.match(groupCoverageNote(coverage, "0101"), /No item in the NDIS support catalogue \(Dec catalogue\).*separate payment process/);
+    assert.match(groupCoverageNote(coverage, "0120"), /3 items/);
+    assert.ok(ndisItemCoverage([published(result)], "2027-01-01"), "coverage still shows while the January prices are held");
+  });
+
+  it("readback fails when the stored item counts do not match the rows", () => {
+    const result = importOk();
+    const version = versionFrom(result);
+    assert.deepEqual(verifyCatalogueReadback(version, result.rows), { ok: true });
+    const tampered = verifyCatalogueReadback({ ...version, groupCounts: { ...version.groupCounts, "0101": 5 } }, result.rows);
+    assert.match(tampered.ok ? "" : tampered.issues.join(" "), /Items per registration group changed/);
   });
 });

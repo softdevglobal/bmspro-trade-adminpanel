@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { readJsonResponse } from "@/lib/api/read-json-response";
 import { useAuth } from "@/lib/auth/auth-context";
 import type { CatalogueRow } from "@/lib/care-funding/catalogue-import";
+import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   CATALOGUE_SCHEME_LABELS,
   CATALOGUE_STATE_LABELS,
@@ -398,6 +399,12 @@ function VersionCard({ version, busy, act, authHeaders }: {
         <div><dt className="inline text-on-surface-variant">Rows: </dt><dd className="inline">{version.rowCount} (expected {version.expectedRowCount})</dd></div>
         <div><dt className="inline text-on-surface-variant">Sheets: </dt><dd className="inline">{Object.entries(version.sheetCounts).map(([sheet, rows]) => `${sheet} ${rows}`).join(" · ")}</dd></div>
         <div><dt className="inline text-on-surface-variant">Problems: </dt><dd className={`inline ${blocked ? "font-semibold text-error" : ""}`}>{version.errorRowCount} rows, {version.quarantinedCount} quarantined, {version.warningCount} notes</dd></div>
+        {version.scheme === "ndis" && (
+          <div className="sm:col-span-2 lg:col-span-3">
+            <dt className="inline text-on-surface-variant">Registration groups with no items (no code is made up): </dt>
+            <dd className="inline font-mono text-xs">{NDIS_GROUPS.filter((group) => !version.groupCounts[group.code]).map((group) => group.code).join(", ") || "none"}</dd>
+          </div>
+        )}
         <div><dt className="inline text-on-surface-variant">File SHA-256: </dt><dd className="inline font-mono text-xs">{version.sourceSha256.slice(0, 16)}…</dd></div>
         <div><dt className="inline text-on-surface-variant">Rows digest: </dt><dd className="inline font-mono text-xs">{version.digest.slice(0, 16)}…</dd></div>
         <div><dt className="inline text-on-surface-variant">Imported: </dt><dd className="inline">{when(version.importedAt)}{version.importedByEmail ? ` by ${version.importedByEmail}` : ""}</dd></div>

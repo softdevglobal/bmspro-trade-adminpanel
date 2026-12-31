@@ -1,5 +1,5 @@
 import { restrictedNdisGroup } from "@/lib/ndis/ordinary-scope";
-import { careSchemeState, careSchemeToday } from "@/lib/ndis/care-schemes";
+import { careSchemeState, careSchemeToday, ndisGroupScopeIssue } from "@/lib/ndis/care-schemes";
 import { getNdisGroup, type NdisCatalogueGroup } from "@/lib/ndis/catalogue";
 import {
   NDIS_LINK_STATUS_LABELS,
@@ -189,6 +189,12 @@ export function groupStatusRow(
   if (registration.stopped) {
     return { ...base, state: "hold", stateLabel: `Registration ${registration.label.toLowerCase()}`, tone: "danger",
       reason: `${registration.reason} Ordinary Trade jobs keep working.`,
+      whoCanAct: CAREPLUS_ADMIN, nextStep: "Update the registration in CarePlus", disposition };
+  }
+  const scopeIssue = ndisGroupScopeIssue(setup.careSchemes, group.code);
+  if (scopeIssue) {
+    return { ...base, state: "hold", stateLabel: "Not on registration", tone: "danger",
+      reason: `${scopeIssue} Only verified registered services can turn on. Ordinary Trade jobs keep working.`,
       whoCanAct: CAREPLUS_ADMIN, nextStep: "Update the registration in CarePlus", disposition };
   }
 

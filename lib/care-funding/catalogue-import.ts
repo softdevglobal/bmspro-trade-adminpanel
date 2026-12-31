@@ -563,6 +563,21 @@ export function importNdisCatalogueCsv(bytes: Uint8Array, expect: ImportExpectat
   };
 }
 
+/**
+ * Item rows per registration group that are still in force when the version
+ * starts: clean rows only, and rows that ended before the version's start
+ * (legacy periods) are left out. A group missing here has no item in this
+ * catalogue, so it has no item code (R01: never generate one).
+ */
+export function catalogueGroupCounts(rows: CatalogueRow[], effectiveFrom: string): Record<string, number> {
+  const counts: Record<string, number> = {};
+  for (const row of rows) {
+    if (!row.group || row.issues.length || row.quarantined || !row.endDate || row.endDate < effectiveFrom) continue;
+    counts[row.group] = (counts[row.group] ?? 0) + 1;
+  }
+  return counts;
+}
+
 // ---------------------------------------------------------------------------
 // Readback
 // ---------------------------------------------------------------------------
@@ -584,7 +599,14 @@ function normalisedSnapshot(row: CatalogueRow) {
  * difference means the stored rows are not what was imported.
  */
 export function verifyCatalogueReadback(
-  version: { headers: string[]; rowCount: number; digest: string; sheetCounts: Record<string, number> },
+  version: {
+    headers: string[];
+    rowCount: number;
+    digest: string;
+    sheetCounts: Record<string, number>;
+    effectiveFrom?: string;
+    groupCounts?: Record<string, number>;
+  },
   stored: CatalogueRow[],
 ): { ok: true } | { ok: false; issues: string[] } {
   const issues: string[] = [];
@@ -606,6 +628,10 @@ export function verifyCatalogueReadback(
   for (const row of stored) sheetCounts[row.sheet] = (sheetCounts[row.sheet] ?? 0) + 1;
   if (JSON.stringify(sortKeys(sheetCounts)) !== JSON.stringify(sortKeys(version.sheetCounts))) {
     issues.push("Rows per sheet changed since the import.");
+  }
+  if (version.groupCounts && version.effectiveFrom !== undefined
+    && JSON.stringify(sortKeys(catalogueGroupCounts(again.rows, version.effectiveFrom))) !== JSON.stringify(sortKeys(version.groupCounts))) {
+    issues.push("Items per registration group changed since the import.");
   }
   // Digest from the cells as stored now, not from the stored hashes.
   if (catalogueDigest(again.rows) !== version.digest) issues.push("The rows' digest changed since the import.");
