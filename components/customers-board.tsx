@@ -45,7 +45,7 @@ import {
 import { useRegisterRightDrawer } from "@/lib/ui/right-drawer-slot";
 import { AnimatePresence, motion } from "framer-motion";
 import Link from "next/link";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 type CustomerSummary = {
   id: string;
@@ -398,6 +398,8 @@ function buildWorkContext(
   };
 }
 
+const CUSTOMERS_PER_PAGE = 25;
+
 export function CustomersBoard() {
   const { user } = useAuth();
   const { requests, loading, error } = useInspectionRequests();
@@ -434,25 +436,70 @@ export function CustomersBoard() {
     }
   }, [user]);
 
-  const loadRegisteredCustomers = useCallback(async () => {
+  // Saved customers load one page at a time. Search, "Select all" and an edit request need the whole list.
+  const [visibleCount, setVisibleCount] = useState(CUSTOMERS_PER_PAGE);
+  const [nextCursor, setNextCursor] = useState<string | null>(null);
+  const [loadingCustomers, setLoadingCustomers] = useState(false);
+  const wantAllRef = useRef(false);
+  const loadedCountRef = useRef(0);
+  const latestLoadRef = useRef(0);
+
+  const fetchCustomers = useCallback(async (params: string) => {
+    if (!user) return null;
+    const token = await user.getIdToken();
+    const response = await fetch(`/api/customers${params}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: "no-store",
+    });
+    const data = (await response.json()) as {
+      ok?: boolean;
+      customers?: CustomerProfile[];
+      nextCursor?: string | null;
+    };
+    return response.ok && data.ok ? { customers: data.customers ?? [], nextCursor: data.nextCursor ?? null } : null;
+  }, [user]);
+
+  /** "more" adds the next page, "all" loads everyone, "reload" refreshes what is already on screen. */
+  const loadRegisteredCustomers = useCallback(async (mode: "reload" | "more" | "all" = "reload", cursor: string | null = null) => {
     if (!user) return;
+    if (mode === "all") wantAllRef.current = true;
+    const load = ++latestLoadRef.current;
+    setLoadingCustomers(true);
     try {
-      const token = await user.getIdToken();
-      const response = await fetch("/api/customers", {
-        headers: { Authorization: `Bearer ${token}` },
-        cache: "no-store",
-      });
-      const data = (await response.json()) as {
-        ok?: boolean;
-        customers?: CustomerProfile[];
-      };
-      if (response.ok && data.ok) {
-        setRegisteredCustomers(data.customers ?? []);
+      let list: CustomerProfile[] = [];
+      let next: string | null = cursor;
+      let failed = false;
+      if (!wantAllRef.current) {
+        const wanted = mode === "more" ? CUSTOMERS_PER_PAGE : Math.max(CUSTOMERS_PER_PAGE, loadedCountRef.current);
+        do {
+          const size = Math.min(100, wanted - list.length);
+          const page = await fetchCustomers(`?limit=${size}${next ? `&cursor=${encodeURIComponent(next)}` : ""}`);
+          if (!page) { failed = true; break; }
+          list = list.concat(page.customers);
+          next = page.nextCursor;
+        } while (next && list.length < wanted);
       }
+      // The full list is also the fallback when a page cannot be read (for example, the index is not deployed yet).
+      if (wantAllRef.current || failed) {
+        const full = await fetchCustomers("");
+        if (!full || load !== latestLoadRef.current) return null;
+        wantAllRef.current = true;
+        loadedCountRef.current = full.customers.length;
+        setRegisteredCustomers(full.customers);
+        setNextCursor(null);
+        return full.customers;
+      }
+      if (load !== latestLoadRef.current) return null;
+      loadedCountRef.current = (mode === "more" ? loadedCountRef.current : 0) + list.length;
+      setRegisteredCustomers((current) => mode === "more" ? [...current, ...list] : list);
+      setNextCursor(next);
     } catch {
       // Keep request-derived customers when the registry cannot load.
+    } finally {
+      if (load === latestLoadRef.current) setLoadingCustomers(false);
     }
-  }, [user]);
+    return null;
+  }, [user, fetchCustomers]);
 
   useEffect(() => {
     void loadInvoices();
@@ -522,14 +569,46 @@ export function CustomersBoard() {
     return () => window.removeEventListener(OPEN_CUSTOMER_FORM_EVENT, take);
   }, []);
 
-  // A popup Sophie asked for: Add opens at once; Edit waits until the customer list has loaded.
-  const requestedTarget = useMemo<typeof formTarget>(() => {
-    if (!openRequest) return null;
-    if (openRequest.mode === "add") return { mode: "add" };
-    const match = registeredCustomers.find((c) => c.uid === openRequest.customerId);
-    return match ? { mode: "edit", customer: match } : null;
-  }, [openRequest, registeredCustomers]);
+  // List pages carry only the list fields, so the form always gets the full saved record.
+  const openEditForm = useCallback(async (uid: string) => {
+    if (!user) return;
+    try {
+      const token = await user.getIdToken();
+      const response = await fetch(`/api/customers/${encodeURIComponent(uid)}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+      });
+      const data = (await response.json()) as { ok?: boolean; error?: string; customer?: CustomerProfile };
+      if (!response.ok || !data.ok || !data.customer) throw new Error(data.error ?? "Could not open the customer.");
+      setFormTarget({ mode: "edit", customer: data.customer });
+    } catch (cause) {
+      setDeleteError(cause instanceof Error ? cause.message : "Could not open the customer.");
+    }
+    setOpenRequest(null);
+  }, [user]);
+
+  // A popup Sophie asked for: Add opens at once; Edit opens when the record has loaded.
+  const requestedTarget = useMemo<typeof formTarget>(
+    () => (openRequest?.mode === "add" ? { mode: "add" } : null),
+    [openRequest],
+  );
+  useEffect(() => {
+    const uid = openRequest?.mode === "edit" ? openRequest.customerId : undefined;
+    if (uid) queueMicrotask(() => void openEditForm(uid));
+  }, [openRequest, openEditForm]);
+
+  // Search covers every customer, so typing loads the rest of the list.
+  const searching = query.trim().length > 0;
+  useEffect(() => {
+    if (searching && !wantAllRef.current) void loadRegisteredCustomers("all");
+  }, [searching, loadRegisteredCustomers]);
   const activeTarget = formTarget ?? requestedTarget;
+
+  // The Add form warns about a phone number already on file, so it needs every customer.
+  const adding = activeTarget?.mode === "add";
+  useEffect(() => {
+    if (adding && !wantAllRef.current) queueMicrotask(() => void loadRegisteredCustomers("all"));
+  }, [adding, loadRegisteredCustomers]);
   const closeForm = () => {
     setFormTarget(null);
     setOpenRequest(null);
@@ -550,6 +629,20 @@ export function CustomersBoard() {
         : null,
     [selected, registeredCustomers],
   );
+
+  const shown = filtered.slice(0, visibleCount);
+  const hasMore = filtered.length > shown.length || nextCursor !== null;
+
+  function loadMore() {
+    const wanted = visibleCount + CUSTOMERS_PER_PAGE;
+    setVisibleCount(wanted);
+    if (nextCursor && !loadingCustomers) void loadRegisteredCustomers("more", nextCursor);
+  }
+
+  async function selectAllSaved() {
+    const everyone = nextCursor ? await loadRegisteredCustomers("all") : registeredCustomers;
+    if (everyone) setSelectedCustomerIds(new Set(everyone.map((customer) => customer.uid)));
+  }
 
   const savedCustomerIds = useMemo(() => registeredCustomers.map((customer) => customer.uid), [registeredCustomers]);
 
@@ -630,9 +723,10 @@ export function CustomersBoard() {
             <div className="mb-3 flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                onClick={() => setSelectedCustomerIds(new Set(savedCustomerIds))}
+                onClick={() => void selectAllSaved()}
+                disabled={loadingCustomers}
                 className="rounded-lg border border-outline-variant/60 px-3 py-2 font-body text-[12px] font-semibold text-on-surface hover:bg-surface-container"
-              >Select all saved ({savedCustomerIds.length})</button>
+              >Select all saved{nextCursor ? "" : ` (${savedCustomerIds.length})`}</button>
               <button
                 type="button"
                 onClick={() => setSelectedCustomerIds(new Set())}
@@ -660,13 +754,13 @@ export function CustomersBoard() {
               id="customer-search"
               type="search"
               value={query}
-              onChange={(e) => setQuery(e.target.value)}
+              onChange={(e) => { setQuery(e.target.value); setVisibleCount(CUSTOMERS_PER_PAGE); }}
               placeholder="Search name, email or phone"
               className="w-full rounded-xl border border-outline-variant/60 bg-surface-container-low py-2.5 pl-10 pr-3 font-body text-[14px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </div>
           <p className="mt-2 font-body text-[12px] text-on-surface-variant">
-            {filtered.length} customer{filtered.length === 1 ? "" : "s"} · tap
+            {hasMore ? `Showing ${shown.length}` : filtered.length} customer{!hasMore && filtered.length === 1 ? "" : "s"} · tap
             a row to open the side preview
           </p>
         </div>
@@ -686,12 +780,16 @@ export function CustomersBoard() {
           </div>
         ) : (
           <ul className="space-y-3">
-            {filtered.map((customer) => (
+            {shown.map((customer) => (
               <li key={customer.id}>
                 <CustomerRow
                   customer={customer}
                   isPreviewOpen={selectedId === customer.id}
-                  onOpen={() => setSelectedId(customer.id)}
+                  onOpen={() => {
+                    setSelectedId(customer.id);
+                    // Its saved record may be on a later page; load it so Edit can show.
+                    if (!customer.registeredUid && nextCursor) void loadRegisteredCustomers("all");
+                  }}
                   selected={customer.registeredUid ? selectedCustomerIds.has(customer.registeredUid) : false}
                   onToggleSelection={customer.registeredUid ? () => {
                     const uid = customer.registeredUid!;
@@ -706,6 +804,16 @@ export function CustomersBoard() {
             ))}
           </ul>
         )}
+        {hasMore ? (
+          <div className="flex justify-center">
+            <button
+              type="button"
+              onClick={loadMore}
+              disabled={loadingCustomers}
+              className="rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-4 py-2 font-body text-[13px] font-semibold text-on-surface hover:bg-surface-container disabled:opacity-50"
+            >{loadingCustomers ? "Loading…" : "Load more customers"}</button>
+          </div>
+        ) : null}
       </div>
 
       <CustomerPreviewDrawer
@@ -717,7 +825,7 @@ export function CustomersBoard() {
           selectedProfile
             ? () => {
                 setSelectedId(null);
-                setFormTarget({ mode: "edit", customer: selectedProfile });
+                void openEditForm(selectedProfile.uid);
               }
             : undefined
         }

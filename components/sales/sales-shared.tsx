@@ -72,7 +72,7 @@ export type AgentSettings = {
   /** What is holding calls right now. Missing from older Command Center versions. */
   /** What Tinara can do after a yes: book into this calendar ("none" when none), and send the demo link. Missing from older Command Center versions. */
   calendarProvider?: string; demoLinksEnabled?: boolean;
-  releaseHold?: boolean; callingWindow?: "pilot" | "standard"; campaignConfigured?: boolean; recordingMode?: "off" | "on"; holidayYearsConfirmed?: number[];
+  releaseHold?: boolean; callingWindow?: "pilot" | "standard" | "anytime"; campaignConfigured?: boolean; recordingMode?: "off" | "on"; holidayYearsConfirmed?: number[];
   /** A number needs a Do Not Call Register check on record before it is called. Missing from older Command Center versions. */
   dncrRequired?: boolean;
 };
