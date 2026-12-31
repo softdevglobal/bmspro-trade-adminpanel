@@ -19,13 +19,14 @@ export type CustomerFormInput = {
   fullName: string;
   email: string;
   phone: string;
+  mobile: string;
   company: string;
   notes: string;
   address: CustomerAddress | null;
 };
 
 export const EMPTY_CUSTOMER_FORM: CustomerFormInput = {
-  fullName: "", email: "", phone: "", company: "", notes: "", address: null,
+  fullName: "", email: "", phone: "", mobile: "", company: "", notes: "", address: null,
 };
 
 const text = (value: unknown, max: number) => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -39,12 +40,15 @@ export function validateCustomerForm(
   const fullName = text(r.fullName, L.nameMax);
   if (fullName.length < L.nameMin) return { ok: false, error: "Name must be at least 2 characters." };
   const email = normalizeEmail(text(r.email, 254));
-  if (!isValidEmail(email)) return { ok: false, error: "Enter a valid email address." };
+  if (email && !isValidEmail(email)) return { ok: false, error: "Enter a valid email address." };
   const phone = text(r.phone, 40);
-  const digits = normalizePhone(phone);
-  if (digits.length < L.phoneMinDigits || digits.length > L.phoneMaxDigits) {
-    return { ok: false, error: "Enter a valid mobile number." };
+  const mobile = text(r.mobile, 40);
+  const phoneDigits = normalizePhone(phone);
+  const mobileDigits = normalizePhone(mobile);
+  if ([phoneDigits, mobileDigits].some((digits) => digits.length > L.phoneMaxDigits || (digits.length > 0 && digits.length < L.phoneMinDigits))) {
+    return { ok: false, error: "Enter a valid phone number." };
   }
+  if (!email && !phoneDigits && !mobileDigits) return { ok: false, error: "Enter an email or phone number." };
   let address: CustomerAddress | null = null;
   if (r.address && typeof r.address === "object") {
     const a = r.address as Record<string, unknown>;
@@ -56,7 +60,7 @@ export function validateCustomerForm(
   }
   return {
     ok: true,
-    value: { fullName, email, phone, company: text(r.company, L.companyMax), notes: text(r.notes, L.notesMax), address },
+    value: { fullName, email, phone, mobile, company: text(r.company, L.companyMax), notes: text(r.notes, L.notesMax), address },
   };
 }
 

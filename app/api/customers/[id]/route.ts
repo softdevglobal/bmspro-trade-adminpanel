@@ -5,7 +5,7 @@ import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
-/** PATCH { fullName, email, phone, company?, notes?, address? } — edits one customer of this business. */
+/** PATCH { fullName, email, phone, mobile?, company?, notes?, address? } — edits one customer of this business. */
 export async function PATCH(
   request: Request,
   { params }: { params: Promise<{ id: string }> },

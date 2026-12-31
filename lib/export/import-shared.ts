@@ -12,7 +12,7 @@ import { toAuLocalPhoneDigits } from "@/lib/phone/au-phone";
 export const IMPORT_MAX_ROWS = 100;
 
 export const IMPORT_DATASET_HEADERS: Record<ExportDatasetKey, string[]> = {
-  customers: ["Customer", "Email", "Phone"],
+  customers: ["Source System", "Source ID", "Customer", "Email", "Mobile", "Phone"],
   requests: ["Customer", "Email", "Phone", "Service", "Budget"],
   quotations: [
     "Customer",
@@ -43,7 +43,7 @@ export const IMPORT_DATASET_HEADERS: Record<ExportDatasetKey, string[]> = {
 };
 
 export const IMPORT_DATASET_HINTS: Record<ExportDatasetKey, string> = {
-  customers: "Requires Customer, Email, and Phone.",
+  customers: "Use Source ID and Customer. Email, Mobile, and Phone are optional. Missing or conflicting identifiers are kept for review. Import sends no messages.",
   requests:
     "Requires Customer, Email, Phone, and Service. Address and Customer Notes are optional if you add them. Preferred visit defaults to tomorrow morning if no schedule is provided.",
   quotations:
@@ -258,6 +258,6 @@ export function detectDatasetFromHeaders(
   if (has("scheduled date") || has("start time")) return "jobs";
   if (has("final price") || has("valid until")) return "quotations";
   if (has("customer notes") || has("budget") || has("preferred")) return "requests";
-  if (has("email") && has("phone") && has("customer")) return "customers";
+  if (has("customer") && (has("source id") || has("email") || has("phone") || has("mobile"))) return "customers";
   return null;
 }

@@ -14,9 +14,17 @@ export const CUSTOMER_COLLECTION = "customers";
 
 export type CustomerProfile = {
   uid: string;
+  contactOnly?: boolean;
+  smsConsent?: "unknown" | "granted" | "denied";
+  smsConsentDate?: string | null;
+  smsConsentEvidence?: string | null;
+  smsSuppressed?: boolean;
   email: string;
   fullName: string;
   phone: string;
+  mobile?: string;
+  landline?: string;
+  phoneType?: "mobile" | "landline" | "unverified" | null;
   registeredBusinessId: string | null;
   registeredBookingSlug: string | null;
   registeredBusinessName: string | null;
@@ -26,6 +34,8 @@ export type CustomerProfile = {
   address?: { street: string; suburb: string; state: string; postcode: string } | null;
   /** How the customer was added: manual, voice, mcp (or csv from the settings import). */
   source?: string | null;
+  sourceSystem?: string | null;
+  sourceId?: string | null;
   createdAt: number | null;
   updatedAt: number | null;
 };

@@ -19,10 +19,13 @@ test("a valid customer is cleaned up", () => {
   }
 });
 
-test("name, email and mobile are required", () => {
+test("name and one valid contact method are required", () => {
   assert.equal(validateCustomerForm({ ...good, fullName: "N" }).ok, false);
   assert.equal(validateCustomerForm({ ...good, email: "not-an-email" }).ok, false);
   assert.equal(validateCustomerForm({ ...good, phone: "123" }).ok, false);
+  assert.equal(validateCustomerForm({ ...good, email: "" }).ok, true);
+  assert.equal(validateCustomerForm({ ...good, phone: "" }).ok, true);
+  assert.equal(validateCustomerForm({ ...good, email: "", phone: "" }).ok, false);
   assert.equal(validateCustomerForm(null).ok, false);
 });
 
