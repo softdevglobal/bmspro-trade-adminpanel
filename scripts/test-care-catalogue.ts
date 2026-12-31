@@ -462,9 +462,10 @@ describe("item coverage per registration group (R01 pages 6–7)", () => {
     const result = importOk([
       ...BASE,
       { row: 9, code: "01_019_0120_1_1", name: "Problem row", group: "0120", unit: "HR", price: "1", start: "2027-07-01", end: "2028-06-30" },
+      { sheet: "Next Period", row: 2, code: "01_004_0107_1_1", name: "Assistance With Personal Domestic Activities", group: "0107", unit: "H", price: "66.10", start: "2027-07-01", end: "2028-06-30" },
     ]);
     const counts = catalogueGroupCounts(result.rows, "2026-07-01");
-    assert.deepEqual(counts, { "0104": 1, "0107": 1, "0114": 1, "0120": 3 });
+    assert.deepEqual(counts, { "0104": 1, "0107": 1, "0114": 1, "0120": 3 }, "an item with two price periods counts once");
     assert.equal(Object.hasOwn(counts, "0101"), false, "0101 has no item, so it never gets a code");
   });
 

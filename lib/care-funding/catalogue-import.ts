@@ -564,18 +564,21 @@ export function importNdisCatalogueCsv(bytes: Uint8Array, expect: ImportExpectat
 }
 
 /**
- * Item rows per registration group that are still in force when the version
- * starts: clean rows only, and rows that ended before the version's start
- * (legacy periods) are left out. A group missing here has no item in this
+ * Distinct support items per registration group that are still in force when
+ * the version starts: clean rows only, and rows that ended before the
+ * version's start (legacy periods) are left out. An item with more than one
+ * price period counts once. A group missing here has no item in this
  * catalogue, so it has no item code (R01: never generate one).
  */
 export function catalogueGroupCounts(rows: CatalogueRow[], effectiveFrom: string): Record<string, number> {
-  const counts: Record<string, number> = {};
+  const codes = new Map<string, Set<string>>();
   for (const row of rows) {
     if (!row.group || row.issues.length || row.quarantined || !row.endDate || row.endDate < effectiveFrom) continue;
-    counts[row.group] = (counts[row.group] ?? 0) + 1;
+    const seen = codes.get(row.group) ?? new Set<string>();
+    seen.add(row.code);
+    codes.set(row.group, seen);
   }
-  return counts;
+  return Object.fromEntries([...codes].map(([group, seen]) => [group, seen.size]));
 }
 
 // ---------------------------------------------------------------------------
