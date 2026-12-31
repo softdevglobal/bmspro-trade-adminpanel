@@ -3,6 +3,7 @@
 import { useAuth } from "@/lib/auth/auth-context";
 import { NdisServiceSummary } from "@/components/ndis/ndis-service-summary";
 import { getNdisGroup, NDIS_RELEASE_STATE_LABELS } from "@/lib/ndis/catalogue";
+import { groupCoverageNote, type NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
 import type { NdisStatusRow } from "@/lib/ndis/status";
 import {
   NDIS_GROUP_HOLDING_LABELS,
@@ -18,6 +19,7 @@ type AdminView = {
   rows: NdisStatusRow[];
   entitlement: NdisEntitlement;
   history: Array<{ at?: number; action?: string; by?: string; code?: string }>;
+  itemCoverage?: NdisItemCoverage | null;
 };
 
 const SMALL_BUTTON =
@@ -203,6 +205,11 @@ export function TenantNdisPanel({ businessId }: { businessId: string }) {
                         {selection.servicesConfirmed ? "Services confirmed" : "Not confirmed"}
                         {row ? ` · ${row.stateLabel}` : ""}
                       </p>
+                      {group ? (
+                        <p className="text-[12px] text-on-surface-variant">
+                          Check before marking reviewed: {group.validateWorkflow}. {groupCoverageNote(view.itemCoverage, selection.code)}
+                        </p>
+                      ) : null}
                     </div>
                     <button
                       type="button"

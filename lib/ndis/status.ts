@@ -1,4 +1,5 @@
 import { restrictedNdisGroup } from "@/lib/ndis/ordinary-scope";
+import { careSchemeState, careSchemeToday, ndisGroupScopeIssue } from "@/lib/ndis/care-schemes";
 import { getNdisGroup, type NdisCatalogueGroup } from "@/lib/ndis/catalogue";
 import {
   NDIS_LINK_STATUS_LABELS,
@@ -117,10 +118,41 @@ function groupLabel(group: NdisCatalogueGroup): string {
   return `${group.code} ${group.label}`;
 }
 
+type StatusSetup = Pick<NdisSetupRecord, "ownerOptIn" | "link" | "groupReviews"> &
+  Partial<Pick<NdisSetupRecord, "careSchemes">>;
+
+/**
+ * The NDIS registration as CarePlus reports it. Only shown once CarePlus has
+ * reported schemes; a stopped registration holds every NDIS group.
+ */
+export function ndisRegistrationRow(
+  setup: Partial<Pick<NdisSetupRecord, "careSchemes">>,
+  day: string = careSchemeToday(),
+): NdisStatusRow | null {
+  if (!setup.careSchemes) return null;
+  const state = careSchemeState(setup.careSchemes, "ndis", day);
+  const base = { key: "scheme:ndis", label: "NDIS registration", stateLabel: state.label, reason: state.reason };
+  if (state.stopped) {
+    return { ...base, state: "hold", tone: "danger", whoCanAct: CAREPLUS_ADMIN,
+      nextStep: "Update the registration in CarePlus" };
+  }
+  if (state.ready) {
+    return { ...base, state: "connected", tone: "success", whoCanAct: CAREPLUS_ADMIN, nextStep: "No action needed" };
+  }
+  if (state.code === "not_recorded") {
+    return { ...base, state: "setup_incomplete", tone: "warning", whoCanAct: CAREPLUS_ADMIN,
+      nextStep: "Record it in CarePlus" };
+  }
+  return { ...base, state: "waiting", tone: "info",
+    whoCanAct: state.code === "applying" ? CAREPLUS_ADMIN : "The CarePlus team",
+    nextStep: state.code === "applying" ? "Update it in CarePlus when granted" : "We will contact you" };
+}
+
 export function groupStatusRow(
-  setup: Pick<NdisSetupRecord, "ownerOptIn" | "link" | "groupReviews">,
+  setup: StatusSetup,
   selection: NdisGroupSelection,
   entitlement: NdisEntitlement,
+  day: string = careSchemeToday(),
 ): NdisStatusRow | null {
   const group = getNdisGroup(selection.code);
   if (!group) return null;
@@ -152,6 +184,18 @@ export function groupStatusRow(
     return { ...base, state: "hold", stateLabel: "Hold", tone: "danger",
       reason: "The CarePlus link needs reconciliation before this group can continue.",
       whoCanAct: SUPPORT, nextStep: "Contact support", disposition };
+  }
+  const registration = careSchemeState(setup.careSchemes, "ndis", day);
+  if (registration.stopped) {
+    return { ...base, state: "hold", stateLabel: `Registration ${registration.label.toLowerCase()}`, tone: "danger",
+      reason: `${registration.reason} Ordinary Trade jobs keep working.`,
+      whoCanAct: CAREPLUS_ADMIN, nextStep: "Update the registration in CarePlus", disposition };
+  }
+  const scopeIssue = ndisGroupScopeIssue(setup.careSchemes, group.code);
+  if (scopeIssue) {
+    return { ...base, state: "hold", stateLabel: "Not on registration", tone: "danger",
+      reason: `${scopeIssue} Only verified registered services can turn on. Ordinary Trade jobs keep working.`,
+      whoCanAct: CAREPLUS_ADMIN, nextStep: "Update the registration in CarePlus", disposition };
   }
 
   switch (group.releaseState) {
@@ -227,12 +271,15 @@ export const ORDINARY_WORK_ROW: NdisStatusRow = {
 };
 
 export function computeNdisStatusRows(
-  setup: Pick<NdisSetupRecord, "ownerOptIn" | "link" | "groupReviews" | "selections">,
+  setup: StatusSetup & Pick<NdisSetupRecord, "selections">,
   entitlement: NdisEntitlement,
+  day: string = careSchemeToday(),
 ): NdisStatusRow[] {
   const rows: NdisStatusRow[] = [linkStatusRow(setup.link)];
+  const registration = ndisRegistrationRow(setup, day);
+  if (registration) rows.push(registration);
   for (const selection of setup.selections) {
-    const row = groupStatusRow(setup, selection, entitlement);
+    const row = groupStatusRow(setup, selection, entitlement, day);
     if (row) rows.push(row);
   }
   rows.push(MEDICATION_ROW, ORDINARY_WORK_ROW);

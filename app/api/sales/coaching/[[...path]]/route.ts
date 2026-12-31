@@ -15,9 +15,10 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
   const list = path.length === 0 && request.method === "GET";
   const create = path.length === 1 && path[0] === "drafts" && request.method === "POST";
   const save = path.length === 2 && path[0] === "drafts" && UUID.test(path[1] ?? "") && request.method === "PUT";
-  const testOrPublish = path.length === 3 && path[0] === "drafts" && UUID.test(path[1] ?? "") && ["test", "publish"].includes(path[2] ?? "") && request.method === "POST";
+  const deleteLesson = path.length === 2 && path[0] === "lessons" && UUID.test(path[1] ?? "") && request.method === "DELETE";
+  const publish = path.length === 3 && path[0] === "drafts" && UUID.test(path[1] ?? "") && path[2] === "publish" && request.method === "POST";
   const newVersion = path.length === 3 && path[0] === "lessons" && UUID.test(path[1] ?? "") && path[2] === "new-version" && request.method === "POST";
-  if (!list && !create && !save && !testOrPublish && !newVersion) return Response.json({ error: "Invalid Sales Coaching action." }, { status: 400 });
+  if (!list && !create && !save && !deleteLesson && !publish && !newVersion) return Response.json({ error: "Invalid Sales Coaching action." }, { status: 400 });
 
   try {
     const base = commandCentreBackendUrl(process.env.COMMAND_CENTRE_BACKEND_URL ?? process.env.NEXT_PUBLIC_COMMAND_CENTRE_BACKEND_URL, process.env.NODE_ENV !== "production");
@@ -42,3 +43,4 @@ async function proxy(request: Request, context: { params: Promise<{ path?: strin
 export const GET = proxy;
 export const POST = proxy;
 export const PUT = proxy;
+export const DELETE = proxy;

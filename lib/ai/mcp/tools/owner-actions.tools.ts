@@ -635,7 +635,7 @@ export function ownerActionTools(owner: ActionOwner) {
         }
       }
       const v = checked.value;
-      const summary = `Add the customer ${v.fullName}, mobile ${v.phone}, email ${v.email.split("").join(" ")}${v.company ? `, company ${v.company}` : ""}.` +
+      const summary = `Add the customer ${v.fullName}, phone ${v.phone || "not provided"}, mobile ${v.mobile || "not provided"}, email ${v.email ? v.email.split("").join(" ") : "not provided"}${v.company ? `, company ${v.company}` : ""}.` +
         (input.sendInvite !== false ? " They will be emailed an invitation." : " No email is sent to them.");
       return prepare("customer_create", { body: { ...v, via: "mcp", sendInvite: input.sendInvite !== false } }, summary);
     },
@@ -651,13 +651,14 @@ export function ownerActionTools(owner: ActionOwner) {
         fullName: "fullName" in input ? text(input.fullName) : current.fullName,
         email: current.email,
         phone: "phone" in input ? text(input.phone) : current.phone,
+        mobile: "mobile" in input ? text(input.mobile) : current.mobile ?? "",
         company: "company" in input ? text(input.company) : current.company ?? "",
         notes: "notes" in input ? text(input.notes) : current.notes ?? "",
         address: "address" in input ? ((input.address as CustomerFormInput["address"]) ?? null) : current.address ?? null,
       };
       const checked = validateCustomerForm(merged);
       if (!checked.ok) return { status: "INVALID", message: checked.error };
-      const changed = (["fullName", "phone", "company", "notes", "address"] as const)
+      const changed = (["fullName", "phone", "mobile", "company", "notes", "address"] as const)
         .filter((key) => JSON.stringify(checked.value[key]) !== JSON.stringify(
           key === "address" ? current.address ?? null : key === "company" || key === "notes" ? current[key] ?? "" : current[key]));
       if (changed.length === 0) return { status: "NO_CHANGE", message: "That is already how it is saved." };

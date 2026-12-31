@@ -19,7 +19,7 @@ export function customerContactKey(contact: Contact): string {
   return `name:${(contact.fullName ?? "").trim().toLowerCase() || "unknown"}`;
 }
 
-/** The deduped list of customers with a usable phone number, sorted by name. */
+/** One selectable recipient per normalized phone number. */
 export function buildCustomerContacts(
   requestCustomers: Contact[],
   savedCustomers: Pick<CustomerProfile, "fullName" | "email" | "phone">[],
@@ -31,12 +31,13 @@ export function buildCustomerContacts(
     if (!phone || !isTextable(phone)) continue;
 
     const key = customerContactKey(contact);
-    const existing = map.get(key);
+    const normalizedPhone = phone.replace(/\D/g, "").replace(/^0+/, "").replace(/^61/, "");
+    const existing = map.get(normalizedPhone);
     if (existing) {
       if (existing.fullName === "Unknown customer" && contact.fullName?.trim()) existing.fullName = contact.fullName.trim();
       continue;
     }
-    map.set(key, { id: key, fullName: contact.fullName?.trim() || "Unknown customer", phone });
+    map.set(normalizedPhone, { id: key, fullName: contact.fullName?.trim() || "Unknown customer", phone });
   }
   return Array.from(map.values()).sort((a, b) => a.fullName.localeCompare(b.fullName));
 }

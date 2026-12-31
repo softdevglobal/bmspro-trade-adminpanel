@@ -12,6 +12,7 @@ import {
   type NdisSetupRecord,
   type NdisSetupStep,
 } from "@/lib/ndis/types";
+import type { NdisItemCoverage } from "@/lib/care-funding/catalogue-versions";
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -27,6 +28,7 @@ type View = {
   progress: NdisProgress;
   resumeStep: NdisSetupStep;
   entitlement: NdisEntitlement;
+  itemCoverage?: NdisItemCoverage | null;
 };
 
 const STEPS: { key: NdisSetupStep; label: string; icon: string }[] = [
@@ -402,6 +404,7 @@ export function NdisSetupBoard() {
               mode="setup"
               value={draft}
               disabled={busy}
+              coverage={view.itemCoverage ?? null}
               onChange={(next) => {
                 setDraft(next);
                 setDirty(true);
@@ -583,6 +586,12 @@ export function NdisSetupBoard() {
               if (row.nextStep === "Connect CarePlus") return { label: "Connect CarePlus", onClick: () => setStep("connect") };
               if (row.key === "medication" && (link.status === "linked" || link.status === "active")) {
                 return { label: "Request separate CarePlus review", onClick: () => void openCareplus() };
+              }
+              // The registration (and its groups) are recorded in CarePlus: the registration row and any group held by it.
+              const registrationStep = (row.key === "scheme:ndis" && row.nextStep !== "No action needed")
+                || row.nextStep === "Update the registration in CarePlus";
+              if (registrationStep && (link.status === "linked" || link.status === "active")) {
+                return { label: "Open CarePlus", onClick: () => void openCareplus() };
               }
               return null;
             } : undefined}

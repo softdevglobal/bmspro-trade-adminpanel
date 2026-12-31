@@ -1,6 +1,6 @@
 import { serverTimer } from "@/lib/server-timing";
 import { validateCustomerForm } from "@/lib/customer/form";
-import { createBusinessCustomer } from "@/lib/customer/manage";
+import { createBusinessCustomer, deleteBusinessCustomers } from "@/lib/customer/manage";
 import { listBusinessCustomerPage, listBusinessCustomers } from "@/lib/customer/server";
 import { requireBusinessMember } from "@/lib/onboarding/server";
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
@@ -41,7 +41,7 @@ export async function GET(request: Request) {
   }
 }
 
-/** POST { fullName, email, phone, company?, notes?, address?, sendInvite? } — adds one customer. */
+/** POST { fullName, email, phone, mobile?, company?, notes?, address?, sendInvite? } — adds one customer. */
 export async function POST(request: Request) {
   const auth = await requireBusinessOwner(request);
   if (!auth.ok) {
@@ -83,5 +83,30 @@ export async function POST(request: Request) {
   } catch (error) {
     console.error("[customers] create failed:", error);
     return NextResponse.json({ ok: false, error: "Could not add the customer." }, { status: 500 });
+  }
+}
+
+/** DELETE { ids: string[] } — removes saved customers belonging to this business. */
+export async function DELETE(request: Request) {
+  const auth = await requireBusinessOwner(request);
+  if (!auth.ok) return NextResponse.json({ ok: false, error: auth.error }, { status: auth.status });
+  const body = await request.json().catch(() => null) as { ids?: unknown } | null;
+  if (!Array.isArray(body?.ids) || body.ids.length === 0 || body.ids.length > 5000 || body.ids.some((id) => typeof id !== "string" || !/^[A-Za-z0-9_-]{6,128}$/.test(id))) {
+    return NextResponse.json({ ok: false, error: "Choose between 1 and 5,000 valid saved customers." }, { status: 400 });
+  }
+  const ids = [...new Set(body.ids as string[])];
+  const allowed = await consumeRateLimits([
+    { key: `customers:delete:${auth.businessId}`, limit: 10, windowMs: 3_600_000 },
+  ]);
+  if (!allowed) return NextResponse.json({ ok: false, error: "Too many delete requests. Try again later." }, { status: 429 });
+  try {
+    const result = await deleteBusinessCustomers(
+      { uid: auth.uid, email: auth.email ?? null, name: null, role: "owner", businessId: auth.businessId },
+      ids,
+    );
+    return NextResponse.json({ ok: true, deleted: result.deleted, failed: result.failed });
+  } catch (error) {
+    console.error("[customers] delete failed:", error);
+    return NextResponse.json({ ok: false, error: "Could not delete the selected customers." }, { status: 500 });
   }
 }
