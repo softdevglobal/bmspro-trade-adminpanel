@@ -22,12 +22,14 @@ export async function POST(request: Request) {
     const data = parsed.data;
     if (data.action === "confirm") {
       if (data.sessionId.startsWith("cs_live_") && aiLiveEnabled()) await confirmAiLiveCheckout(auth.businessId, auth.uid, data.sessionId);
-      else if (data.sessionId.startsWith("cs_test_") && aiSandboxEnabled()) await confirmAiSandboxCheckout(auth.businessId, auth.uid, data.sessionId);
+      else if (data.sessionId.startsWith("cs_test_") && aiSandboxEnabled(auth.businessId)) await confirmAiSandboxCheckout(auth.businessId, auth.uid, data.sessionId);
       else throw new AiLiveError("Checkout mode is unavailable on this server.", 503);
       return Response.json({ ok: true });
     }
-    if (aiLiveEnabled()) return Response.json({ ok: true, ...await createAiLiveCheckout(auth.businessId, auth.uid, data.packageId, { minutes: data.expectedMinutes, validityDays: data.expectedValidityDays }) });
-    if (aiSandboxEnabled()) return Response.json({ ok: true, ...await createAiSandboxCheckout(auth.businessId, auth.uid, data.packageId, { minutes: data.expectedMinutes, validityDays: data.expectedValidityDays }) });
+    // A listed test business on the live site pays with a test card even when live payments are on.
+    const testBusiness = process.env.NODE_ENV === "production" && aiSandboxEnabled(auth.businessId);
+    if (aiLiveEnabled() && !testBusiness) return Response.json({ ok: true, ...await createAiLiveCheckout(auth.businessId, auth.uid, data.packageId, { minutes: data.expectedMinutes, validityDays: data.expectedValidityDays }) });
+    if (aiSandboxEnabled(auth.businessId)) return Response.json({ ok: true, ...await createAiSandboxCheckout(auth.businessId, auth.uid, data.packageId, { minutes: data.expectedMinutes, validityDays: data.expectedValidityDays }) });
     throw new AiLiveError("Live checkout is not configured on this server.", 503);
   } catch (error) {
     if (!(error instanceof AiLiveError) && !(error instanceof AiSandboxError)) console.error("[ai checkout]", error);
