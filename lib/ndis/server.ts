@@ -11,6 +11,7 @@ import { getNdisItemCoverage } from "@/lib/care-funding/server";
 import { verifyAccountIdToken } from "@/lib/auth/account-access";
 import { adminDb } from "@/lib/firebase/admin";
 import { CAREPLUS_INTEGRATIONS_COLLECTION } from "@/lib/integrations/careplus/constants";
+import { revokeCareplusIntegrationForProvider } from "@/lib/integrations/careplus/mapping";
 import { careSchemeState, parseCareSchemeSummaries } from "@/lib/ndis/care-schemes";
 import {
   NDIS_CATALOGUE_VERSION,
@@ -457,6 +458,7 @@ async function legacyMapping(businessId: string) {
   return {
     status: data.status === "revoked" ? ("revoked" as const) : ("active" as const),
     careplusProviderId: str(data.careplusProviderId),
+    careplusProviderName: str(data.careplusProviderName),
     source: str(data.source),
   };
 }
@@ -475,7 +477,13 @@ export async function getNdisSetupView(actor: NdisActor): Promise<NdisSetupView>
     if (legacy && legacy.status === "active" && legacy.source !== "ndis_setup") {
       setup = {
         ...setup,
-        link: { ...setup.link, status: "legacy", mode: "legacy", careplusProviderId: legacy.careplusProviderId },
+        link: {
+          ...setup.link,
+          status: "legacy",
+          mode: "legacy",
+          careplusProviderId: legacy.careplusProviderId,
+          careplusProviderName: legacy.careplusProviderName,
+        },
       };
     }
   }
@@ -594,7 +602,13 @@ export async function setNdisPath(actor: NdisActor, path: NdisOperatingPath): Pr
     tx.set(businessRef, { operatingPath: "ndis", updatedAt: FieldValue.serverTimestamp() }, { merge: true });
     const link =
       current.link.status === "not_linked" && legacy?.status === "active" && legacy.source !== "ndis_setup"
-        ? { ...current.link, status: "legacy", mode: "legacy", careplusProviderId: legacy.careplusProviderId }
+        ? {
+            ...current.link,
+            status: "legacy",
+            mode: "legacy",
+            careplusProviderId: legacy.careplusProviderId,
+            careplusProviderName: legacy.careplusProviderName,
+          }
         : current.link;
     return {
       operatingPath: "ndis",
@@ -952,6 +966,125 @@ type LinkStatusResponse = {
   disconnected?: boolean;
 };
 
+async function syncCareplusRegistrationGroups(
+  businessId: string,
+  providerId: string,
+  registrationGroups: string[],
+  actorUid: string,
+): Promise<NdisSetupRecord> {
+  const setup = await getNdisSetup(businessId);
+  if (!setup) throw new NdisError(404, "NDIS setup has not started for this business.");
+  const codes = [...new Set(registrationGroups)].filter(isNdisGroupCode).sort();
+  const currentCodes = setup.selections
+    .filter((row) => !row.withdrawnAt)
+    .map((row) => row.code)
+    .sort();
+  const confirmed = setup.selections
+    .filter((row) => !row.withdrawnAt)
+    .every((row) => row.servicesConfirmed);
+  if (JSON.stringify(codes) === JSON.stringify(currentCodes) && confirmed) return setup;
+
+  const now = Date.now();
+  return mutateSetup(businessId, (current) => {
+    if (current.link.careplusProviderId !== providerId) {
+      throw new NdisError(409, "The CarePlus link changed.");
+    }
+    const prior = new Map(current.selections.map((row) => [row.code, row]));
+    const next = current.selections.map((row) =>
+      codes.includes(row.code)
+        ? {
+            ...row,
+            servicesConfirmed: true,
+            confirmedAt: row.confirmedAt ?? now,
+            confirmedBy: row.confirmedBy ?? current.ownerOptIn?.uid ?? actorUid,
+            withdrawnAt: null,
+          }
+        : { ...row, withdrawnAt: row.withdrawnAt ?? now },
+    );
+    for (const code of codes) {
+      if (!prior.has(code)) {
+        next.push({
+          code,
+          holding: "help",
+          servicesConfirmed: true,
+          servicesNote: "",
+          selectedAt: now,
+          confirmedAt: now,
+          confirmedBy: current.ownerOptIn?.uid ?? actorUid,
+          withdrawnAt: null,
+        });
+      }
+    }
+    return {
+      selections: selectionsToFirestore(next),
+      history: pushHistory(
+        historyEntry(actorUid, "services.synced", { providerId, groups: codes }),
+      ),
+    };
+  });
+}
+
+/** Updates an opted-in Trade setup when CarePlus confirms or repairs a link. */
+export async function syncCareplusDirectoryLink(input: {
+  businessId: string;
+  careplusProviderId: string;
+  providerName?: string;
+  registrationGroups?: string[];
+}): Promise<void> {
+  const setup = await getNdisSetup(input.businessId);
+  if (!setup) return;
+
+  const now = Date.now();
+  const saved = await mutateSetup(input.businessId, (current) => {
+    if (
+      current.link.status === "paused" &&
+      current.link.careplusProviderId === input.careplusProviderId
+    ) {
+      return {};
+    }
+    const optedIn = current.operatingPath === "ndis" && Boolean(current.ownerOptIn);
+    const sameProvider = current.link.careplusProviderId === input.careplusProviderId;
+    return {
+      link: {
+        ...EMPTY_LINK,
+        status: optedIn
+          ? sameProvider && current.link.status === "active"
+            ? "active"
+            : "linked"
+          : "legacy",
+        mode: optedIn ? "existing" : "legacy",
+        careplusProviderId: input.careplusProviderId,
+        careplusProviderName:
+          str(input.providerName) ??
+          (sameProvider ? current.link.careplusProviderName : null),
+        confirmedAt: sameProvider ? current.link.confirmedAt ?? now : now,
+        lastCheckedAt: now,
+        reason: null,
+      },
+      ...(optedIn ? { step: "status" } : {}),
+      history: pushHistory(
+        historyEntry(current.ownerOptIn?.uid ?? null, "link.directory.synced", {
+          providerId: input.careplusProviderId,
+        }),
+      ),
+    };
+  });
+
+  if (
+    input.registrationGroups &&
+    saved.operatingPath === "ndis" &&
+    saved.ownerOptIn &&
+    (saved.link.status === "linked" || saved.link.status === "active")
+  ) {
+    await syncCareplusRegistrationGroups(
+      input.businessId,
+      input.careplusProviderId,
+      input.registrationGroups,
+      saved.ownerOptIn.uid,
+    );
+  }
+}
+
 /**
  * Checks CarePlus and moves the link forward. Active needs: both organisations
  * confirmed, CarePlus shows the same verified mapping, the receiver accepts
@@ -1039,24 +1172,12 @@ export async function refreshCareplusLink(
   }
   const providerName = str(remote.providerName) ?? setup.link.careplusProviderName;
   if (Array.isArray(remote.registrationGroups)) {
-    const codes = [...new Set(remote.registrationGroups)].filter(code => isNdisGroupCode(code)).sort();
-    const currentCodes = setup.selections.filter(row => !row.withdrawnAt).map(row => row.code).sort();
-    const confirmed = setup.selections.filter(row => !row.withdrawnAt).every(row => row.servicesConfirmed);
-    if (JSON.stringify(codes) !== JSON.stringify(currentCodes) || !confirmed) {
-      setup = await mutateSetup(businessId, current => {
-        if (current.link.careplusProviderId !== providerId) throw new NdisError(409, "The CarePlus link changed.");
-        const prior = new Map(current.selections.map(row => [row.code, row]));
-        const next = current.selections.map(row => codes.includes(row.code) ? {
-          ...row, servicesConfirmed: true, confirmedAt: row.confirmedAt ?? now,
-          confirmedBy: row.confirmedBy ?? current.ownerOptIn?.uid ?? actor.uid, withdrawnAt: null,
-        } : { ...row, withdrawnAt: row.withdrawnAt ?? now });
-        for (const code of codes) if (!prior.has(code)) next.push({
-          code, holding: "help", servicesConfirmed: true, servicesNote: "",
-          selectedAt: now, confirmedAt: now, confirmedBy: current.ownerOptIn?.uid ?? actor.uid, withdrawnAt: null,
-        });
-        return { selections: selectionsToFirestore(next), history: pushHistory(historyEntry(actor.uid, "services.synced", { providerId, groups: codes })) };
-      });
-    }
+    setup = await syncCareplusRegistrationGroups(
+      businessId,
+      providerId,
+      remote.registrationGroups,
+      actor.uid,
+    );
   }
   // Scheme registration is recorded and checked in CarePlus; keep the latest copy.
   const schemes = parseCareSchemeSummaries(remote.careSchemes);
@@ -1192,10 +1313,11 @@ export async function disconnectCareplus(actor: NdisActor): Promise<NdisSetupRec
       }
     }
   }
-  const integration = adminDb.collection(CAREPLUS_INTEGRATIONS_COLLECTION).doc(actor.businessId);
-  const snap = await integration.get();
-  if (snap.exists && snap.data()?.source === "ndis_setup" && snap.data()?.careplusProviderId === current.link.careplusProviderId) {
-    await integration.set({ status: "revoked", revokedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+  if (current.link.careplusProviderId) {
+    await revokeCareplusIntegrationForProvider(
+      actor.businessId,
+      current.link.careplusProviderId,
+    );
   }
   const saved = await mutateSetup(actor.businessId, () => ({
     link: { ...EMPTY_LINK, status: "disconnected", reason: null },
@@ -1209,6 +1331,46 @@ export async function disconnectCareplus(actor: NdisActor): Promise<NdisSetupRec
     providerId: current.link.careplusProviderId,
   });
   return saved;
+}
+
+/** Applies a signed CarePlus-side unlink to the Trade mapping and setup. */
+export async function disconnectCareplusFromDirectory(
+  businessId: string,
+  careplusProviderId: string,
+): Promise<{ revoked: boolean }> {
+  const revoked = await revokeCareplusIntegrationForProvider(
+    businessId,
+    careplusProviderId,
+  );
+  if (!revoked) return { revoked: false };
+
+  const current = await getNdisSetup(businessId);
+  if (
+    current?.link.careplusProviderId === careplusProviderId &&
+    current.link.status !== "disconnected"
+  ) {
+    await mutateSetup(businessId, (latest) => {
+      if (
+        latest.link.careplusProviderId !== careplusProviderId ||
+        latest.link.status === "disconnected"
+      ) {
+        return {};
+      }
+      return {
+        link: { ...EMPTY_LINK, status: "disconnected", reason: null },
+        careSchemes: null,
+        step: "connect",
+        history: pushHistory(
+          historyEntry(null, "link.disconnected", {
+            providerId: careplusProviderId,
+            source: "careplus",
+          }),
+        ),
+      };
+    });
+    await trimHistory(businessId);
+  }
+  return { revoked: true };
 }
 
 /** One-time sign-in link to the linked CarePlus workspace for this owner. */

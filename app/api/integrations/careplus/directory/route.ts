@@ -1,9 +1,15 @@
 import {
   listDirectoryCustomers,
+  listDirectorySahServiceCatalogue,
   listDirectoryStaff,
   listDirectoryTenants,
   linkDirectoryProvider,
 } from "@/lib/integrations/careplus/directory";
+import {
+  disconnectCareplusFromDirectory,
+  syncCareplusDirectoryLink,
+} from "@/lib/ndis/server";
+import { isCatalogueDate } from "@/lib/care-funding/catalogue-versions";
 import {
   DirectoryAuthError,
   verifyCareplusDirectoryRequest,
@@ -41,7 +47,8 @@ export async function GET(request: Request) {
     const url = new URL(request.url);
     const view = url.searchParams.get("view") || "";
     const businessId = url.searchParams.get("businessId") || "";
-    const allowed = new Set(["view", "businessId"]);
+    const serviceDate = url.searchParams.get("serviceDate") || "";
+    const allowed = new Set(["view", "businessId", "serviceDate"]);
     for (const key of url.searchParams.keys()) {
       if (!allowed.has(key)) {
         return NextResponse.json(
@@ -51,14 +58,32 @@ export async function GET(request: Request) {
       }
     }
     if (view === "tenants") {
-      if (businessId) {
+      if (businessId || serviceDate) {
         return NextResponse.json(
-          { ok: false, error: "Tenant list does not accept a businessId." },
+          { ok: false, error: "Tenant list does not accept a businessId or serviceDate." },
           { status: 400, headers: { "Cache-Control": "no-store" } },
         );
       }
       return NextResponse.json(
         { ok: true, view, tenants: await listDirectoryTenants() },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (view === "sah-services") {
+      if (!BUSINESS_ID.test(businessId)) {
+        return NextResponse.json(
+          { ok: false, error: "A valid businessId is required." },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      if (!isCatalogueDate(serviceDate)) {
+        return NextResponse.json(
+          { ok: false, error: "serviceDate must be a real YYYY-MM-DD date." },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
+      return NextResponse.json(
+        { ok: true, view, businessId, ...(await listDirectorySahServiceCatalogue(serviceDate)) },
         { headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -71,6 +96,12 @@ export async function GET(request: Request) {
     if (!BUSINESS_ID.test(businessId)) {
       return NextResponse.json(
         { ok: false, error: "A valid businessId is required." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (serviceDate) {
+      return NextResponse.json(
+        { ok: false, error: "serviceDate is only accepted for the Support at Home service catalogue." },
         { status: 400, headers: { "Cache-Control": "no-store" } },
       );
     }
@@ -107,6 +138,7 @@ export async function POST(request: Request) {
       );
     }
     const body = json && typeof json === "object" ? (json as Record<string, unknown>) : {};
+    const action = body.action;
     const businessId =
       typeof body.businessId === "string" ? body.businessId.trim() : "";
     const careplusProviderId =
@@ -119,9 +151,39 @@ export async function POST(request: Request) {
         { status: 400, headers: { "Cache-Control": "no-store" } },
       );
     }
+    if (action !== undefined && action !== "disconnect") {
+      return NextResponse.json(
+        { ok: false, error: "Unsupported CarePlus directory action." },
+        { status: 400, headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    if (action === "disconnect") {
+      const result = await disconnectCareplusFromDirectory(
+        businessId,
+        careplusProviderId,
+      );
+      return NextResponse.json(
+        { ok: true, ...result },
+        { headers: { "Cache-Control": "no-store" } },
+      );
+    }
+    const providerName =
+      typeof body.providerName === "string" ? body.providerName.trim().slice(0, 160) : "";
+    const registrationGroups = Array.isArray(body.registrationGroups)
+      ? body.registrationGroups
+          .filter((code): code is string => typeof code === "string")
+          .slice(0, 38)
+      : undefined;
     const integration = await linkDirectoryProvider({
       businessId,
       careplusProviderId,
+      ...(providerName ? { careplusProviderName: providerName } : {}),
+    });
+    await syncCareplusDirectoryLink({
+      businessId,
+      careplusProviderId,
+      ...(providerName ? { providerName } : {}),
+      ...(registrationGroups ? { registrationGroups } : {}),
     });
     return NextResponse.json(
       { ok: true, integration },

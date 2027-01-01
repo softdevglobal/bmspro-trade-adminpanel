@@ -7,6 +7,18 @@ import { useAuth } from "@/lib/auth/auth-context";
 import type { CatalogueRow } from "@/lib/care-funding/catalogue-import";
 import { NDIS_CATALOGUE_2026_12_09, knownCatalogueSource } from "@/lib/care-funding/known-sources";
 import type { NdisPricingResult, NdisRegistrationOnDate } from "@/lib/care-funding/pricing";
+import {
+  SAH_EKIT_SOURCE_PAGE,
+  SAH_EKIT_V1_4_ARCHIVE_SHA256,
+  SAH_EKIT_V1_4_EFFECTIVE_FROM,
+  SAH_EKIT_V1_4_ROW_COUNT,
+  SAH_EKIT_V1_4_SHEET_COUNTS,
+  SAH_EKIT_V1_4_WORKBOOK_SHA256,
+  SAH_SERVICE_LIST_PUBLICATION_DATE,
+  SAH_SERVICE_LIST_SOURCE,
+  SAH_TAXONOMY,
+  SAH_TAXONOMY_COUNTS,
+} from "@/lib/care-funding/sah-taxonomy";
 import { NDIS_GROUPS } from "@/lib/ndis/catalogue";
 import {
   CATALOGUE_SCHEME_LABELS,
@@ -112,6 +124,8 @@ export function CareCatalogueBoard() {
   const [issues, setIssues] = useState<string[]>([]);
   const [message, setMessage] = useState("");
   const [showImport, setShowImport] = useState(false);
+  const [importScheme, setImportScheme] = useState<CatalogueScheme>("ndis");
+  const sahVersion = versions.find((version) => version.scheme === "sah" && version.sourceWorkbookSha256);
 
   const authHeaders = useCallback(async () => {
     if (!user || role !== "super_admin") throw new Error("Sign in as a super admin to manage care catalogues.");
@@ -196,10 +210,56 @@ export function CareCatalogueBoard() {
               services from {change.from} are held until a version starting on or after that date is published. Old rates are not carried over.
             </li>
           ))}
-          <li>Support at Home: blocked until the official Services Australia eKit is imported.</li>
+          <li>The eKit import provides reference data. It does not approve a participant or unlock a Support at Home invoice export.</li>
           <li>Claim types: {reference?.claimTemplateCount ? `${reference.claimTemplateCount} official template(s)` : "no official claim template yet, so every export is held"}.</li>
         </ul>
       </div>
+
+      <section aria-labelledby="sah-taxonomy-title" className="rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 id="sah-taxonomy-title" className="font-display text-lg font-semibold text-on-surface">Support at Home service list</h2>
+            <p className="mt-1 text-sm text-on-surface-variant">
+              {SAH_TAXONOMY_COUNTS.categories} contribution categories, {SAH_TAXONOMY_COUNTS.serviceTypes} service types and {SAH_TAXONOMY_COUNTS.services} service labels from the government list dated {SAH_SERVICE_LIST_PUBLICATION_DATE}. eKit v1.4 applies from {SAH_EKIT_V1_4_EFFECTIVE_FROM}.
+            </p>
+            <a href={SAH_SERVICE_LIST_SOURCE} target="_blank" rel="noreferrer" className="mt-2 inline-block text-sm font-medium text-primary underline">
+              Open the official Support at Home service list
+            </a>
+            <a href={SAH_EKIT_SOURCE_PAGE} target="_blank" rel="noreferrer" className="ml-4 mt-2 inline-block text-sm font-medium text-primary underline">
+              Get the Services Australia eKit
+            </a>
+          </div>
+          <span className={`rounded-full border px-3 py-1 text-xs font-semibold ${sahVersion?.status === "PUBLISHED" ? "border-emerald-300 bg-emerald-50 text-emerald-900" : "border-amber-300 bg-amber-50 text-amber-900"}`}>
+            {sahVersion ? `eKit ${sahVersion.status.toLowerCase()} · service eligibility still required` : "eKit not imported · SAH references held"}
+          </span>
+        </div>
+        <p className="mt-3 text-sm text-on-surface-variant">
+          These are display labels, not approval to bill. The eKit import stores official service, item, wraparound, professional and validation references. A participant&apos;s approved services, care plan, delivery and funding source still need to be checked separately before a claim can be made.
+        </p>
+        <p className="mt-2 text-sm text-on-surface-variant">
+          Personal care is in Clinical supports for services delivered from 1 October 2026. Services delivered through 30 September 2026 remain under Independence.
+        </p>
+        <details className="mt-3 rounded-lg border border-outline-variant/70 p-3">
+          <summary className="cursor-pointer text-sm font-semibold text-on-surface">View the 49 service labels</summary>
+          <div className="mt-3 grid gap-4 lg:grid-cols-3">
+            {SAH_TAXONOMY.map((category) => (
+              <section key={category.id} aria-label={category.label} className="rounded-lg bg-surface-container-low p-3">
+                <h3 className="font-semibold text-on-surface">{category.label}</h3>
+                <div className="mt-3 space-y-3">
+                  {category.serviceTypes.map((type) => (
+                    <div key={type.id}>
+                      <h4 className="text-sm font-medium text-on-surface">{type.label}</h4>
+                      <ul className="mt-1 list-disc space-y-0.5 pl-5 text-xs text-on-surface-variant">
+                        {type.services.map((service) => <li key={service}>{service}</li>)}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            ))}
+          </div>
+        </details>
+      </section>
 
       {error && (
         <div role="alert" className="rounded-xl border border-error/30 bg-error-container px-4 py-3 text-sm text-on-error-container">
@@ -223,7 +283,7 @@ export function CareCatalogueBoard() {
           </div>
         </div>
         {showImport && reference && (
-          <ImportForm busy={busy} limits={reference.limits} onImport={async (body) => {
+          <ImportForm busy={busy} limits={reference.limits} scheme={importScheme} onSchemeChange={setImportScheme} onImport={async (body) => {
             const ok = await act({ action: "import", ...body }, "Imported as a draft. Check its rows, then validate it.");
             if (ok) setShowImport(false);
           }} />
@@ -461,7 +521,27 @@ function PriceCheck({ authHeaders, reference }: { authHeaders: () => Promise<Rec
   );
 }
 
-function ImportForm({ busy, limits, onImport }: {
+function ImportForm({ busy, limits, scheme, onSchemeChange, onImport }: {
+  busy: boolean;
+  limits: Reference["limits"];
+  scheme: CatalogueScheme;
+  onSchemeChange: (scheme: CatalogueScheme) => void;
+  onImport: (body: Record<string, unknown>) => Promise<void>;
+}) {
+  return (
+    <div className="space-y-3">
+      <div className="flex flex-wrap gap-2" role="group" aria-label="Catalogue type to import">
+        <button type="button" className={scheme === "ndis" ? buttonClass : quietButtonClass} disabled={busy} onClick={() => onSchemeChange("ndis")}>NDIS support catalogue</button>
+        <button type="button" className={scheme === "sah" ? buttonClass : quietButtonClass} disabled={busy} onClick={() => onSchemeChange("sah")}>Support at Home eKit</button>
+      </div>
+      {scheme === "ndis"
+        ? <NdisImportForm busy={busy} limits={limits} onImport={onImport} />
+        : <SahEkitImportForm busy={busy} limits={limits} onImport={onImport} />}
+    </div>
+  );
+}
+
+function NdisImportForm({ busy, limits, onImport }: {
   busy: boolean;
   limits: Reference["limits"];
   onImport: (body: Record<string, unknown>) => Promise<void>;
@@ -531,7 +611,7 @@ function ImportForm({ busy, limits, onImport }: {
       <p className="text-sm text-on-surface-variant">
         Use the CSV with every record: Source Sheet and Source Row columns, then the workbook&apos;s own columns as they are (prices in National,
         Remote and Very Remote; flags Y, N or NA). The import is refused if the file&apos;s SHA-256, row count or sheet counts differ.
-        Support at Home has no importer until the official eKit is available.
+        Support at Home uses a separate eKit ZIP importer.
       </p>
       <div className="flex flex-wrap items-center gap-2">
         <button type="button" className={quietButtonClass} onClick={fillKnownSource}>Fill in the 9 Dec 2026 source details</button>
@@ -582,6 +662,94 @@ function ImportForm({ busy, limits, onImport }: {
       </div>
       {problem && <p role="alert" className="text-sm text-error">{problem}</p>}
       <button type="submit" className={buttonClass} disabled={busy}>{busy ? "Importing…" : "Import as draft"}</button>
+    </form>
+  );
+}
+
+function SahEkitImportForm({ busy, limits, onImport }: {
+  busy: boolean;
+  limits: Reference["limits"];
+  onImport: (body: Record<string, unknown>) => Promise<void>;
+}) {
+  const [label, setLabel] = useState("Support at Home eKit v1.4 (1 Oct 2026)");
+  const [note, setNote] = useState("");
+  const [file, setFile] = useState<File | null>(null);
+  const [fileHash, setFileHash] = useState("");
+  const [problem, setProblem] = useState("");
+  const [hashing, setHashing] = useState(false);
+
+  async function chooseFile(next: File | null) {
+    setFile(next);
+    setFileHash("");
+    setProblem("");
+    if (!next) return;
+    if (next.size > limits.fileBytes) {
+      setProblem(`The ZIP is larger than ${limits.fileBytes / 1024 / 1024} MB.`);
+      return;
+    }
+    setHashing(true);
+    try {
+      const hash = await fileSha256(next);
+      setFileHash(hash);
+      if (hash !== SAH_EKIT_V1_4_ARCHIVE_SHA256) {
+        setProblem("This file does not match the supplied Services Australia eKit v1.4 archive.");
+      }
+    } catch {
+      setProblem("The ZIP could not be read in this browser.");
+    } finally {
+      setHashing(false);
+    }
+  }
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    setProblem("");
+    if (!file) return setProblem("Choose the official Support at Home eKit ZIP.");
+    if (fileHash !== SAH_EKIT_V1_4_ARCHIVE_SHA256) return setProblem("Choose the exact eKit v1.4 ZIP so its checksum can be verified.");
+    await onImport({
+      scheme: "sah",
+      label,
+      sourceUrl: SAH_EKIT_SOURCE_PAGE,
+      sourceFileName: file.name,
+      fileBase64: await fileToBase64(file),
+      expectedSha256: fileHash,
+      sourceWorkbookSha256: SAH_EKIT_V1_4_WORKBOOK_SHA256,
+      effectiveFrom: SAH_EKIT_V1_4_EFFECTIVE_FROM,
+      effectiveTo: null,
+      expectedRowCount: SAH_EKIT_V1_4_ROW_COUNT,
+      expectedSheetCounts: SAH_EKIT_V1_4_SHEET_COUNTS,
+      note,
+    });
+  }
+
+  return (
+    <form onSubmit={submit} className="space-y-3 rounded-xl border border-outline-variant bg-surface-container-lowest p-4">
+      <h3 className="font-semibold text-on-surface">Import the official Support at Home eKit v1.4</h3>
+      <p className="text-sm text-on-surface-variant">
+        This checks the ZIP and workbook checksums, the version/date in the workbook, all six reference sheets ({SAH_EKIT_V1_4_ROW_COUNT} rows), and that the official invoice template matches its sample upload. It creates a draft only.
+      </p>
+      <div className="grid gap-3 md:grid-cols-2">
+        <label className="text-sm">Version name
+          <input required minLength={3} maxLength={120} className={inputClass} value={label} onChange={(event) => setLabel(event.target.value)} />
+        </label>
+        <label className="text-sm">Applies from
+          <input readOnly className={`${inputClass} bg-surface-container-low`} value={SAH_EKIT_V1_4_EFFECTIVE_FROM} />
+        </label>
+        <label className="text-sm md:col-span-2">Official ZIP file
+          <input required type="file" accept=".zip,application/zip" className={inputClass} disabled={hashing || busy} onChange={(event) => void chooseFile(event.target.files?.[0] ?? null)} />
+        </label>
+        <div className="text-xs text-on-surface-variant md:col-span-2">
+          <p>Expected ZIP SHA-256: <span className="break-all font-mono">{SAH_EKIT_V1_4_ARCHIVE_SHA256}</span></p>
+          {fileHash && <p className={fileHash === SAH_EKIT_V1_4_ARCHIVE_SHA256 ? "mt-1 text-emerald-700" : "mt-1 text-error"}>Selected file SHA-256: <span className="break-all font-mono">{fileHash}</span></p>}
+        </div>
+        <label className="text-sm md:col-span-2">Review note (optional)
+          <input maxLength={1000} className={inputClass} value={note} onChange={(event) => setNote(event.target.value)} />
+        </label>
+      </div>
+      {problem && <p role="alert" className="text-sm text-error">{problem}</p>}
+      <button type="submit" className={buttonClass} disabled={busy || hashing || !file || fileHash !== SAH_EKIT_V1_4_ARCHIVE_SHA256}>
+        {busy || hashing ? "Checking…" : "Import eKit as draft"}
+      </button>
     </form>
   );
 }
@@ -720,7 +888,7 @@ function VersionCard({ version, busy, act, authHeaders }: {
         )}
       </div>
 
-      {showRows && <RowsTable versionId={version.id} headers={version.headers} authHeaders={authHeaders} />}
+      {showRows && <RowsTable versionId={version.id} scheme={version.scheme} headers={version.headers} headersBySheet={version.sheetHeaders} authHeaders={authHeaders} />}
 
       {version.history.length > 0 && (
         <details className="text-sm">
@@ -736,9 +904,11 @@ function VersionCard({ version, busy, act, authHeaders }: {
   );
 }
 
-function RowsTable({ versionId, headers, authHeaders }: {
+function RowsTable({ versionId, scheme, headers, headersBySheet, authHeaders }: {
   versionId: string;
+  scheme: CatalogueScheme;
   headers: string[];
+  headersBySheet?: Record<string, string[]>;
   authHeaders: () => Promise<Record<string, string>>;
 }) {
   const [rows, setRows] = useState<CatalogueRow[]>([]);
@@ -747,6 +917,7 @@ function RowsTable({ versionId, headers, authHeaders }: {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [open, setOpen] = useState<string | null>(null);
+  const isSah = scheme === "sah";
 
   const fetchRows = useCallback(async (next: string | null, search: string) => {
     const params = new URLSearchParams({ versionId, limit: "50" });
@@ -788,7 +959,7 @@ function RowsTable({ versionId, headers, authHeaders }: {
     <div className="space-y-2">
       <form className="flex gap-2" onSubmit={(event) => { event.preventDefault(); void fetchPage(null, query); }}>
         <label className="flex-1"><span className="sr-only">Item number starts with</span>
-          <input className={inputClass} value={query} maxLength={64} placeholder="Item number starts with, e.g. 01_020" onChange={(event) => setQuery(event.target.value)} />
+          <input className={inputClass} value={query} maxLength={64} placeholder={isSah ? "Reference code starts with, e.g. SERV-" : "Item number starts with, e.g. 01_020"} onChange={(event) => setQuery(event.target.value)} />
         </label>
         <button type="submit" className={quietButtonClass} disabled={loading}>Search</button>
       </form>
@@ -797,13 +968,33 @@ function RowsTable({ versionId, headers, authHeaders }: {
         <table className="w-full text-left text-xs">
           <thead className="bg-surface-container-low text-on-surface-variant">
             <tr>
-              {["Source", "Item number", "Name", "Group", "Unit", "Quote", "Dates", "National", "Remote", "Very remote", "Flags (Y)", "Problems"].map((label) => (
+              {(isSah ? ["Source", "Reference code", "Description", "Service relationship", "Classification", "Source details"] : ["Source", "Item number", "Name", "Group", "Unit", "Quote", "Dates", "National", "Remote", "Very remote", "Flags (Y)", "Problems"]).map((label) => (
                 <th key={label} scope="col" className="px-3 py-2 font-medium">{label}</th>
               ))}
             </tr>
           </thead>
           <tbody className="divide-y divide-outline-variant/60">
             {rows.map((row) => (
+              isSah ? (
+                <tr key={row.id} className={row.issues.length ? "bg-error-container/40" : ""}>
+                  <td className="whitespace-nowrap px-3 py-2">{row.sheet} · {row.sourceRow}</td>
+                  <td className="whitespace-nowrap px-3 py-2 font-mono">
+                    <button type="button" className="underline decoration-dotted" onClick={() => setOpen((current) => current === row.id ? null : row.id)}>{row.code || "—"}</button>
+                  </td>
+                  <td className="px-3 py-2">{row.name}</td>
+                  <td className="px-3 py-2">{row.groupName ?? row.group ?? "—"}</td>
+                  <td className="px-3 py-2">{row.category ?? "—"}</td>
+                  <td className="px-3 py-2">
+                    {open === row.id ? (
+                      <dl className="space-y-0.5">
+                        {(headersBySheet?.[row.sheet] ?? headers).map((header, index) => (
+                          <div key={`${header}-${index}`}><dt className="inline text-on-surface-variant">{header}: </dt><dd className="inline">{row.cells[index] === "" ? "(blank)" : row.cells[index]}</dd></div>
+                        ))}
+                      </dl>
+                    ) : <button type="button" className="underline" onClick={() => setOpen(row.id)}>View source row</button>}
+                  </td>
+                </tr>
+              ) : (
               <tr key={row.id} className={row.issues.length ? "bg-error-container/40" : ""}>
                 <td className="whitespace-nowrap px-3 py-2">{row.sheet} · {row.sourceRow}</td>
                 <td className="whitespace-nowrap px-3 py-2 font-mono">
@@ -827,8 +1018,9 @@ function RowsTable({ versionId, headers, authHeaders }: {
                 <td className="px-3 py-2">{(Object.keys(FLAG_SHORT) as Array<keyof CatalogueRow["flags"]>).filter((flag) => row.flags[flag] === "Y").map((flag) => FLAG_SHORT[flag]).join(", ") || "—"}</td>
                 <td className="px-3 py-2">{[...(row.quarantined ? ["Quarantined"] : []), ...row.issues, ...row.warnings].join(" ") || "—"}</td>
               </tr>
+              )
             ))}
-            {!loading && rows.length === 0 && <tr><td colSpan={12} className="px-3 py-4 text-center text-on-surface-variant">No rows.</td></tr>}
+            {!loading && rows.length === 0 && <tr><td colSpan={isSah ? 6 : 12} className="px-3 py-4 text-center text-on-surface-variant">No rows.</td></tr>}
           </tbody>
         </table>
       </div>

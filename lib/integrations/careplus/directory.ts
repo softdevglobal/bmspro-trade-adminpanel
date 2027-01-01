@@ -5,6 +5,7 @@ import {
   listBusinessStaffDirectory,
   upsertCareplusIntegration,
 } from "@/lib/integrations/careplus/mapping";
+import { publishedSahServiceCatalogue } from "@/lib/care-funding/server";
 import { listAllTenants } from "@/lib/onboarding/tenant-list-server";
 
 const DIRECTORY_LIMIT = 200;
@@ -60,13 +61,20 @@ export async function listDirectoryStaff(
   }));
 }
 
+/** Published, national reference data only; no provider or participant records. */
+export async function listDirectorySahServiceCatalogue(serviceDate: string) {
+  return publishedSahServiceCatalogue(serviceDate);
+}
+
 export async function linkDirectoryProvider(input: {
   businessId: string;
   careplusProviderId: string;
+  careplusProviderName?: string;
 }) {
   return upsertCareplusIntegration({
     businessId: input.businessId,
     careplusProviderId: input.careplusProviderId,
+    careplusProviderName: input.careplusProviderName,
     actorUid: "careplus-directory",
     actorEmail: undefined,
   });

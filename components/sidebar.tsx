@@ -398,27 +398,39 @@ export function Sidebar({
   const [flyoutGroup, setFlyoutGroup] = useState<string | null>(null);
 
   useEffect(() => {
-    if (role !== "business_owner" || !businessId || !user) return;
+    if (role !== "business_owner" || !businessId || !user) {
+      setCareplusConnectedBusinessId(null);
+      return;
+    }
     let active = true;
-    void user
-      .getIdToken()
-      .then((token) =>
-        fetch("/api/careplus/connection", {
-          headers: { Authorization: `Bearer ${token}` },
-          cache: "no-store",
-        }),
-      )
-      .then(async (response) => (response.ok ? response.json() : null))
-      .then((result) => {
-        if (active) {
-          setCareplusConnectedBusinessId(result?.connected === true ? businessId : null);
-        }
-      })
-      .catch(() => {
-        if (active) setCareplusConnectedBusinessId(null);
-      });
+    let requestId = 0;
+    const refreshConnection = () => {
+      const currentRequest = ++requestId;
+      void user
+        .getIdToken()
+        .then((token) =>
+          fetch("/api/careplus/connection", {
+            headers: { Authorization: `Bearer ${token}` },
+            cache: "no-store",
+          }),
+        )
+        .then(async (response) => (response.ok ? response.json() : null))
+        .then((result) => {
+          if (active && currentRequest === requestId) {
+            setCareplusConnectedBusinessId(result?.connected === true ? businessId : null);
+          }
+        })
+        .catch(() => {
+          if (active && currentRequest === requestId) setCareplusConnectedBusinessId(null);
+        });
+    };
+    refreshConnection();
+    window.addEventListener("careplus-connection-changed", refreshConnection);
+    window.addEventListener("focus", refreshConnection);
     return () => {
       active = false;
+      window.removeEventListener("careplus-connection-changed", refreshConnection);
+      window.removeEventListener("focus", refreshConnection);
     };
   }, [role, businessId, user, pathname]);
   const showLabels = isExpanded || isMobileOpen;

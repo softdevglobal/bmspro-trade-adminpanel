@@ -153,7 +153,7 @@ export function NdisClaimsBoard() {
 
   return <div className="space-y-6 pb-12">
     <header className="rounded-2xl bg-surface-container-low p-6">
-      <p className="text-xs font-bold uppercase tracking-wider text-primary">NDIS finance · C04</p>
+      <p className="text-xs font-bold uppercase tracking-wider text-primary">NDIS finance</p>
       <h1 className="mt-2 font-display text-2xl font-bold text-on-surface">Claim preparation</h1>
       <p className="mt-2 max-w-3xl text-sm text-on-surface-variant">Prepare, export and reconcile NDIS claims from completed visits. NDIA bulk files use the current provider guide fields. Portal submission still happens in myplace; an upload message never counts as payment.</p>
     </header>

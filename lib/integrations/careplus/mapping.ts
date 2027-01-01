@@ -80,6 +80,7 @@ export async function listCareplusIntegrations(): Promise<
 export async function upsertCareplusIntegration(input: {
   businessId: string;
   careplusProviderId: string;
+  careplusProviderName?: string;
   actorUid: string;
   actorEmail: string | undefined;
 }): Promise<CareplusIntegrationRecord> {
@@ -123,6 +124,7 @@ export async function upsertCareplusIntegration(input: {
       businessId,
       businessName,
       careplusProviderId,
+      careplusProviderName: input.careplusProviderName?.trim().slice(0, 160) || null,
       status: "active",
       mappingRevision: nextRevision,
       verifiedBy: input.actorUid,
@@ -163,6 +165,38 @@ export async function revokeCareplusIntegration(
 
   const saved = await ref.get();
   return mapIntegrationDoc(saved.id, saved.data() ?? {});
+}
+
+/** Revokes only the mapping that the CarePlus unlink event refers to. */
+export async function revokeCareplusIntegrationForProvider(
+  businessId: string,
+  careplusProviderId: string,
+): Promise<boolean> {
+  const normalizedBusinessId = businessId.trim();
+  const normalizedProviderId = careplusProviderId.trim();
+  if (!normalizedBusinessId || !normalizedProviderId) return false;
+
+  const ref = adminDb
+    .collection(CAREPLUS_INTEGRATIONS_COLLECTION)
+    .doc(normalizedBusinessId);
+  return adminDb.runTransaction(async (tx) => {
+    const snap = await tx.get(ref);
+    if (!snap.exists) return false;
+    const data = snap.data() ?? {};
+    if (asString(data.careplusProviderId) !== normalizedProviderId) return false;
+    if (data.status !== "revoked") {
+      tx.set(
+        ref,
+        {
+          status: "revoked",
+          revokedAt: FieldValue.serverTimestamp(),
+          updatedAt: FieldValue.serverTimestamp(),
+        },
+        { merge: true },
+      );
+    }
+    return true;
+  });
 }
 
 export async function touchCareplusIntegration(

@@ -66,6 +66,8 @@ export type CatalogueVersion = {
   rowCount: number;
   sheetCounts: Record<string, number>;
   headers: string[];
+  /** Per-sheet source headers for multi-sheet Support at Home eKit rows. */
+  sheetHeaders?: Record<string, string[]>;
   /** Headers BMS does not read; their cells are kept in every row. Part of the schema review. */
   unusedHeaders: string[];
   digest: string;

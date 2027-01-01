@@ -62,6 +62,16 @@ import {
   codeNamespaceIssue,
 } from "@/lib/care-funding/code-types";
 import {
+  importSahEkitZip,
+  verifySahEkitReadback,
+} from "@/lib/care-funding/sah-ekit-import";
+import { sahServicesFromRows } from "@/lib/care-funding/sah-reference";
+import {
+  SAH_EKIT_SOURCE_PAGE,
+  SAH_EKIT_V1_4_EFFECTIVE_FROM,
+  SAH_EKIT_V1_4_SCHEMA_VERSION,
+} from "@/lib/care-funding/sah-taxonomy";
+import {
   NDIS_FUNDING_ARRANGEMENTS,
   NDIS_FUNDING_LABELS,
   NDIS_PRICE_REGION_LABELS,
@@ -156,6 +166,10 @@ export function mapCatalogueVersion(id: string, data: DocumentData): CatalogueVe
     rowCount: count(data.rowCount),
     sheetCounts: counts(data.sheetCounts),
     headers: Array.isArray(data.headers) ? data.headers.map((header: unknown) => text(header)) : [],
+    sheetHeaders: data.sheetHeaders && typeof data.sheetHeaders === "object"
+      ? Object.fromEntries(Object.entries(data.sheetHeaders as Record<string, unknown>).flatMap(([sheet, headers]) =>
+        Array.isArray(headers) ? [[sheet, headers.map((header) => text(header))]] : []))
+      : undefined,
     unusedHeaders: Array.isArray(data.unusedHeaders) ? data.unusedHeaders.map((header: unknown) => text(header)) : [],
     digest: text(data.digest),
     errorRowCount: count(data.errorRowCount),
@@ -309,6 +323,35 @@ export async function resolveCatalogueServiceDate(input: { scheme: CatalogueSche
   return { ok: true as const, version: row.version, row: row.row };
 }
 
+/** Public reference-data subset for a linked CarePlus provider. No participant or provider records are returned. */
+export async function publishedSahServiceCatalogue(serviceDate: string) {
+  const resolution = resolveCatalogueVersion(await listCatalogueVersions(), "sah", serviceDate, []);
+  if (!resolution.ok) return { available: false as const, hold: resolution, catalogue: null, services: [] };
+  const version = resolution.version;
+  const rows = await readAllRows(version.id);
+  const services = sahServicesFromRows(version.sheetHeaders ?? {}, rows);
+  if (!services.length) {
+    return {
+      available: false as const,
+      hold: { code: "SAH_REFERENCE_UNVERIFIED" as const, message: "The published Support at Home reference has no coded services." },
+      catalogue: null,
+      services: [],
+    };
+  }
+  return {
+    available: true as const,
+    hold: null,
+    catalogue: {
+      versionId: version.id,
+      label: version.label,
+      effectiveFrom: version.effectiveFrom,
+      effectiveTo: version.effectiveTo,
+      schemaVersion: version.schemaVersion,
+    },
+    services,
+  };
+}
+
 /**
  * Item coverage per NDIS registration group from the catalogue in force
  * today (Sydney). Null when none is published. Never throws: coverage is
@@ -459,21 +502,73 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
     throw new CareFundingError(400, "Check the import details.", null, parsed.error.issues.map((issue) => `${issue.path.join(".") || "request"}: ${issue.message}`));
   }
   const input = parsed.data;
-  if (input.scheme === "sah") {
-    throw new CareFundingError(409,
-      "There is no Support at Home importer yet: the official Services Australia eKit is needed first. Support at Home codes stay blocked.",
-      "SAH_REFERENCE_UNVERIFIED");
-  }
   const bytes = new Uint8Array(Buffer.from(input.fileBase64, "base64"));
-  const result = importNdisCatalogueCsv(bytes, {
-    expectedSha256: input.expectedSha256,
-    expectedRowCount: input.expectedRowCount,
-    expectedSheetCounts: input.expectedSheetCounts ?? null,
-    sourceWorkbookSha256: input.sourceWorkbookSha256 ?? null,
-  });
-  if (!result.ok) throw new CareFundingError(400, "The file was not imported.", null, result.issues);
+  let rows: CatalogueRow[];
+  let sha256: string;
+  let sourceWorkbookSha256: string | null;
+  let schemaVersion: string;
+  let sheetCounts: Record<string, number>;
+  let headers: string[];
+  let sheetHeaders: Record<string, string[]> | undefined;
+  let unusedHeaders: string[];
+  let sourceCheck: CatalogueSourceCheck | null;
+  let blankLines: number;
+  let digest: string;
+  let errorRowCount: number;
+  let quarantinedCount: number;
+  let warningCount: number;
+  if (input.scheme === "sah") {
+    if (input.sourceUrl !== SAH_EKIT_SOURCE_PAGE) throw new CareFundingError(400, "Use the Services Australia Support at Home eKit source page.");
+    if (input.effectiveFrom !== SAH_EKIT_V1_4_EFFECTIVE_FROM) {
+      throw new CareFundingError(400, `The eKit v1.4 effective date is ${SAH_EKIT_V1_4_EFFECTIVE_FROM}.`);
+    }
+    const result = await importSahEkitZip(bytes, {
+      expectedSha256: input.expectedSha256,
+      expectedRowCount: input.expectedRowCount,
+      expectedSheetCounts: input.expectedSheetCounts ?? null,
+    });
+    if (!result.ok) throw new CareFundingError(400, "The Support at Home eKit was not imported.", "SAH_REFERENCE_UNVERIFIED", result.issues);
+    if (input.sourceWorkbookSha256 && input.sourceWorkbookSha256 !== result.data.workbookSha256) {
+      throw new CareFundingError(400, "The reference workbook SHA-256 does not match the eKit v1.4 workbook.");
+    }
+    rows = result.data.rows;
+    sha256 = result.data.sha256;
+    sourceWorkbookSha256 = result.data.workbookSha256;
+    schemaVersion = SAH_EKIT_V1_4_SCHEMA_VERSION;
+    sheetCounts = result.data.sheetCounts;
+    sheetHeaders = result.data.sheetHeaders;
+    headers = result.data.sheetHeaders["SaH Service List"] ?? [];
+    unusedHeaders = [];
+    sourceCheck = result.data.sourceCheck;
+    blankLines = result.data.blankLines;
+    digest = result.data.digest;
+    errorRowCount = 0;
+    quarantinedCount = 0;
+    warningCount = 0;
+  } else {
+    const result = importNdisCatalogueCsv(bytes, {
+      expectedSha256: input.expectedSha256,
+      expectedRowCount: input.expectedRowCount,
+      expectedSheetCounts: input.expectedSheetCounts ?? null,
+      sourceWorkbookSha256: input.sourceWorkbookSha256 ?? null,
+    });
+    if (!result.ok) throw new CareFundingError(400, "The file was not imported.", null, result.issues);
+    rows = result.rows;
+    sha256 = result.sha256;
+    sourceWorkbookSha256 = input.sourceWorkbookSha256 ?? null;
+    schemaVersion = NDIS_CATALOGUE_SCHEMA_VERSION;
+    sheetCounts = result.sheetCounts;
+    headers = result.headers;
+    unusedHeaders = result.unusedHeaders;
+    sourceCheck = result.sourceCheck;
+    blankLines = result.blankLines;
+    digest = result.digest;
+    errorRowCount = result.errorRowCount;
+    quarantinedCount = result.quarantinedCount;
+    warningCount = result.warningCount;
+  }
 
-  const id = `${input.scheme}-${result.sha256.slice(0, 16)}`;
+  const id = `${input.scheme}-${sha256.slice(0, 16)}`;
   const ref = versionsRef().doc(id);
   const existing = await ref.get();
   if (existing.exists) {
@@ -482,9 +577,9 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
   }
 
   // Rows first, version last: a version only appears once all its rows exist.
-  for (let start = 0; start < result.rows.length; start += BATCH_SIZE) {
+  for (let start = 0; start < rows.length; start += BATCH_SIZE) {
     const batch = adminDb.batch();
-    for (const row of result.rows.slice(start, start + BATCH_SIZE)) {
+    for (const row of rows.slice(start, start + BATCH_SIZE)) {
       batch.set(ref.collection(ROWS_SUBCOLLECTION).doc(row.id), rowDoc(row));
     }
     await batch.commit();
@@ -495,26 +590,27 @@ export async function importCatalogueVersion(admin: CareFundingAdmin, body: unkn
     label: input.label,
     sourceUrl: input.sourceUrl,
     sourceFileName: input.sourceFileName,
-    sourceSha256: result.sha256,
-    sourceWorkbookSha256: input.sourceWorkbookSha256 ?? null,
-    schemaVersion: NDIS_CATALOGUE_SCHEMA_VERSION,
+    sourceSha256: sha256,
+    sourceWorkbookSha256,
+    schemaVersion,
     importedAt: now,
     importedBy: admin.uid,
     importedByEmail: admin.email,
     effectiveFrom: input.effectiveFrom,
     effectiveTo: input.effectiveTo ?? null,
     status: "DRAFT" as const,
-    rowCount: result.rows.length,
-    sheetCounts: result.sheetCounts,
-    headers: result.headers,
-    unusedHeaders: result.unusedHeaders,
-    sourceCheck: result.sourceCheck,
-    digest: result.digest,
-    errorRowCount: result.errorRowCount,
-    quarantinedCount: result.quarantinedCount,
-    warningCount: result.warningCount,
-    blankLines: result.blankLines,
-    groupCounts: catalogueGroupCounts(result.rows, input.effectiveFrom),
+    rowCount: rows.length,
+    sheetCounts,
+    headers,
+    ...(sheetHeaders ? { sheetHeaders } : {}),
+    unusedHeaders,
+    sourceCheck,
+    digest,
+    errorRowCount,
+    quarantinedCount,
+    warningCount,
+    blankLines,
+    groupCounts: input.scheme === "ndis" ? catalogueGroupCounts(rows, input.effectiveFrom) : {},
     expectedRowCount: input.expectedRowCount,
     expectedSheetCounts: input.expectedSheetCounts ?? null,
     note: input.note ?? "",
@@ -544,7 +640,10 @@ export async function validateCatalogueVersion(admin: CareFundingAdmin, id: stri
   const version = await getVersion(id);
   const blocker = validateBlocker(version);
   if (blocker) throw new CareFundingError(409, blocker);
-  const readback = verifyCatalogueReadback(version, await readAllRows(id));
+  const storedRows = await readAllRows(id);
+  const readback = version.scheme === "sah"
+    ? verifySahEkitReadback(version, storedRows)
+    : verifyCatalogueReadback(version, storedRows);
   if (!readback.ok) throw new CareFundingError(409, "Readback failed. Discard this version and import the file again.", "PRICE_CATALOGUE_MISMATCH", readback.issues);
 
   const ref = versionsRef().doc(id);
@@ -567,7 +666,10 @@ export async function validateCatalogueVersion(admin: CareFundingAdmin, id: stri
 export async function publishCatalogueVersion(admin: CareFundingAdmin, id: string, approval: CatalogueApproval): Promise<CatalogueVersion> {
   const version = await getVersion(id);
   // Readback again: the approval is for the exact rows stored right now.
-  const readback = verifyCatalogueReadback(version, await readAllRows(id));
+  const storedRows = await readAllRows(id);
+  const readback = version.scheme === "sah"
+    ? verifySahEkitReadback(version, storedRows)
+    : verifyCatalogueReadback(version, storedRows);
   if (!readback.ok) throw new CareFundingError(409, "Readback failed. The version cannot be published.", "PRICE_CATALOGUE_MISMATCH", readback.issues);
 
   const ref = versionsRef().doc(id);

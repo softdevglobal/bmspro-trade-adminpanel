@@ -470,8 +470,8 @@ export function NdisSetupBoard() {
 
           {link.status === "legacy" ? (
             <p className="mt-4 rounded-lg border border-outline-variant bg-surface-container-low px-3 py-3 font-body text-[13px] text-on-surface-variant">
-              This business already has a CarePlus link. It keeps its current access and record capture while migration is
-              validated. Support reconciles it; nothing is relinked automatically.
+              Existing CarePlus account: <strong className="text-on-surface">{link.careplusProviderName || (link.careplusProviderId ? `Provider ID ${link.careplusProviderId}` : "account name unavailable")}</strong>.
+              It keeps its current access and record capture while migration is validated. Support reconciles it; nothing is relinked automatically.
             </p>
           ) : link.status === "pending_careplus" ? (
             <div className="mt-4 flex flex-col gap-3 rounded-xl border border-primary/25 bg-primary-fixed/20 p-4">
@@ -614,6 +614,7 @@ export function NdisSetupBoard() {
                     <button type="button" className="inline-flex items-center rounded-lg bg-error px-4 py-2.5 font-body text-[13px] font-semibold text-on-error disabled:opacity-60" disabled={busy} onClick={() => void run(async () => {
                       apply(await call("/api/ndis/careplus", { action: "disconnect", confirm: true }), { keepStep: true });
                       setConfirmDisconnect(false);
+                      window.dispatchEvent(new Event("careplus-connection-changed"));
                       setNotice("CarePlus disconnected. Ordinary Trade work is unaffected.");
                     })}>Disconnect CarePlus</button>
                   </div>
