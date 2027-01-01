@@ -38,6 +38,7 @@
     "test:value-summaries": "tsx --test scripts/test-value-summaries.ts",
     "test:email-integration": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-email-integration.ts",
     "test:ai-staff-assignment": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-staff-assignment.ts scripts/test-ai-assignment-transaction.ts",
+    "test:sms-queue": "firebase emulators:exec --only firestore --project demo-bms-security-test \"tsx --test scripts/test-sms-queue.ts\"",
     "test:ai-voice-bridge": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-voice-bridge.ts scripts/test-ai-did-mappings.ts scripts/test-ai-voice-actions.ts scripts/test-ai-voice-customer-account.ts scripts/test-ai-voice-jobs.ts",
     "test:ai-voice-quotation": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-voice-quotation.ts",
     "test:ai-knowledge": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-ai-knowledge.ts",

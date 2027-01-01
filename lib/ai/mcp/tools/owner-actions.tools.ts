@@ -1001,7 +1001,7 @@ export function ownerActionTools(owner: ActionOwner) {
         const sentCount = typeof sent.data.sentCount === "number" ? sent.data.sentCount : 0;
         const requested = typeof sent.data.requestedCount === "number" ? sent.data.requestedCount : sentCount;
         return { status: "DONE", kind, sentCount, requestedCount: requested,
-          message: `Sent to ${sentCount} of ${requested} customers. Tell the owner.` };
+          message: `${sent.data.queued === true ? "Queued" : "Sent"} to ${sentCount} of ${requested} customers. Tell the owner.` };
       }
       if (kind === "email_send" || kind === "email_trash" || kind === "email_retry") {
         if (!ownerEmailEnabled()) return { status: "UNAVAILABLE", message: "Voice email is disabled. Nothing was changed." };

@@ -183,11 +183,11 @@ export function OwnerCustomMessagesBoard() {
   async function sendMessage(
     draft: { message: string; mode: "all" | "select"; selectedIds: Set<string> },
     voice = false,
-  ): Promise<{ ok: true; sent: number; requested: number } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; sent: number; requested: number; queued: boolean } | { ok: false; error: string }> {
     setFormError(null);
     setSuccessMessage(null);
     setSending(true);
-    const result = await authFetch<{ sentCount: number; requestedCount: number }>(
+    const result = await authFetch<{ sentCount: number; requestedCount: number; queued?: boolean }>(
       "/api/business/custom-messages",
       {
         method: "POST",
@@ -206,13 +206,15 @@ export function OwnerCustomMessagesBoard() {
     }
 
     const sent = result.data.sentCount ?? 0;
+    const queued = result.data.queued === true;
+    const customers = `${sent} customer${sent === 1 ? "" : "s"}`;
     setSuccessMessage(
-      `Message sent to ${sent} customer${sent === 1 ? "" : "s"}.`,
+      queued ? `Message queued for ${customers}. Messages go out one at a time.` : `Message sent to ${customers}.`,
     );
     setMessage("");
     setSelectedIds(new Set());
     void load();
-    return { ok: true, sent, requested: result.data.requestedCount ?? sent };
+    return { ok: true, sent, requested: result.data.requestedCount ?? sent, queued };
   }
 
   async function handleSubmit(event: React.FormEvent) {
@@ -372,7 +374,7 @@ export function OwnerCustomMessagesBoard() {
           state.message = "";
           state.selectedIds = new Set();
           return { status: "SENT", sentCount: result.sent, requestedCount: result.requested,
-            message: `Sent to ${result.sent} of ${result.requested} customers. Tell the owner.` };
+            message: `${result.queued ? "Queued" : "Sent"} to ${result.sent} of ${result.requested} customers. Tell the owner.` };
         }
         case "cancel":
           reviewed.current = null;

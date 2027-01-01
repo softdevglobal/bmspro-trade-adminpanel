@@ -20,6 +20,8 @@ import { releaseSmsCredits, tryConsumeSmsCredits } from "@/lib/sms/usage";
  *  - TEXTBEE_API_BASE              — defaults to https://api.textbee.dev/api/v1
  *  - TEXTBEE_DEFAULT_COUNTRY_CODE  — E.164 country code for local numbers (default +61)
  *  - TEXTBEE_SIM_SUBSCRIPTION_ID   — SIM slot on multi-SIM phones
+ *  - SMS_QUEUE_ENABLED             — "true" queues messages and sends them one at a time
+ *  - SMS_QUEUE_GAP_SECONDS         — gap between queued sends (default 30)
  *
  * Note: textbee *webhooks* are for receiving SMS/delivery events. Sending is
  * done via this gateway endpoint (POST .../send-sms).
@@ -43,6 +45,11 @@ function config() {
     defaultCountryCode: readServerEnv("TEXTBEE_DEFAULT_COUNTRY_CODE") || "+61",
     simSubscriptionId: readServerEnv("TEXTBEE_SIM_SUBSCRIPTION_ID") || null,
   };
+}
+
+/** When on, messages are stored and sent one at a time (see lib/sms/queue.ts). */
+export function isSmsQueueEnabled(): boolean {
+  return readServerEnv("SMS_QUEUE_ENABLED") === "true";
 }
 
 /**
@@ -136,13 +143,13 @@ async function recordSmsLog(
   });
 }
 
-async function postSmsToGateway(
+export async function postSmsToGateway(
   recipients: string[],
   message: string,
-): Promise<boolean> {
+): Promise<{ ok: boolean; httpStatus?: number }> {
   const cfg = config();
   if (!cfg.apiKey || !cfg.deviceId || recipients.length === 0) {
-    return false;
+    return { ok: false };
   }
 
   const url = `${cfg.apiBase}/gateway/devices/${encodeURIComponent(
@@ -171,10 +178,10 @@ async function postSmsToGateway(
       status: response.status,
       detail: detail.slice(0, 300),
     });
-    return false;
+    return { ok: false, httpStatus: response.status };
   }
 
-  return true;
+  return { ok: true };
 }
 
 /**
@@ -234,8 +241,28 @@ export async function sendSms(input: SendSmsInput): Promise<boolean> {
     }
   }
 
+  if (isSmsQueueEnabled()) {
+    // The queue writes the SMS log entry once the gateway answers.
+    const { queueSmsMessages } = await import("@/lib/sms/queue");
+    const queued = await queueSmsMessages([{
+      recipient,
+      message,
+      businessId,
+      senderName: logCtx.senderName,
+      receiverName: logCtx.receiverName,
+      source: logCtx.source,
+      creditsReserved: Boolean(businessId),
+    }]);
+    if (queued === 0) {
+      if (businessId) await releaseSmsCredits(businessId, 1);
+      await recordSmsLog(logCtx, recipient, "failed", "queue_error");
+      return false;
+    }
+    return true;
+  }
+
   try {
-    const sent = await postSmsToGateway([recipient], message);
+    const { ok: sent } = await postSmsToGateway([recipient], message);
     if (!sent) {
       if (businessId) await releaseSmsCredits(businessId, 1);
       await recordSmsLog(logCtx, recipient, "failed", "gateway_rejected");
@@ -256,7 +283,8 @@ export async function sendSms(input: SendSmsInput): Promise<boolean> {
 
 /**
  * Sends the same SMS to multiple recipients. Best-effort; invalid numbers are
- * skipped. Returns the number of recipients accepted by the gateway.
+ * skipped. Returns the number of recipients accepted by the gateway, or the
+ * number queued when the SMS queue is on.
  */
 export async function sendBulkSms(
   recipients: Array<string | null | undefined>,
@@ -326,8 +354,27 @@ export async function sendBulkSms(
     }
   }
 
+  if (isSmsQueueEnabled()) {
+    const { queueSmsMessages } = await import("@/lib/sms/queue");
+    const queued = await queueSmsMessages(normalized.map((recipient) => ({
+      recipient,
+      message: text,
+      businessId: tenantId,
+      senderName: logBase.senderName,
+      receiverName: null,
+      source: logBase.source,
+      creditsReserved: Boolean(tenantId),
+    })));
+    const lost = normalized.slice(queued);
+    if (tenantId && lost.length > 0) await releaseSmsCredits(tenantId, lost.length);
+    for (const phone of lost) {
+      await recordSmsLog({ ...logBase, rawTo: phone }, phone, "failed", "queue_error");
+    }
+    return queued;
+  }
+
   try {
-    const sent = await postSmsToGateway(normalized, text);
+    const { ok: sent } = await postSmsToGateway(normalized, text);
     if (!sent) {
       if (tenantId) await releaseSmsCredits(tenantId, normalized.length);
       for (const phone of normalized) {
