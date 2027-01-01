@@ -15,8 +15,8 @@ const SUBSCRIPTIONS = "ai_stripe_sandbox_subscriptions";
 export class AiSandboxError extends Error {
   constructor(message: string, public status = 409) { super(message); }
 }
-function requireEnabled() {
-  if (!aiSandboxEnabled()) throw new AiSandboxError("AI sandbox payments are not enabled on this server.", 403);
+function requireEnabled(businessId: string) {
+  if (!aiSandboxEnabled(businessId)) throw new AiSandboxError("AI sandbox payments are not enabled on this server.", 403);
 }
 function stringId(value: unknown): string | null {
   return typeof value === "string" ? value : value && typeof value === "object" && "id" in value && typeof value.id === "string" ? value.id : null;
@@ -24,7 +24,7 @@ function stringId(value: unknown): string | null {
 
 /** Separate test customers/prices: never reuses or replaces live billing IDs. */
 export async function createAiSandboxCheckout(businessId: string, ownerUid: string, packageId: string, expected: { minutes: number; validityDays: number }) {
-  requireEnabled();
+  requireEnabled(businessId);
   const stripe = getAiSandboxStripe();
   const [business, planDoc] = await Promise.all([
     adminDb.collection("businesses").doc(businessId).get(),
@@ -97,6 +97,8 @@ export async function processAiSandboxEvent(event: Pick<Stripe.Event, "id" | "ty
   const subscriptionId = invoice ? stringId(invoice.parent?.subscription_details?.subscription) ?? stringId((invoice as unknown as { subscription?: unknown }).subscription) : (event.data.object as Stripe.Subscription).id;
   if (!subscriptionId) return;
   const subscription = await stripe.subscriptions.retrieve(subscriptionId);
+  // Checked before anything is written. Returning quietly stops Stripe retrying events for unlisted businesses.
+  if (process.env.NODE_ENV === "production" && !aiSandboxEnabled(subscription.metadata.businessId ?? "")) return;
   if (!subscription.livemode && subscription.metadata.type === "software_continuation") {
     await reconcileSoftwareContinuation(subscription, invoice, event.type);
     return;
@@ -105,7 +107,7 @@ export async function processAiSandboxEvent(event: Pick<Stripe.Event, "id" | "ty
   if (subscription.livemode || subscription.metadata.type !== "ai_sandbox") return;
   const { businessId, ownerUid, attempt } = subscription.metadata;
   if (!businessId || !ownerUid || !attempt) throw new AiSandboxError("Sandbox subscription metadata is incomplete.");
-  requireEnabled();
+  requireEnabled(businessId);
   const accountRef = adminDb.collection(AI_USAGE_COLLECTION).doc(businessId);
   const eventRef = adminDb.collection(EVENTS).doc(event.type === "invoice.paid" && invoice ? `paid_${invoice.id}` : event.id);
   await adminDb.runTransaction(async tx => {
@@ -147,7 +149,7 @@ export async function processAiSandboxEvent(event: Pick<Stripe.Event, "id" | "ty
 
 /** Authenticated return reconciliation uses Stripe API data, never URL status. */
 export async function confirmAiSandboxCheckout(businessId: string, ownerUid: string, sessionId: string) {
-  requireEnabled();
+  requireEnabled(businessId);
   const stripe = getAiSandboxStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId);
   if (session.livemode || session.metadata?.type !== "ai_sandbox" || session.metadata.businessId !== businessId || session.metadata.ownerUid !== ownerUid) throw new AiSandboxError("This sandbox checkout does not belong to your business.", 403);

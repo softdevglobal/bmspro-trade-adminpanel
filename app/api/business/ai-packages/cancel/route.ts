@@ -1,7 +1,7 @@
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { adminDb } from "@/lib/firebase/admin";
 import { AI_USAGE_COLLECTION } from "@/lib/ai/usage/collections";
-import { getAiSandboxStripe } from "@/lib/stripe/ai-sandbox-config";
+import { aiSandboxEnabled, getAiSandboxStripe } from "@/lib/stripe/ai-sandbox-config";
 import { getAiLiveStripe } from "@/lib/stripe/ai-live-config";
 import { getStripe } from "@/lib/stripe/client";
 import { getSubscriptionPlanById, buildTenantSubscriptionFields } from "@/lib/subscription-plans/server";
@@ -30,9 +30,10 @@ export async function POST(request: Request) {
     if (!plan || !plan.active || plan.hidden || offerType(plan) === "ai_agent") return fail("Choose an available software plan.");
     if (plan.staff >= 0 && staff > plan.staff) return fail(`This plan allows ${plan.staff} staff. Your team currently has ${staff}.`);
     const live = Boolean(account?.liveBilling?.subscriptionId && account.liveBilling.status === "active");
-    const stripe = live ? getAiLiveStripe() : getAiSandboxStripe();
     const id = live ? account?.liveBilling?.subscriptionId : account?.sandboxBilling?.subscriptionId;
     if (!id) return fail("No paid AI subscription was found.");
+    if (!live && !aiSandboxEnabled(auth.businessId)) return fail("AI test payments are not available for this business.", 403);
+    const stripe = live ? getAiLiveStripe() : getAiSandboxStripe();
     const sub = await stripe.subscriptions.retrieve(id);
     if (sub.livemode !== live || sub.metadata.businessId !== auth.businessId || sub.metadata.ownerUid !== auth.uid || sub.metadata.type !== (live ? "ai_live" : "ai_sandbox")) return fail("AI subscription ownership mismatch.", 403);
     const item = sub.items.data[0];

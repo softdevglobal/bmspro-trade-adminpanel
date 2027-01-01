@@ -8,6 +8,7 @@ import { getAiPackageAccount, initializeOnboardingAiPackage } from "./package-se
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./packages";
 import { getAiAllowanceBudget } from "../package-access";
+import { testPaymentsCount } from "../sandbox-businesses";
 
 export { AI_USAGE_COLLECTION } from "./collections";
 
@@ -71,8 +72,8 @@ export async function getBusinessUsage(db: Firestore, businessId: string, busine
     await initializeOnboardingAiPackage(db, businessId, now);
     settings = await getAiPackageAccount(db, businessId, now);
   }
-  // A historical test checkout must not look like a paid package in production.
-  const enrollment = process.env.NODE_ENV === "production" && settings.sandboxBilling && !settings.liveBilling
+  // A test checkout must not look like a paid package in production, except for listed test businesses.
+  const enrollment = settings.sandboxBilling && !settings.liveBilling && !testPaymentsCount(businessId)
     ? null : settings.packageEnrollment;
   const period = enrollment?.period ?? usagePeriod(business, now);
   const account = db.collection(AI_USAGE_COLLECTION).doc(businessId);

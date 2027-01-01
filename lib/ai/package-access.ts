@@ -6,6 +6,7 @@ import { USAGE_LIMIT_ERROR, usageTotals } from "./usage/totals";
 import { offerType } from "@/lib/subscription-plans/offers";
 import { validAiMinutes } from "./usage/packages";
 import { releaseExpiredAiAllowances } from "./usage/allowance-ledger";
+import { testPaymentsCount } from "./sandbox-businesses";
 
 /** Reads the same enrollment as AI usage. A software tier, manual minutes
  * override or enabled voice permission is not itself an AI subscription. */
@@ -20,7 +21,7 @@ export async function getAiAllowanceBudget(db: Firestore, businessId: string, no
   const business = businessDoc.data();
   if (!business || business.isActive === false) return null;
   const account = accountDoc.data();
-  if (process.env.NODE_ENV === "production" && account?.sandboxBilling && !account?.liveBilling) return null;
+  if (account?.sandboxBilling && !account?.liveBilling && !testPaymentsCount(businessId)) return null;
   if (account?.cancellation?.subscriptionId && [account?.sandboxBilling?.subscriptionId, account?.liveBilling?.subscriptionId].includes(account.cancellation.subscriptionId) && account?.cancellation?.effectiveAt <= now) return null;
   const enrollment = account?.packageEnrollment;
   let period: { start: number; end: number };

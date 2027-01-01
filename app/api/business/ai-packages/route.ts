@@ -27,8 +27,10 @@ export async function GET(request: Request) {
     if (!business.exists) return json({ ok: false, error: "Business not found." }, 404);
     const packages = catalog.docs.flatMap(doc => { const pkg = aiPackageFromPlan(doc.id, doc.data()); return pkg ? [pkg] : []; })
       .sort((a, b) => a.minutes - b.minutes || a.validityDays - b.validityDays || a.name.localeCompare(b.name));
-    const live = aiLiveEnabled();
-    const sandbox = !live && aiSandboxEnabled();
+    // A listed test business on the live site pays with a test card even when live payments are on.
+    const testBusiness = process.env.NODE_ENV === "production" && aiSandboxEnabled(auth.businessId);
+    const live = aiLiveEnabled() && !testBusiness;
+    const sandbox = !live && aiSandboxEnabled(auth.businessId);
     const checkoutAvailable = live || sandbox;
     const account = (await adminDb.collection(AI_USAGE_COLLECTION).doc(auth.businessId).get()).data();
     const prices = checkoutAvailable ? Object.fromEntries(catalog.docs.map(doc => [doc.id, { price: doc.data().price, billingCycle: doc.data().billingCycle }])) : undefined;
