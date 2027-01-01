@@ -399,6 +399,7 @@ function buildWorkContext(
 }
 
 const CUSTOMERS_PER_PAGE = 25;
+const PAGE_BUTTON_CLASS = "rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-3 py-1.5 font-semibold text-on-surface hover:bg-surface-container disabled:opacity-50";
 
 export function CustomersBoard() {
   const { user } = useAuth();
@@ -437,7 +438,8 @@ export function CustomersBoard() {
   }, [user]);
 
   // Saved customers load one page at a time. Search, "Select all" and an edit request need the whole list.
-  const [visibleCount, setVisibleCount] = useState(CUSTOMERS_PER_PAGE);
+  const [page, setPage] = useState(1);
+  const listTopRef = useRef<HTMLDivElement>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [loadingCustomers, setLoadingCustomers] = useState(false);
   const wantAllRef = useRef(false);
@@ -630,13 +632,22 @@ export function CustomersBoard() {
     [selected, registeredCustomers],
   );
 
-  const shown = filtered.slice(0, visibleCount);
-  const hasMore = filtered.length > shown.length || nextCursor !== null;
+  // While more saved customers are on the server, the last page is not known yet.
+  const loadedPages = Math.max(1, Math.ceil(filtered.length / CUSTOMERS_PER_PAGE));
+  const currentPage = nextCursor ? page : Math.min(page, loadedPages);
+  const pageStart = (currentPage - 1) * CUSTOMERS_PER_PAGE;
+  const pageRows = filtered.slice(pageStart, pageStart + CUSTOMERS_PER_PAGE);
+  // Do not show a half-filled page while its saved customers are still arriving.
+  const pageLoading = loadingCustomers && nextCursor !== null && registeredCustomers.length < currentPage * CUSTOMERS_PER_PAGE;
+  const shown = pageLoading ? [] : pageRows;
+  const hasNext = filtered.length > pageStart + CUSTOMERS_PER_PAGE || nextCursor !== null;
 
-  function loadMore() {
-    const wanted = visibleCount + CUSTOMERS_PER_PAGE;
-    setVisibleCount(wanted);
-    if (nextCursor && !loadingCustomers) void loadRegisteredCustomers("more", nextCursor);
+  function goToPage(target: number) {
+    setPage(target);
+    if (nextCursor && !loadingCustomers && registeredCustomers.length < target * CUSTOMERS_PER_PAGE) {
+      void loadRegisteredCustomers("more", nextCursor);
+    }
+    listTopRef.current?.scrollIntoView({ block: "start" });
   }
 
   async function selectAllSaved() {
@@ -705,7 +716,7 @@ export function CustomersBoard() {
 
   return (
     <>
-      <div className="w-full min-w-0 space-y-4">
+      <div ref={listTopRef} className="w-full min-w-0 space-y-4">
         <CareplusCaptureShortcut context="Link a participant when known, or leave blank for anonymous feedback" />
         <div className="rounded-xl border border-outline-variant/60 bg-surface-container-lowest p-4 sm:rounded-2xl">
           <div className="mb-3 flex items-center justify-between gap-3">
@@ -754,18 +765,19 @@ export function CustomersBoard() {
               id="customer-search"
               type="search"
               value={query}
-              onChange={(e) => { setQuery(e.target.value); setVisibleCount(CUSTOMERS_PER_PAGE); }}
+              onChange={(e) => { setQuery(e.target.value); setPage(1); }}
               placeholder="Search name, email or phone"
               className="w-full rounded-xl border border-outline-variant/60 bg-surface-container-low py-2.5 pl-10 pr-3 font-body text-[14px] text-on-surface placeholder:text-outline focus:border-primary focus:outline-none focus:ring-1 focus:ring-primary"
             />
           </div>
           <p className="mt-2 font-body text-[12px] text-on-surface-variant">
-            {hasMore ? `Showing ${shown.length}` : filtered.length} customer{!hasMore && filtered.length === 1 ? "" : "s"} · tap
-            a row to open the side preview
+            {nextCursor
+              ? `Page ${currentPage} of customers`
+              : `${filtered.length} customer${filtered.length === 1 ? "" : "s"}`} · tap a row to open the side preview
           </p>
         </div>
 
-        {filtered.length === 0 ? (
+        {filtered.length === 0 && !pageLoading ? (
           <div className="rounded-xl border border-dashed border-outline-variant/60 bg-surface-container-lowest p-8 text-center sm:rounded-2xl sm:p-10">
             <span className="material-symbols-outlined text-[36px] text-outline-variant">
               group_off
@@ -779,7 +791,7 @@ export function CustomersBoard() {
             </p>
           </div>
         ) : (
-          <ul className="space-y-3">
+          <ul className="space-y-2">
             {shown.map((customer) => (
               <li key={customer.id}>
                 <CustomerRow
@@ -804,15 +816,15 @@ export function CustomersBoard() {
             ))}
           </ul>
         )}
-        {hasMore ? (
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={loadMore}
-              disabled={loadingCustomers}
-              className="rounded-lg border border-outline-variant/60 bg-surface-container-lowest px-4 py-2 font-body text-[13px] font-semibold text-on-surface hover:bg-surface-container disabled:opacity-50"
-            >{loadingCustomers ? "Loading…" : "Load more customers"}</button>
-          </div>
+        {pageLoading ? (
+          <p role="status" className="text-center font-body text-[13px] text-on-surface-variant">Loading customers…</p>
+        ) : null}
+        {currentPage > 1 || hasNext ? (
+          <nav aria-label="Customer pages" className="flex items-center justify-center gap-3 font-body text-[13px] text-on-surface-variant">
+            <button type="button" onClick={() => goToPage(currentPage - 1)} disabled={currentPage <= 1} className={PAGE_BUTTON_CLASS}>Previous</button>
+            <span>Page {currentPage}{nextCursor ? "" : ` of ${loadedPages}`}</span>
+            <button type="button" onClick={() => goToPage(currentPage + 1)} disabled={!hasNext || loadingCustomers} className={PAGE_BUTTON_CLASS}>Next</button>
+          </nav>
         ) : null}
       </div>
 
@@ -879,28 +891,24 @@ function CustomerRow({
   const contactLine = [customer.email, phoneLabel].filter(Boolean).join(" · ") || "No contact on file";
 
   return (
-    <div className={`group flex w-full min-w-0 items-center gap-3 rounded-xl border bg-surface-container-lowest p-2 text-left shadow-sm transition-all sm:gap-4 sm:p-3 ${
+    <div className={`group flex w-full min-w-0 items-center gap-2 rounded-lg border bg-surface-container-lowest px-2 text-left shadow-sm transition-all ${
         isPreviewOpen
           ? "border-primary/40 ring-2 ring-primary/15"
           : "border-outline-variant/60 hover:border-primary/30 hover:shadow-md"
       }`}>
       {onToggleSelection ? <input type="checkbox" aria-label={`Select ${customer.fullName}`} checked={selected} onChange={onToggleSelection} className="ml-2 h-4 w-4 shrink-0 accent-primary" /> : null}
-      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-4 p-2 text-left sm:p-2">
-      <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-primary-container font-body text-[16px] font-bold text-on-primary">
+      <button type="button" onClick={onOpen} className="flex min-w-0 flex-1 items-center gap-3 px-1 py-1.5 text-left">
+      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary-container font-body text-[13px] font-bold text-on-primary">
         {(customer.fullName[0] ?? "?").toUpperCase()}
       </span>
       <span className="min-w-0 flex-1">
-        <span className="block truncate font-display text-[16px] font-semibold text-on-surface">
+        <span className="block truncate font-display text-[14px] font-semibold leading-tight text-on-surface">
           {customer.fullName}
         </span>
-        <span className="mt-0.5 block truncate font-body text-[13px] text-on-surface-variant">
-          {contactLine}
-        </span>
-        <span className="mt-2 inline-flex items-center gap-2 font-body text-[12px] text-on-surface-variant">
-          <span className="inline-flex items-center gap-1 font-semibold text-primary">
-            <span className="material-symbols-outlined text-[16px]">
-              assignment
-            </span>
+        <span className="flex flex-wrap items-center gap-x-2 font-body text-[12px] text-on-surface-variant">
+          <span className="max-w-full truncate">{contactLine}</span>
+          <span aria-hidden>·</span>
+          <span className="font-semibold text-primary">
             {customer.requestCount} request
             {customer.requestCount === 1 ? "" : "s"}
           </span>
@@ -909,7 +917,7 @@ function CustomerRow({
         </span>
       </span>
       <span
-        className={`material-symbols-outlined shrink-0 text-[22px] transition-colors ${
+        className={`material-symbols-outlined shrink-0 text-[18px] transition-colors ${
           isPreviewOpen ? "text-primary" : "text-on-surface-variant group-hover:text-primary"
         }`}
         aria-hidden
