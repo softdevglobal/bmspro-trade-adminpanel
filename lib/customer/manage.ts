@@ -3,6 +3,7 @@ import "server-only";
 import { actorRoleFromClaim } from "@/lib/audit/types";
 import { logAuditEvent } from "@/lib/audit/server";
 import { sameCustomer, type CustomerFormInput } from "@/lib/customer/form";
+import { removeAllCustomerFiles } from "@/lib/customer/files";
 import { adminAuth, adminDb } from "@/lib/firebase/admin";
 import { ensureCustomerAccount, listBusinessCustomers } from "@/lib/customer/server";
 import { CUSTOMER_COLLECTION, normalizeEmail, normalizePhone, type CustomerProfile } from "@/lib/customer/types";
@@ -172,6 +173,7 @@ export async function deleteBusinessCustomers(
         }
       }
       try {
+        await removeAllCustomerFiles(uid);
         await ref.delete();
       } catch {
         return { ok: false as const, uid, error: "Could not remove the customer record." };

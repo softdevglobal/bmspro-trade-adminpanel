@@ -5,6 +5,9 @@ import { createOwnerUsageReporter, type OwnerUsageReporter } from "@/lib/ai/usag
 import { useBusinessProfile } from "@/lib/business/use-business-profile";
 import { AGENT_VOICES, agentName, agentVoice } from "@/lib/ai/agent-identity";
 import { AgentVoiceAvatar } from "@/components/agent-voice-avatar";
+import { AssistantFileCard } from "@/components/assistant-file-card";
+import { useSpeechInput } from "@/components/use-speech-input";
+import { ASSISTANT_FILE_ACCEPT, ASSISTANT_FILE_MAX_BYTES } from "@/lib/assistant-files/shared";
 import {
   checkVoiceSave, isVoiceDraftTool, voiceDraftInput, VOICE_DRAFT_BODY_MAX, VOICE_DRAFTS_PER_SESSION,
   type VoiceDraftToolName,
@@ -73,6 +76,10 @@ export function OwnerVoiceSession() {
   const activeCallback = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<"voice" | "chat">("voice");
   const [question, setQuestion] = useState("");
+  // Kept apart from the chat, so asking a question does not clear an open file.
+  const [attached, setAttached] = useState<{ file: File; key: number; from: number } | null>(null);
+  const [fileMessage, setFileMessage] = useState<{ id: number; text: string } | null>(null);
+  const [fileBusy, setFileBusy] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const [chat, setChat] = useState<{ role: "owner" | "sophie"; text: string }[]>([]);
   const [state, setState] = useState<"idle" | "connecting" | "connected">("idle");
@@ -838,10 +845,24 @@ export function OwnerVoiceSession() {
     }
   }
 
+  /** True when the last message was spoken, so the answer is read out. */
+  const spoken = useRef(false);
   function sendQuestion(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const text = question.trim();
+    spoken.current = false;
+    submitText(question.trim());
+  }
+
+  function submitText(text: string) {
     if (!text || waiting) return;
+    // While a file is attached, messages are about the file.
+    if (attached && attached.file.size <= ASSISTANT_FILE_MAX_BYTES) {
+      if (fileBusy) return;
+      setChat(messages => [...messages, { role: "owner", text }]);
+      setFileMessage(previous => ({ id: (previous?.id ?? 0) + 1, text }));
+      setQuestion("");
+      return;
+    }
     if (current.current) {
       if (!current.current.ask(text)) return;
     } else {
@@ -851,8 +872,29 @@ export function OwnerVoiceSession() {
     setQuestion("");
   }
 
+  const speech = useSpeechInput(
+    text => { spoken.current = true; submitText(text); },
+    setMessage,
+  );
+  useEffect(() => {
+    const last = chat.at(-1);
+    if (!spoken.current || last?.role !== "sophie" || !("speechSynthesis" in window)) return;
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(last.text);
+    utterance.lang = "en-AU";
+    window.speechSynthesis.speak(utterance);
+  }, [chat]);
+  useEffect(() => () => { if ("speechSynthesis" in window) window.speechSynthesis.cancel(); }, []);
+
+  function attachFile(file: File) {
+    setFileMessage(null);
+    setAttached(previous => ({ file, key: (previous?.key ?? 0) + 1, from: chat.length }));
+  }
+
   function changeMode(next: typeof mode) {
     if (next === mode || activeCallback.current) return;
+    speech.stop();
+    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
     current.current?.close();
     setMode(next);
     setMessage("");
@@ -950,6 +992,17 @@ export function OwnerVoiceSession() {
       </button>
       {mode === "voice" ? <>
         <p>Try saying “Summarize today’s calls.”</p>
+        <label className="flex w-fit cursor-pointer items-center gap-1 rounded-lg border border-outline-variant px-3 py-1.5 font-semibold text-primary">
+          <span aria-hidden="true" className="material-symbols-outlined text-[20px]">attach_file</span>
+          Upload a file
+          <input type="file" aria-label="Upload a file" accept={ASSISTANT_FILE_ACCEPT} className="sr-only"
+            onChange={event => {
+              const file = event.target.files?.[0];
+              event.target.value = "";
+              // The live voice call cannot see files, so files are handled in Chat.
+              if (file) { changeMode("chat"); attachFile(file); }
+            }} />
+        </label>
         <audio ref={audioRef} autoPlay />
       <button type="button" disabled={!user || callbackBusy}
         onClick={() => state === "idle" ? void start() : current.current?.close()}
@@ -985,10 +1038,34 @@ export function OwnerVoiceSession() {
           ))}
         </div>
         {waiting && <p role="status">{state === "connecting" ? `Connecting to ${assistantName}…` : `${assistantName} is checking…`}</p>}
+        {attached && <AssistantFileCard key={attached.key} file={attached.file} assistantName={assistantName}
+          message={fileMessage}
+          // The message being answered is sent on its own, so leave it out of the history.
+          history={chat.slice(attached.from).slice(0, chat.at(-1)?.role === "owner" ? -1 : undefined)}
+          onReply={reply => setChat(messages => [...messages, { role: "sophie", text: reply }])}
+          onBusy={setFileBusy}
+          onClose={() => { setAttached(null); setFileMessage(null); }} />}
         <form onSubmit={sendQuestion} className="flex gap-2">
+          <label title="Upload a file" className="flex cursor-pointer items-center rounded-lg border border-outline-variant px-2 text-primary">
+            <span aria-hidden="true" className="material-symbols-outlined text-[20px]">attach_file</span>
+            <input type="file" aria-label="Upload a file" accept={ASSISTANT_FILE_ACCEPT} className="sr-only"
+              onChange={event => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) attachFile(file);
+              }} />
+          </label>
+          {speech.supported && (
+            <button type="button" aria-label={speech.listening ? "Stop listening" : "Speak your message"} aria-pressed={speech.listening}
+              title={speech.listening ? "Stop listening" : "Speak your message"} disabled={!user || waiting || fileBusy || callbackBusy}
+              onClick={() => { if (speech.listening) { speech.stop(); return; } window.speechSynthesis?.cancel(); setMessage(""); speech.start(); }}
+              className={`flex items-center rounded-lg border px-2 disabled:opacity-50 ${speech.listening ? "border-primary bg-primary text-on-primary" : "border-outline-variant text-primary"}`}>
+              <span aria-hidden="true" className="material-symbols-outlined text-[20px]">mic</span>
+            </button>
+          )}
           <input aria-label={`Ask ${assistantName}`} value={question} onChange={event => setQuestion(event.target.value)}
             maxLength={1000} placeholder={`Ask ${assistantName} a question`} className="min-w-0 flex-1 rounded-lg border border-outline-variant px-2 py-2" />
-          <button type="submit" disabled={!user || !question.trim() || waiting || callbackBusy}
+          <button type="submit" disabled={!user || !question.trim() || waiting || fileBusy || callbackBusy}
             className="rounded-lg bg-primary px-3 py-2 font-semibold text-on-primary disabled:opacity-50">Send</button>
         </form>
       </>}

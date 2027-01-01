@@ -5,6 +5,7 @@
  * Step 1 Details, step 2 Review. Sophie (Talk to Sophie) can drive it by voice through
  * registerCustomerStepHandler (lib/ai/owner-call/owner-customer.ts).
  */
+import { CustomerFiles } from "@/components/customer-files";
 import { useAuth } from "@/lib/auth/auth-context";
 import { registerCustomerStepHandler } from "@/lib/ai/owner-call/owner-customer";
 import {
@@ -405,6 +406,11 @@ export function CustomerFormModal({
                   </span>
                 </label>
               )}
+            </div>
+          )}
+          {isEdit && step === 1 && (
+            <div className="mt-4 border-t border-outline-variant pt-4">
+              <CustomerFiles customerId={customer.uid} />
             </div>
           )}
         </form>

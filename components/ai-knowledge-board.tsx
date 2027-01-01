@@ -11,6 +11,7 @@ import {
 } from "@/lib/ai/owner-call/owner-knowledge";
 import { matchByName } from "@/lib/ai/owner-call/owner-team";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { KNOWLEDGE_CHANGED_EVENT } from "@/lib/assistant-files/shared";
 import { AiSearchActivity } from "./ai-search-activity";
 import { VoiceDraftCard } from "./voice-draft-card";
 import { useAgentName } from "@/lib/business/use-agent-name";
@@ -183,6 +184,13 @@ export function AiKnowledgeBoard() {
     void fetchBoard().then(result => { if (!cancelled) apply(result); });
     return () => { cancelled = true; };
   }, [apply]);
+
+  // A file added from the assistant chat appears in the list.
+  useEffect(() => {
+    const reload = () => { void load(); };
+    window.addEventListener(KNOWLEDGE_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(KNOWLEDGE_CHANGED_EVENT, reload);
+  }, [load]);
 
   // A note saved from Talk to Sophie (by voice or the card's button) appears in the list.
   const voiceSavedId = useVoiceDraft().savedId;
