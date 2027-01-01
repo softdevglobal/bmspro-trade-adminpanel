@@ -5,7 +5,7 @@ import { buildCustomerContacts, type CustomerContact } from "@/lib/sms/custom-me
 import { getBusinessProfile } from "@/lib/onboarding/server";
 import { requireBusinessOwner } from "@/lib/onboarding/services/server";
 import { getBusinessSmsBalance } from "@/lib/sms-packages/server";
-import { sendBulkSms, toE164 } from "@/lib/sms/textbee";
+import { isSmsQueueEnabled, sendBulkSms, toE164 } from "@/lib/sms/textbee";
 import { getSuppressedSmsPhones } from "@/lib/sms/opt-out";
 import { SMS_LIMITS, SMS_VOICE_HEADER } from "@/lib/ai/owner-call/owner-sms";
 import { consumeRateLimits } from "@/lib/security/rate-limit";
@@ -256,5 +256,7 @@ export async function POST(request: Request) {
     ok: true,
     sentCount,
     requestedCount: selected.length,
+    // True when `sentCount` counts messages waiting in the SMS queue.
+    queued: isSmsQueueEnabled(),
   });
 }

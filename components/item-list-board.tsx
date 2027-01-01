@@ -1,5 +1,6 @@
 "use client";
 
+import { ITEMS_CHANGED_EVENT } from "@/lib/assistant-files/shared";
 import { DeleteConfirmModal } from "@/components/delete-confirm-modal";
 import { QuotationPdfViewerModal } from "@/components/quotation-pdf-viewer-modal";
 import { auth } from "@/lib/firebase/client";
@@ -203,6 +204,13 @@ export function ItemListBoard() {
 
   useEffect(() => {
     void load();
+  }, [load]);
+
+  // Reload after the assistant saves items from a file.
+  useEffect(() => {
+    const reload = () => { void load(); };
+    window.addEventListener(ITEMS_CHANGED_EVENT, reload);
+    return () => window.removeEventListener(ITEMS_CHANGED_EVENT, reload);
   }, [load]);
 
   const filtered = useMemo(() => {
