@@ -34,7 +34,9 @@ import {
 } from "@/lib/integrations/careplus/mapping";
 import {
   deleteCareplusOutboxEvent,
+  getCareplusOutboxEvent,
   listCareplusOutbox,
+  listCareplusOutboxPage,
   processCareplusOutbox,
   reconcileCareplusOutboxReceipts,
   retryCareplusOutboxEventForBusiness,
@@ -45,6 +47,11 @@ import { FieldValue } from "firebase-admin/firestore";
 import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
+
+/** Replies carry participant, staff and record details: never cached (R01 page 30). */
+function json(body: unknown, init?: { status?: number }) {
+  return NextResponse.json(body, { status: init?.status ?? 200, headers: { "Cache-Control": "no-store" } });
+}
 
 const OPERATIONAL_CAPTURE_TYPES = [
   "incident.captured",
@@ -215,7 +222,7 @@ function buildOperationalRecord(
 export async function GET(request: Request) {
   const auth = await requireBusinessMember(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -228,22 +235,25 @@ export async function GET(request: Request) {
     listBusinessStaffDirectory(auth.businessId).catch(() => []),
   ]);
   await reconcileCareplusOutboxReceipts(initialOutbox).catch(() => undefined);
-  const outbox = await listCareplusOutbox(auth.businessId);
-  return NextResponse.json({
+  const outbox = await listCareplusOutboxPage(auth.businessId);
+  return json({
     ok: true,
     connected: mapping?.status === "active",
     paused: mapping?.status === "revoked",
     mappingStatus: mapping?.status ?? null,
     customers,
     staff,
-    outbox: outbox.map(receiptSummary),
+    outbox: outbox.rows.map(receiptSummary),
+    // Bounded list: how many records there are, and whether all are shown.
+    outboxTotal: outbox.total,
+    outboxComplete: outbox.complete,
   });
 }
 
 export async function POST(request: Request) {
   const auth = await requireBusinessMember(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -253,23 +263,23 @@ export async function POST(request: Request) {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ ok: false, error: "Invalid request body." }, { status: 400 });
+    return json({ ok: false, error: "Invalid request body." }, { status: 400 });
   }
 
   if (body.syncNdisVisits === true) {
-    if (auth.role !== 'business_owner') return NextResponse.json({ ok: false, error: 'Business owner access required.' }, { status: 403 });
+    if (auth.role !== 'business_owner') return json({ ok: false, error: 'Business owner access required.' }, { status: 403 });
     const { listBusinessBookings } = await import('@/lib/bookings/server');
     const { enqueueNdisVisitStatus, reconcileDeletedNdisVisits } = await import('@/lib/ndis/careplus-visit-status');
     const allJobs = await listBusinessBookings(auth.businessId);
     const jobs = allJobs.filter(job => job.ndisScope?.serviceScope === 'ndis' && ['scheduled', 'completed', 'cancelled', 'missed'].includes(job.status));
     const results = await Promise.allSettled(jobs.map(job => enqueueNdisVisitStatus(job, job.status as 'scheduled' | 'completed' | 'cancelled' | 'missed')));
     await reconcileDeletedNdisVisits(auth.businessId, new Set(allJobs.map(job => job.id)));
-    return NextResponse.json({ ok: true, synced: results.filter(result => result.status === 'fulfilled').length, failed: results.filter(result => result.status === 'rejected').length });
+    return json({ ok: true, synced: results.filter(result => result.status === 'fulfilled').length, failed: results.filter(result => result.status === 'rejected').length });
   }
 
   const eventType = CAPTURE_TYPES.find((value) => value === body.eventType);
   if (!eventType) {
-    return NextResponse.json(
+    return json(
       {
         ok: false,
         error:
@@ -299,7 +309,7 @@ export async function POST(request: Request) {
       kind,
     });
     if (basicsError) {
-      return NextResponse.json({ ok: false, error: basicsError }, { status: 400 });
+      return json({ ok: false, error: basicsError }, { status: 400 });
     }
 
     const recordId = providedRecordId || randomUUID();
@@ -323,11 +333,10 @@ export async function POST(request: Request) {
       let deliveryError: string | null = null;
       if (queued === "failed" || queued === "retry") {
         const eventId = `bms-${recordId}-${resolvedType}-v1`;
-        const rows = await listCareplusOutbox(auth.businessId);
-        const row = rows.find((item) => item.eventId === eventId);
+        const row = await getCareplusOutboxEvent(auth.businessId, eventId);
         deliveryError = row?.lastErrorCode ?? null;
       }
-      return NextResponse.json({
+      return json({
         ok: true,
         queued,
         recordId,
@@ -337,7 +346,7 @@ export async function POST(request: Request) {
     } catch (error) {
       const message =
         error instanceof Error ? error.message : "Could not send the CarePlus record.";
-      return NextResponse.json({ ok: false, error: message }, { status: 500 });
+      return json({ ok: false, error: message }, { status: 500 });
     }
   }
 
@@ -349,13 +358,13 @@ export async function POST(request: Request) {
     eventType !== "staff.credential.submitted" &&
     description.length < 10
   ) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: "Describe what happened in at least 10 characters." },
       { status: 400 },
     );
   }
   if (title.length < 2) {
-    return NextResponse.json({ ok: false, error: "Enter a title." }, { status: 400 });
+    return json({ ok: false, error: "Enter a title." }, { status: 400 });
   }
 
   if (eventType === "evidence.attached") {
@@ -363,7 +372,7 @@ export async function POST(request: Request) {
     const sha256 = asString(body.sha256);
     const byteSize = typeof body.byteSize === "number" ? body.byteSize : 0;
     if (!fileUrl.startsWith("https://") || !/^[a-f0-9]{64}$/i.test(sha256) || byteSize < 1) {
-      return NextResponse.json(
+      return json(
         { ok: false, error: "Upload a file first. A URL alone is not enough." },
         { status: 400 },
       );
@@ -434,9 +443,9 @@ export async function POST(request: Request) {
       jobId,
       record,
     });
-    return NextResponse.json({ ok: true, queued, recordId });
+    return json({ ok: true, queued, recordId });
   } catch {
-    return NextResponse.json(
+    return json(
       { ok: false, error: "Could not send the CarePlus record." },
       { status: 500 },
     );
@@ -446,7 +455,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   const auth = await requireBusinessMember(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -456,13 +465,13 @@ export async function PATCH(request: Request) {
   try {
     body = (await request.json()) as Record<string, unknown>;
   } catch {
-    return NextResponse.json({ ok: false, error: "Invalid request body." }, { status: 400 });
+    return json({ ok: false, error: "Invalid request body." }, { status: 400 });
   }
 
   const action = asString(body.action);
   const eventId = asString(body.eventId);
   if (action !== "retry" || !eventId) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: "Choose a delivery to send again." },
       { status: 400 },
     );
@@ -478,19 +487,19 @@ export async function PATCH(request: Request) {
       businessId: auth.businessId,
       ignoreBackoff: true,
     });
-    return NextResponse.json({ ok: true, ...result, outbox: receiptSummary(outbox) });
+    return json({ ok: true, ...result, outbox: receiptSummary(outbox) });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Could not send the record again.";
     const status = message === "Record not found." ? 404 : 400;
-    return NextResponse.json({ ok: false, error: message }, { status });
+    return json({ ok: false, error: message }, { status });
   }
 }
 
 export async function DELETE(request: Request) {
   const auth = await requireBusinessMember(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -499,7 +508,7 @@ export async function DELETE(request: Request) {
   const eventId =
     new URL(request.url).searchParams.get("eventId")?.trim() || "";
   if (!eventId) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: "Choose a record to delete." },
       { status: 400 },
     );
@@ -507,11 +516,11 @@ export async function DELETE(request: Request) {
 
   try {
     await deleteCareplusOutboxEvent(eventId, auth.businessId);
-    return NextResponse.json({ ok: true, eventId });
+    return json({ ok: true, eventId });
   } catch (error) {
     const message =
       error instanceof Error ? error.message : "Could not delete the record.";
     const status = message === "Record not found." ? 404 : 400;
-    return NextResponse.json({ ok: false, error: message }, { status });
+    return json({ ok: false, error: message }, { status });
   }
 }

@@ -36,3 +36,21 @@ export function summarizeCareplusOutbox(rows: CareplusOutboxRecord[]): {
     { pending: 0, awaiting: 0, applied: 0, rejected: 0 },
   );
 }
+
+/**
+ * What a screen says under a CarePlus list that is not the whole list
+ * (R01 page 30: no silent cap). Null when the server says every record is
+ * shown, or an older server sent no answer.
+ */
+export function careplusOutboxListNote(
+  shown: number,
+  total: number | null | undefined,
+  complete: boolean | null | undefined,
+): string | null {
+  if (complete !== false) return null;
+  const counts = "The counts cover only the records shown.";
+  if (typeof total === "number" && total > shown) {
+    return `Showing ${shown} of ${total} records. Records that need action are listed first. ${counts}`;
+  }
+  return `Part of the list could not be read, so some records may be missing. ${counts}`;
+}

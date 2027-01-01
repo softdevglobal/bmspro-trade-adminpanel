@@ -17,6 +17,7 @@
     "test:rules": "firebase emulators:exec --only firestore --project demo-bms-security-test \"node scripts/test-firestore-rules.mjs\"",
     "test:api": "firebase emulators:exec --only auth,firestore --project bms-api-test \"node scripts/test-api-access.mjs\"",
     "test:careplus-records": "tsx --test scripts/test-careplus-capture-records.ts",
+    "test:careplus-outbox-list": "tsx --import ./scripts/stub-server-only.mjs --import ./scripts/helpers/stub-memory-firebase.mjs --test scripts/test-careplus-outbox-list.ts",
     "test:care-handover": "tsx --import ./scripts/stub-server-only.mjs --test scripts/test-care-handover.ts",
     "test:invoice-customer": "tsx --test scripts/test-invoice-customer.ts",
     "test:invoice-due-calendar": "tsx --test scripts/test-invoice-due-calendar.ts",

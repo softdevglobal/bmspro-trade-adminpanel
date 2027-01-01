@@ -361,6 +361,22 @@
       ]
     },
     {
+      "collectionGroup": "careplus_outbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "businessId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "careplus_outbox",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "businessId", "order": "ASCENDING" },
+        { "fieldPath": "processingStatus", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "email_outbox",
       "queryScope": "COLLECTION",
       "fields": [

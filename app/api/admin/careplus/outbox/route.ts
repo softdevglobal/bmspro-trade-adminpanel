@@ -1,6 +1,6 @@
 import {receiptSummary} from '@/lib/integrations/careplus/receipt-summary';
 import {
-  listCareplusOutbox,
+  listCareplusOutboxPage,
   processCareplusOutbox,
   retryCareplusOutboxEvent,
 } from "@/lib/integrations/careplus/outbox";
@@ -9,10 +9,15 @@ import { NextResponse } from "next/server";
 
 export const runtime = "nodejs";
 
+/** Replies carry record details from every business: never cached (R01 page 30). */
+function json(body: unknown, init?: { status?: number }) {
+  return NextResponse.json(body, { status: init?.status ?? 200, headers: { "Cache-Control": "no-store" } });
+}
+
 export async function GET(request: Request) {
   const auth = await requireSuperAdmin(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -20,14 +25,19 @@ export async function GET(request: Request) {
 
   const url = new URL(request.url);
   const businessId = url.searchParams.get("businessId")?.trim() || undefined;
-  const outbox = await listCareplusOutbox(businessId);
-  return NextResponse.json({ ok: true, outbox: outbox.map(receiptSummary) });
+  const outbox = await listCareplusOutboxPage(businessId);
+  return json({
+    ok: true,
+    outbox: outbox.rows.map(receiptSummary),
+    outboxTotal: outbox.total,
+    outboxComplete: outbox.complete,
+  });
 }
 
 export async function POST(request: Request) {
   const auth = await requireSuperAdmin(request);
   if (!auth.ok) {
-    return NextResponse.json(
+    return json(
       { ok: false, error: auth.error },
       { status: auth.status },
     );
@@ -58,16 +68,16 @@ export async function POST(request: Request) {
         eventId: outbox.eventId,
         ignoreBackoff: true,
       });
-      return NextResponse.json({ ok: true, ...result, outbox: receiptSummary(outbox) });
+      return json({ ok: true, ...result, outbox: receiptSummary(outbox) });
     }
     const result = await processCareplusOutbox({
       businessId,
       ignoreBackoff: true,
     });
-    return NextResponse.json({ ok: true, ...result });
+    return json({ ok: true, ...result });
   } catch (error) {
-    console.error("[careplus] outbox POST failed", error);
-    return NextResponse.json(
+    console.error("[careplus] outbox POST failed", error instanceof Error ? error.name : "Error");
+    return json(
       {
         ok: false,
         error:

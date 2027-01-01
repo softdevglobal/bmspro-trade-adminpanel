@@ -32,6 +32,8 @@ import {
   FieldValue,
   Timestamp,
   type DocumentData,
+  type Query,
+  type QueryDocumentSnapshot,
 } from "firebase-admin/firestore";
 
 function toMillis(value: unknown): number | null {
@@ -144,35 +146,119 @@ function sortOutbox(rows: CareplusOutboxRecord[]): CareplusOutboxRecord[] {
   });
 }
 
-export async function listCareplusOutbox(
-  businessId?: string,
-  limit = 80,
-): Promise<CareplusOutboxRecord[]> {
-  const col = adminDb.collection(CAREPLUS_OUTBOX_COLLECTION);
-  const max = Math.min(100, Math.max(1, limit));
-  if (businessId?.trim()) {
-    const snap = await col
-      .where("businessId", "==", businessId.trim())
-      .limit(max)
-      .get();
-    return sortOutbox(snap.docs.map((doc) => mapOutboxDoc(doc.id, doc.data() ?? {})));
-  }
+/**
+ * A bounded list of CarePlus records that says whether it is complete
+ * (R01 page 30: bounded lists, no silent cap, no false empty list).
+ */
+export type CareplusOutboxList = {
+  rows: CareplusOutboxRecord[];
+  /** Every record in scope, or null when the count could not be read. */
+  total: number | null;
+  /** True only when every record in scope is in `rows`. */
+  complete: boolean;
+};
 
-  const [attention, sent] = await Promise.all([
-    col
-      .where("status", "in", ["pending", "retry", "awaiting_receipt", "failed"])
-      .limit(max)
-      .get(),
-    col.where("status", "==", "sent").limit(Math.min(20, max)).get(),
-  ]);
+/** Records someone has to act on: never left out of a business list for lack of room. */
+export const CAREPLUS_OUTBOX_ATTENTION_STATUSES = ["pending", "retry", "awaiting_receipt", "failed"] as const;
+export const CAREPLUS_OUTBOX_ATTENTION_RECEIPTS = ["rejected", "correction_required"] as const;
+/** Upper bound for each attention query, so one list reply stays bounded. */
+export const CAREPLUS_OUTBOX_ATTENTION_MAX = 100;
+
+type OutboxQuery = Query<DocumentData>;
+type OutboxDoc = QueryDocumentSnapshot<DocumentData>;
+
+/** Extra attention reads may fail (e.g. an index still building): the list is then marked incomplete, never broken. */
+async function optionalDocs(query: OutboxQuery, label: string): Promise<OutboxDoc[] | null> {
+  try {
+    return (await query.get()).docs;
+  } catch (error) {
+    console.error(`[careplus] outbox ${label} read failed`, error instanceof Error ? error.name : "Error");
+    return null;
+  }
+}
+
+async function optionalCount(query: OutboxQuery): Promise<number | null> {
+  try {
+    const count = (await query.count().get()).data().count;
+    return typeof count === "number" && Number.isFinite(count) ? count : null;
+  } catch (error) {
+    console.error("[careplus] outbox count failed", error instanceof Error ? error.name : "Error");
+    return null;
+  }
+}
+
+function outboxList(groups: Array<OutboxDoc[] | null>, total: number | null): CareplusOutboxList {
   const seen = new Set<string>();
   const rows: CareplusOutboxRecord[] = [];
-  for (const doc of [...attention.docs, ...sent.docs]) {
+  for (const doc of groups.flatMap((group) => group ?? [])) {
     if (seen.has(doc.id)) continue;
     seen.add(doc.id);
     rows.push(mapOutboxDoc(doc.id, doc.data() ?? {}));
   }
-  return sortOutbox(rows);
+  const complete = total !== null && groups.every((group) => group !== null) && rows.length >= total;
+  return { rows: sortOutbox(rows), total, complete };
+}
+
+/**
+ * CarePlus records for one business (or, for platform admins, records that
+ * need attention across businesses). For a business, every record that needs
+ * action is fetched on its own (up to CAREPLUS_OUTBOX_ATTENTION_MAX per kind)
+ * and the rest are filled up to `limit`; `total` and `complete` say whether
+ * anything was left out, so a screen never shows a cut list as the full one.
+ */
+export async function listCareplusOutboxPage(
+  businessId?: string,
+  limit = 80,
+): Promise<CareplusOutboxList> {
+  const col = adminDb.collection(CAREPLUS_OUTBOX_COLLECTION);
+  const max = Math.min(100, Math.max(1, limit));
+  if (businessId?.trim()) {
+    const scoped = col.where("businessId", "==", businessId.trim());
+    const [attention, receipts, recent, total] = await Promise.all([
+      optionalDocs(
+        scoped.where("status", "in", [...CAREPLUS_OUTBOX_ATTENTION_STATUSES]).limit(CAREPLUS_OUTBOX_ATTENTION_MAX),
+        "attention",
+      ),
+      optionalDocs(
+        scoped.where("processingStatus", "in", [...CAREPLUS_OUTBOX_ATTENTION_RECEIPTS]).limit(CAREPLUS_OUTBOX_ATTENTION_MAX),
+        "receipt",
+      ),
+      scoped.limit(max).get().then((snap) => snap.docs),
+      optionalCount(scoped),
+    ]);
+    return outboxList([attention, receipts, recent], total);
+  }
+
+  const [attention, sent, total] = await Promise.all([
+    col
+      .where("status", "in", [...CAREPLUS_OUTBOX_ATTENTION_STATUSES])
+      .limit(max)
+      .get()
+      .then((snap) => snap.docs),
+    col.where("status", "==", "sent").limit(Math.min(20, max)).get().then((snap) => snap.docs),
+    optionalCount(col),
+  ]);
+  return outboxList([attention, sent], total);
+}
+
+/** The rows only, for callers that do not show a list. Prefer listCareplusOutboxPage for screens. */
+export async function listCareplusOutbox(
+  businessId?: string,
+  limit = 80,
+): Promise<CareplusOutboxRecord[]> {
+  return (await listCareplusOutboxPage(businessId, limit)).rows;
+}
+
+/** One record of this business, read directly (a list can leave it out). */
+export async function getCareplusOutboxEvent(
+  businessId: string,
+  eventId: string,
+): Promise<CareplusOutboxRecord | null> {
+  if (!businessId.trim() || !eventId.trim()) return null;
+  const snap = await adminDb.collection(CAREPLUS_OUTBOX_COLLECTION).doc(eventId.trim()).get();
+  const data = snap.data();
+  if (!snap.exists || !data || data.businessId !== businessId.trim()) return null;
+  return mapOutboxDoc(snap.id, data);
 }
 
 export async function deliverCareplusOutboxEvent(

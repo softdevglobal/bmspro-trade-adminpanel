@@ -2,7 +2,7 @@
 
 import { readJsonResponse } from "@/lib/api/read-json-response";
 import { useAuth } from "@/lib/auth/auth-context";
-import { summarizeCareplusOutbox } from "@/lib/integrations/careplus/outbox-summary";
+import { careplusOutboxListNote, summarizeCareplusOutbox } from "@/lib/integrations/careplus/outbox-summary";
 import type { CareplusOutboxRecord } from "@/lib/integrations/careplus/types";
 import type { TenantDetail } from "@/lib/onboarding/tenant-display";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -40,6 +40,7 @@ export function CareplusAdminBoard() {
   const { user } = useAuth();
   const [tenants, setTenants] = useState<TenantDetail[]>([]);
   const [outbox, setOutbox] = useState<CareplusOutboxRecord[]>([]);
+  const [outboxNote, setOutboxNote] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [deliveryMessage, setDeliveryMessage] = useState<string | null>(null);
@@ -74,6 +75,8 @@ export function CareplusAdminBoard() {
         ok?: boolean;
         error?: string;
         outbox?: CareplusOutboxRecord[];
+        outboxTotal?: number | null;
+        outboxComplete?: boolean;
       }>(outboxRes);
       if (!tenantsRes.ok || !tenantsData.ok) {
         throw new Error(tenantsData.error ?? "Could not load tenants.");
@@ -82,7 +85,9 @@ export function CareplusAdminBoard() {
         throw new Error(outboxData.error ?? "Could not load CarePlus records.");
       }
       setTenants(tenantsData.tenants ?? []);
-      setOutbox(outboxData.outbox ?? []);
+      const rows = outboxData.outbox ?? [];
+      setOutbox(rows);
+      setOutboxNote(careplusOutboxListNote(rows.length, outboxData.outboxTotal, outboxData.outboxComplete));
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Could not load CarePlus records.",
@@ -212,6 +217,11 @@ export function CareplusAdminBoard() {
       <p className="font-body text-[13px] text-on-surface-variant">
         Last successful send: {formatWhen(deliveryCounts.lastSuccess)}
       </p>
+      {outboxNote ? (
+        <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 font-body text-[13px] text-amber-900">
+          {outboxNote}
+        </p>
+      ) : null}
       {deliveryCounts.tenantFailed > 0 ? (
         <p className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 font-body text-[13px] text-amber-900">
           {deliveryCounts.tenantFailed} business record
