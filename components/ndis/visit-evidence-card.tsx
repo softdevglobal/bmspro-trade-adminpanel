@@ -198,6 +198,12 @@ export function NdisVisitEvidenceView({
           tone={DELIVERY_TONE[delivery?.state ?? "not_ready"]}
         />
       </div>
+      {process.env.NEXT_PUBLIC_NDIS_CLAIMS_ENABLED === "true" &&
+        permissions.isSupervisor && approved && data.visit.status === "completed" ? (
+          <a className="mt-3 inline-block text-sm font-semibold text-primary underline" href={`/dashboard/ndis/claims?jobId=${encodeURIComponent(data.visit.id)}`}>
+            Prepare NDIS claim
+          </a>
+        ) : null}
 
       {approved && delivery && delivery.state !== "not_ready" ? (
         <DeliveryPanel revision={approved.revision} delivery={delivery} />

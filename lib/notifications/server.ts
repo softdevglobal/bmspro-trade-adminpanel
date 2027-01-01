@@ -171,6 +171,21 @@ async function createNotification(
   return ref.id;
 }
 
+/** Idempotent in-portal finance alert; it never sends participant data externally. */
+export async function notifyBusinessOfNdisClaimDeadline(input: {
+  businessId: string; claimId: string; claimRef: string; serviceDate: string; daysRemaining: number; threshold: number;
+}): Promise<boolean> {
+  const id = `ndis-claim-${input.claimId}-${input.threshold}`;
+  const ref = adminDb.collection(BUSINESS_NOTIFICATION_COLLECTION).doc(id);
+  if ((await ref.get()).exists) return false;
+  await createNotification({ docId: id, audience: "business", businessId: input.businessId, requestId: input.claimId,
+    status: "pending", type: "system_message", title: "NDIS claim deadline reminder",
+    body: `${input.claimRef} for ${input.serviceDate} has ${Math.max(0, input.daysRemaining)} days left in the 90-day claim window.`,
+    emailDetails: [{ label: "Claim", value: input.claimRef }, { label: "Service date", value: input.serviceDate },
+      { label: "Days remaining", value: String(Math.max(0, input.daysRemaining)) }], portalOnly: true });
+  return true;
+}
+
 function requestHeadline(request: InspectionRequestDetail): string {
   return (
     request.serviceName ??

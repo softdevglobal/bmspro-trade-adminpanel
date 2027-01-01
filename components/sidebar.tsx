@@ -46,20 +46,20 @@ type NavItem = {
   href: string;
   label: string;
   icon: string;
+  exact?: boolean;
   superAdmin?: boolean;
   businessOwner?: boolean;
   /** When set, only these dashboard roles see the link. */
   roles?: Exclude<AuthRole, null>[];
   /** Hidden unless business-mailbox sending is enabled for this business. */
   requiresEmailSending?: boolean;
-  /** Hidden unless NDIS setup is on and this business asked for it. */
-  requiresNdis?: boolean;
   children?: Array<{
     href: string;
     label: string;
     icon: string;
     superAdmin?: boolean;
     businessOwner?: boolean;
+    requiresNdisClaims?: boolean;
     /** When true, only an exact path match counts as active (not sub-routes). */
     exact?: boolean;
   }>;
@@ -72,6 +72,7 @@ function filterNavChildren(
   return children.filter((child) => {
     if (child.superAdmin && role !== "super_admin") return false;
     if (child.businessOwner && role !== "business_owner") return false;
+    if (child.requiresNdisClaims && process.env.NEXT_PUBLIC_NDIS_CLAIMS_ENABLED !== "true") return false;
     return true;
   });
 }
@@ -279,13 +280,27 @@ const NAV_ITEMS: NavItem[] = [
     label: "CarePlus",
     icon: "health_and_safety",
     roles: ["business_owner"],
-  },
-  {
-    href: "/dashboard/ndis",
-    label: "NDIS setup",
-    icon: "diversity_1",
-    roles: ["business_owner"],
-    requiresNdis: true,
+    children: [
+      {
+        href: "/dashboard/ndis",
+        label: "NDIS setup",
+        icon: "diversity_1",
+        businessOwner: true,
+        exact: true,
+      },
+      {
+        href: "/dashboard/careplus-records",
+        label: "CarePlus records",
+        icon: "folder_open",
+      },
+      {
+        href: "/dashboard/ndis/claims",
+        label: "NDIS claims",
+        icon: "receipt_long",
+        businessOwner: true,
+        requiresNdisClaims: true,
+      },
+    ],
   },
   {
     href: "/dashboard/packages",
@@ -409,31 +424,27 @@ export function Sidebar({
   const showLabels = isExpanded || isMobileOpen;
 
   useEffect(() => {
-    if (
-      pathname.startsWith("/dashboard/team")
-    ) {
-      setOpenNavGroups((current) =>
-        current.Team ? current : { ...current, Team: true },
-      );
-    }
-    if (
-      pathname.startsWith("/dashboard/sms") ||
-      pathname.startsWith("/dashboard/sms-packages")
-    ) {
-      setOpenNavGroups((current) =>
-        current.SMS ? current : { ...current, SMS: true },
-      );
-    }
-    if (pathname.startsWith("/dashboard/packages") || pathname.startsWith("/dashboard/subscription")) {
-      setOpenNavGroups((current) =>
-        current.Packages ? current : { ...current, Packages: true },
-      );
-    }
+    const timer = window.setTimeout(() => {
+      if (pathname.startsWith("/dashboard/team")) {
+        setOpenNavGroups((current) => current.Team ? current : { ...current, Team: true });
+      }
+      if (pathname.startsWith("/dashboard/sms") || pathname.startsWith("/dashboard/sms-packages")) {
+        setOpenNavGroups((current) => current.SMS ? current : { ...current, SMS: true });
+      }
+      if (pathname.startsWith("/dashboard/packages") || pathname.startsWith("/dashboard/subscription")) {
+        setOpenNavGroups((current) => current.Packages ? current : { ...current, Packages: true });
+      }
+      if (pathname.startsWith("/dashboard/careplus-records") || pathname.startsWith("/dashboard/ndis")) {
+        setOpenNavGroups((current) => current.CarePlus ? current : { ...current, CarePlus: true });
+      }
+    }, 0);
+    return () => window.clearTimeout(timer);
   }, [pathname]);
 
   useEffect(() => {
     onCloseMobile();
-    setFlyoutGroup(null);
+    const timer = window.setTimeout(() => setFlyoutGroup(null), 0);
+    return () => window.clearTimeout(timer);
   }, [pathname, onCloseMobile]);
 
   function isGroupOpen(label: string) {
@@ -551,14 +562,13 @@ export function Sidebar({
               (!businessId || careplusConnectedBusinessId !== businessId)
             ) return false;
             if (item.requiresEmailSending && !emailSendingEnabled) return false;
-            if (item.requiresNdis && !business?.ndisVisible) return false;
             return isNavItemVisible(item, role);
           }).map((item) => {
             const childItems = filterNavChildren(item.children ?? [], role);
             const hasChildren = childItems.length > 0;
             const isActive = hasChildren
               ? false
-              : isNavItemActive(pathname, item.href);
+              : isNavItemActive(pathname, item.href, item.exact);
             const groupOpen = hasChildren ? isGroupOpen(item.label) : false;
             const badgeCount =
               item.href === "/dashboard/requests"

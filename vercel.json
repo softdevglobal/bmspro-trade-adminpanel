@@ -9,6 +9,10 @@
       "schedule": "0 0 * * *"
     },
     {
+      "path": "/api/cron/ndis-claim-deadlines",
+      "schedule": "0 16 * * *"
+    },
+    {
       "path": "/api/cron/schedule-reminders",
       "schedule": "*/5 * * * *"
     },
